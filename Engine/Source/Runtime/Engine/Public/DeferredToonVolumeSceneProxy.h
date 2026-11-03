@@ -59,6 +59,9 @@ public:
     // [DeferredToon] Independent direct-specular band; no new render target.
     uint8 DirectSpecularStyle = 0;
     float DirectSpecularThreshold = 0.1f;
+    static constexpr int32 MaxSpecularBands = 8;
+    uint32 SpecularBandCount = 0;
+    TStaticArray<FVector4f, MaxSpecularBands> SpecularBandParams;
     uint8 DirectSpecularColorMode = 0;
     FLinearColor DirectSpecularColor = FLinearColor::White;
     float DirectSpecularIntensity = 1.0f;

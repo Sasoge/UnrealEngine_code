@@ -46,6 +46,8 @@ float OtherLightingWeight;
 uint bSpecularAvailable;
 uint DirectSpecularStyle;
 float DirectSpecularThreshold;
+uint SpecularBandCount;
+float4 SpecularBandParams[8];
 uint DirectSpecularColorMode;
 float4 DirectSpecularColor;
 float DirectSpecularIntensity;
@@ -256,7 +258,17 @@ float ResolveDeferredToonFinalAO(FDeferredToonOcclusion Occlusion)
 float DeferredToonSpecularMask(float3 VisibleSpecular)
 {
     const float Response = dot(max(VisibleSpecular, 0.0f), float3(0.2126f, 0.7152f, 0.0722f));
-    return Response > 0.0f ? step(max(DirectSpecularThreshold, 0.0f), Response) : 0.0f;
+    if (Response <= 0.0f) { return 0.0f; }
+    if (DirectSpecularStyle == 2u && SpecularBandCount > 0u)
+    {
+        float Level = 0.0f;
+        for (uint Index = 0u; Index < min(SpecularBandCount, 8u); ++Index)
+        {
+            if (Response >= SpecularBandParams[Index].x) { Level = SpecularBandParams[Index].y; }
+        }
+        return Level;
+    }
+    return step(max(DirectSpecularThreshold, 0.0f), Response);
 }
 
 // [DeferredToon] Preserve effective material/light RGB ratios, quantize energy only.
@@ -699,14 +711,14 @@ void MainPS(
     }
     else if (DebugView == 40)
     {
-        OutColor = float4(DirectSpecularStyle == 1u ? StyledSpecular : VisibleSpecular * PrimaryView.PreExposure, 1);
+        OutColor = float4((DirectSpecularStyle == 1u || DirectSpecularStyle == 2u) ? StyledSpecular : VisibleSpecular * PrimaryView.PreExposure, 1);
     }
     else if (DebugView == 37)
     {
         const float3 Original = OriginalSceneColorTexture.SampleLevel(SceneColorSampler, UV, 0).rgb;
         float3 DebugResidual = max(Original - EffectiveLight.rgb * PrimaryView.PreExposure, 0.0f);
         // [DeferredToon] Match the production residual budget when highlights are extracted.
-        if (DirectSpecularStyle == 1u && bSpecularAvailable != 0u)
+        if ((DirectSpecularStyle == 1u || DirectSpecularStyle == 2u) && bSpecularAvailable != 0u)
         {
             DebugResidual -= min(VisibleSpecular * PrimaryView.PreExposure, DebugResidual);
         }
@@ -809,7 +821,7 @@ void MainPS(
             const float3 OriginalResidual = ResidualWithEmission - ExtractedEmission;
             // [DeferredToon] Remove direct specular once, before allocating the indirect
             // budget. Native opt-out preserves the old residual path exactly.
-            const bool bStyleSpecular = DirectSpecularStyle == 1u && bSpecularAvailable != 0u;
+            const bool bStyleSpecular = (DirectSpecularStyle == 1u || DirectSpecularStyle == 2u) && bSpecularAvailable != 0u;
             const float3 ExtractedSpecular = bStyleSpecular ? min(VisibleSpecular * PrimaryView.PreExposure, OriginalResidual) : 0.0f;
             // Reserve the independent environment layer before diffuse/AO grading.
             // Both inputs are already pre-exposed; do not apply exposure or F0 again.

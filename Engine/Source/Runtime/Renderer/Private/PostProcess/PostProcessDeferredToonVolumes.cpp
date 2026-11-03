@@ -313,6 +313,8 @@ namespace
             SHADER_PARAMETER(uint32, bSpecularAvailable)
             SHADER_PARAMETER(uint32, DirectSpecularStyle)
             SHADER_PARAMETER(float, DirectSpecularThreshold)
+            SHADER_PARAMETER(uint32, SpecularBandCount)
+            SHADER_PARAMETER_ARRAY(FVector4f, SpecularBandParams, [8])
             SHADER_PARAMETER(uint32, DirectSpecularColorMode)
             SHADER_PARAMETER(FVector4f, DirectSpecularColor)
             SHADER_PARAMETER(float, DirectSpecularIntensity)
@@ -506,6 +508,9 @@ namespace
         PassParameters->bSpecularAvailable = View.GetSceneTextures().SpecularBuffer && HasBeenProduced(View.GetSceneTextures().SpecularBuffer) ? 1u : 0u;
         PassParameters->DirectSpecularStyle = Volume.DirectSpecularStyle;
         PassParameters->DirectSpecularThreshold = Volume.DirectSpecularThreshold;
+        PassParameters->SpecularBandCount = Volume.SpecularBandCount;
+        static_assert(FDeferredToonVolumeSceneProxy::MaxSpecularBands == 8);
+        for (int32 Index = 0; Index < 8; ++Index) { PassParameters->SpecularBandParams[Index] = Volume.SpecularBandParams[Index]; }
         PassParameters->DirectSpecularColorMode = Volume.DirectSpecularColorMode;
         PassParameters->DirectSpecularColor = FVector4f(Volume.DirectSpecularColor);
         PassParameters->DirectSpecularIntensity = Volume.DirectSpecularIntensity;

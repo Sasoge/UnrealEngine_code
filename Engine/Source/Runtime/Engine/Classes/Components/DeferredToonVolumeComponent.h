@@ -55,12 +55,25 @@ enum class EDeferredToonIndirectDiffuseStyle : uint8
     TwoTone = 1 UMETA(DisplayName="Hard Two-Tone"),
 };
 
-// [DeferredToon] One fixed highlight band, with native opt-out for saved assets.
+USTRUCT(BlueprintType)
+struct FDeferredToonSpecularBand
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Specular Band", meta=(DisplayName="Minimum Highlight", ClampMin="0.0", ToolTip="Inclusive scene-linear native specular luminance threshold. Below all thresholds the highlight is zero."))
+    float MinHighlight = 0.1f;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Specular Band", meta=(DisplayName="Output Level", ClampMin="0.0", ClampMax="1.0", ToolTip="Discrete brightness multiplier before global highlight intensity; no interpolation between bands."))
+    float OutputLevel = 1.0f;
+    FDeferredToonSpecularBand() = default;
+    FDeferredToonSpecularBand(float Minimum, float Level) : MinHighlight(Minimum), OutputLevel(Level) {}
+};
+
+// Stable serialized values: append modes to preserve existing assets.
 UENUM(BlueprintType)
 enum class EDeferredToonDirectSpecularStyle : uint8
 {
     Native = 0 UMETA(DisplayName="Native"),
     HardSingleBand = 1 UMETA(DisplayName="Hard Single Band"),
+    HardMultiBand = 2 UMETA(DisplayName="Hard Multiple Bands"),
 };
 
 // [DeferredToon] Shape and palette are independent; default retains material/light chroma.
@@ -250,13 +263,17 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Specular", meta=(DisplayName="Highlight Threshold", ClampMin="0.0", UIMax="1.0", EditCondition="DirectSpecularStyle == EDeferredToonDirectSpecularStyle::HardSingleBand && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Hard threshold of scene-linear native visible specular luminance. Higher values shrink the highlight; zero light never creates a highlight. Not normalized. Material roughness, normals, camera and lights still determine its shape. View 31 previews the mask."))
     float DirectSpecularThreshold = 0.1f;
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Specular", meta=(DisplayName="Highlight Color Source", EditCondition="DirectSpecularStyle == EDeferredToonDirectSpecularStyle::HardSingleBand && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Material & Light Color preserves the native effective specular RGB ratio (including F0, Fresnel and mixed light colors) and quantizes luminance only. Fixed Color Replacement uses the authored color alone. Neither mode changes the mask."))
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Specular", meta=(DisplayName="Highlight Bands", TitleProperty="{MinHighlight} / {OutputLevel}", EditCondition="DirectSpecularStyle == EDeferredToonDirectSpecularStyle::HardMultiBand && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Up to 8 bands; sorted by threshold, inclusive lower bounds. Equal thresholds use the last entry. Below the first threshold or at zero light, output is zero. Empty array falls back to the single-band threshold."))
+    TArray<FDeferredToonSpecularBand> DirectSpecularBands = { FDeferredToonSpecularBand(0.1f, 0.3f), FDeferredToonSpecularBand(0.3f, 0.6f), FDeferredToonSpecularBand(0.6f, 1.0f) };
+
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Specular", meta=(DisplayName="Highlight Color Source", EditCondition="DirectSpecularStyle != EDeferredToonDirectSpecularStyle::Native && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Material & Light Color preserves the native effective specular RGB ratio (including F0, Fresnel and mixed light colors) and quantizes luminance only. Fixed Color Replacement uses the authored color alone. Neither mode changes the mask."))
     EDeferredToonDirectSpecularColorMode DirectSpecularColorMode = EDeferredToonDirectSpecularColorMode::NativeChroma;
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Specular", meta=(DisplayName="Highlight Tint / Replacement", HideAlphaChannel, EditCondition="DirectSpecularStyle == EDeferredToonDirectSpecularStyle::HardSingleBand && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Linear multiplier of the native specular chroma; white is neutral. In Fixed Color Replacement mode this is the output color. BaseColor, F0 and light color are already in the native input and are not multiplied again. UE exposure and tonemapping still apply."))
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Specular", meta=(DisplayName="Highlight Tint / Replacement", HideAlphaChannel, EditCondition="DirectSpecularStyle != EDeferredToonDirectSpecularStyle::Native && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Linear multiplier of the native specular chroma; white is neutral. In Fixed Color Replacement mode this is the output color. BaseColor, F0 and light color are already in the native input and are not multiplied again. UE exposure and tonemapping still apply."))
     FLinearColor DirectSpecularColor = FLinearColor::White;
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Specular", meta=(DisplayName="Highlight Intensity", ClampMin="0.0", UIMax="4.0", EditCondition="DirectSpecularStyle == EDeferredToonDirectSpecularStyle::HardSingleBand && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Sets the single-band scene-linear luminance before tinting in Material & Light Color mode, or scales the replacement color in Fixed Color Replacement mode, without changing the mask. Zero removes the extracted native direct specular. In hard-band mode this layer is independent of Keep Other Lighting."))
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Specular", meta=(DisplayName="Highlight Intensity", ClampMin="0.0", UIMax="4.0", EditCondition="DirectSpecularStyle != EDeferredToonDirectSpecularStyle::Native && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Sets the scene-linear luminance at output level 1 before tinting in Material & Light Color mode, or scales the replacement color in Fixed Color Replacement mode, without changing the mask. Zero removes the extracted native direct specular. In hard-band mode this layer is independent of Keep Other Lighting."))
     float DirectSpecularIntensity = 1.0f;
 
     // [DeferredToon] Opt-in split preserves legacy residual weights in existing assets.
@@ -380,6 +397,7 @@ public:
     // [DeferredToon] Runtime setters invalidate the render-thread snapshot.
     // [DeferredToon] Runtime changes refresh the immutable render-thread snapshot.
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetDirectSpecularStyle(EDeferredToonDirectSpecularStyle NewValue);
+    UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetDirectSpecularBands(const TArray<FDeferredToonSpecularBand>& NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetDirectSpecularThreshold(float NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetDirectSpecularColorMode(EDeferredToonDirectSpecularColorMode NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetDirectSpecularColor(FLinearColor NewValue);

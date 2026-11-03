@@ -37,6 +37,22 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
     // [DeferredToon] Sanitize numeric limits at the render boundary as well as in UI.
     DirectSpecularStyle = static_cast<uint8>(Component->DirectSpecularStyle); // [DeferredToon]
     DirectSpecularThreshold = FMath::IsFinite(Component->DirectSpecularThreshold) ? FMath::Max(Component->DirectSpecularThreshold, 0.0f) : 0.1f;
+    for (auto& Params : SpecularBandParams) { Params = FVector4f(0, 0, 0, 0); }
+    TArray<FDeferredToonSpecularBand> Bands;
+    for (int32 Index = 0; Index < FMath::Min(Component->DirectSpecularBands.Num(), MaxSpecularBands); ++Index)
+    {
+        auto Band = Component->DirectSpecularBands[Index];
+        if (!FMath::IsFinite(Band.MinHighlight) || !FMath::IsFinite(Band.OutputLevel)) { continue; }
+        Band.MinHighlight = FMath::Max(Band.MinHighlight, 0.0f);
+        Band.OutputLevel = FMath::Clamp(Band.OutputLevel, 0.0f, 1.0f);
+        Bands.Add(Band);
+    }
+    Bands.StableSort([](const FDeferredToonSpecularBand& A, const FDeferredToonSpecularBand& B) { return A.MinHighlight < B.MinHighlight; });
+    SpecularBandCount = Bands.Num();
+    for (uint32 Index = 0; Index < SpecularBandCount; ++Index)
+    {
+        SpecularBandParams[Index] = FVector4f(Bands[Index].MinHighlight, Bands[Index].OutputLevel, 0, 0);
+    }
     DirectSpecularColorMode = static_cast<uint8>(Component->DirectSpecularColorMode);
     DirectSpecularColor = Component->DirectSpecularColor;
     DirectSpecularIntensity = FMath::IsFinite(Component->DirectSpecularIntensity) ? FMath::Max(Component->DirectSpecularIntensity, 0.0f) : 1.0f;

@@ -386,3 +386,6 @@ void UDeferredToonVolumeComponent::PostEditChangeChainProperty(FPropertyChangedC
 }
 #endif
 
+
+void UDeferredToonVolumeComponent::SetDirectSpecularBands(const TArray<FDeferredToonSpecularBand>& NewValue)
+{ DirectSpecularBands = NewValue; MarkRenderStateDirty(); }
