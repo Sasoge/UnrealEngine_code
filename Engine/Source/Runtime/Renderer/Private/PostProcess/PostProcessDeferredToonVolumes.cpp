@@ -417,7 +417,7 @@ namespace
         const DeferredToonDebugPreview::FState& Preview)
     {
         if (Preview.bActive) { return uint32(Preview.ShaderId); }
-        return Volume.DebugView == 255u ? uint32(GetDeferredToonVolumeDebugView()) : FMath::Min<uint32>(Volume.DebugView, 44u);
+        return Volume.DebugView == 255u ? uint32(GetDeferredToonVolumeDebugView()) : FMath::Min<uint32>(Volume.DebugView, 46u);
     }
 
 	static FScreenPassTextureSlice AddVolumePass(

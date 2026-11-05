@@ -449,6 +449,19 @@ void MainPS(
 	const float3 LocalPosition = mul(float4(WorldPosition, 1.0f), WorldToLocal).xyz;
 	// GBuffer presence distinguishes real deferred surfaces from sky/background pixels.
 	const FGBufferData GBufferData = GetGBufferData(UV);
+    // Native Default Lit/Toon decoding intentionally ignores CustomData. Read the
+    // authored data explicitly; never reinterpret skin/coat/foliage parameters.
+    if (DebugView == 45u || DebugView == 46u)
+    {
+        const float4 MaterialHighlight = SceneTexturesStruct.GBufferDTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+        const bool bSupportedHighlightSurface = GBufferData.ShadingModelID == SHADINGMODELID_DEFAULT_LIT
+            || GBufferData.ShadingModelID == SHADINGMODELID_TOON;
+        const bool bValidHighlight = bSupportedHighlightSurface && MaterialHighlight.a > 0.5f;
+        const float3 DisplayColor = DebugView == 46u ? (bValidHighlight ? 1.0f : 0.0f).xxx
+            : (bValidHighlight ? MaterialHighlight.rgb : 0.0f);
+        OutColor = float4(DisplayColor * PrimaryView.PreExposure, 1.0f);
+        return;
+    }
     const float4 EmissiveSample = EmissiveTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
     // Water can cover a previously written opaque pixel in a later pass.
     const bool bValidEmissive = bEmissiveAvailable != 0u && EmissiveSample.a > 0.5f

@@ -41,6 +41,8 @@ inline constexpr FEntry Entries[] =
     {30, EDeferredToonDebugView::SpecularDirectLight, TEXT("SpecularDirectLight"), TEXT("Effective Direct Specular"), TEXT("有效直接光高光"), false},
     {31, EDeferredToonDebugView::DirectSpecularMask, TEXT("DirectSpecularMask"), TEXT("Direct Specular Hard Mask"), TEXT("直接高光硬边遮罩"), false},
     {32, EDeferredToonDebugView::StyledDirectSpecular, TEXT("StyledDirectSpecular"), TEXT("Styled Direct Specular"), TEXT("风格化直接光高光"), false},
+    {33, EDeferredToonDebugView::MaterialSpecularColor, TEXT("MaterialSpecularColor"), TEXT("Material Highlight Color"), TEXT("材质高光颜色"), false},
+    {34, EDeferredToonDebugView::MaterialSpecularColorCoverage, TEXT("MaterialSpecularColorCoverage"), TEXT("Material Highlight Color Availability"), TEXT("材质高光颜色有效性"), false},
     // Indirect diffuse / 间接漫反射
     {40, EDeferredToonDebugView::IndirectDiffuse, TEXT("IndirectDiffuse"), TEXT("Indirect Diffuse"), TEXT("间接漫反射"), false},
     {41, EDeferredToonDebugView::IndirectDiffuseCoverage, TEXT("IndirectDiffuseCoverage"), TEXT("Indirect Diffuse Availability"), TEXT("间接漫反射数据有效性"), false},

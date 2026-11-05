@@ -65,6 +65,8 @@ r.Toon.DeferredVolumes.DebugView 80
 | 30 | 有效直接光高光 | `SpecularDirectLight` | 18 |
 | 31 | 直接高光硬边遮罩 | `DirectSpecularMask` | 39 |
 | 32 | 风格化直接光高光 | `StyledDirectSpecular` | 40 |
+| 33 | 材质高光颜色 | `MaterialSpecularColor` | 45（新增） |
+| 34 | 材质高光颜色有效性 | `MaterialSpecularColorCoverage` | 46（新增） |
 | 40 | 间接漫反射 | `IndirectDiffuse` | 25 |
 | 41 | 间接漫反射数据有效性 | `IndirectDiffuseCoverage` | 26 |
 | 42 | 间接漫反射二分遮罩 | `IndirectDiffuseBand` | 37 |
@@ -104,6 +106,8 @@ r.Toon.DeferredVolumes.DebugView 80
 历史专题和 AO 逐次优化日志保留当时编号，以便理解旧截图、运行记录与提交；文首注明使用本表换算。当前光照总览已更新为新索引，仓库中的运行验证脚本也已迁移。
 
 ## 验证
+
+2026-11-06 新增材质高光颜色 33/34（内部 45/46），自动化检查已扩展为 47 个视图。新增验证记录见 [材质高光颜色节点](deferred-toon-material-specular-color.md)。以下保留原索引整理时的验证记录。
 
 - C++ 自动化 `Engine.DeferredToon.DebugViewIndices`：检查 45 个视图映射、全部旧 ID 保持、反射菜单顺序、标签前缀、隐藏项、空号与非法索引回退。
 - 现有画面验证脚本的数值 CVar 选择同步换号；`AOFilterDebug` 子模式与具名枚举保持不变。

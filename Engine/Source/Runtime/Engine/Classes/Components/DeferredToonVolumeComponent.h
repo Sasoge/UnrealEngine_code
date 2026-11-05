@@ -123,6 +123,8 @@ enum class EDeferredToonDebugView : uint8
     SpecularDirectLight = 18 UMETA(DisplayName="30 - Effective Direct Specular"),
     DirectSpecularMask = 39 UMETA(DisplayName="31 - Direct Specular Hard Mask"),
     StyledDirectSpecular = 40 UMETA(DisplayName="32 - Styled Direct Specular"),
+    MaterialSpecularColor = 45 UMETA(DisplayName="33 - Material Highlight Color"),
+    MaterialSpecularColorCoverage = 46 UMETA(DisplayName="34 - Material Highlight Color Availability"),
     // Indirect diffuse / 间接漫反射
     IndirectDiffuse = 25 UMETA(DisplayName="40 - Indirect Diffuse"),
     IndirectDiffuseCoverage = 26 UMETA(DisplayName="41 - Indirect Diffuse Availability"),

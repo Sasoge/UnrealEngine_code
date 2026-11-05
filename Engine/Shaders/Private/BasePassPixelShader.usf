@@ -1160,6 +1160,17 @@ void FPixelShaderInOut_MainPS(
 	}
 #endif
 
+	// [DeferredToon] Artistic material highlight color, not F0 or radiance.
+	// Custom Data is unused by these two native models. Keep all other models intact.
+#if USES_GBUFFER && !SUBSTRATE_ENABLED && !SHADING_PATH_MOBILE
+	if (GBuffer.ShadingModelID == SHADINGMODELID_DEFAULT_LIT || GBuffer.ShadingModelID == SHADINGMODELID_TOON)
+	{
+		GBuffer.CustomData = 0.0f;
+#if NUM_MATERIAL_OUTPUTS_GETTOONSPECULARCOLOR > 0
+		GBuffer.CustomData = float4(saturate(GetToonSpecularColor0(MaterialParameters)), 1.0f);
+#endif
+	}
+#endif
 	const bool bChecker = CheckerFromPixelPos(MaterialParameters.SvPosition.xy);
 #if !SUBSTRATE_ENABLED || SUBSTRATE_INLINE_SINGLELAYERWATER
 	//**

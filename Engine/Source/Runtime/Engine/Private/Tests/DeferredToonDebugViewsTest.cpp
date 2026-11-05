@@ -38,8 +38,10 @@ bool FDeferredToonDebugIndicesTest::RunTest(const FString& Parameters)
         PreviousPublic = Entry.PublicIndex;
         PreviousEnumIndex = EnumIndex;
     }
-    TestEqual(TEXT("All existing shader views represented"), StableIds.Num(), 45);
-    for (int32 Id = 0; Id <= 44; ++Id) { TestTrue(TEXT("Existing shader ID covered"), StableIds.Contains(Id)); }
+    TestEqual(TEXT("All shader views represented"), StableIds.Num(), 47);
+    for (int32 Id = 0; Id <= 46; ++Id) { TestTrue(TEXT("Shader ID covered"), StableIds.Contains(Id)); }
+    TestEqual(TEXT("Material highlight color public index"), ToShaderId(33), 45);
+    TestEqual(TEXT("Material highlight availability public index"), ToShaderId(34), 46);
     for (int32 Invalid : {-1, 4, 9, 19, 29, 39, 49, 59, 69, 79, 89, 99, 109, 112, 255, 256, MAX_int32})
     {
         TestEqual(TEXT("Reserved/invalid index -> selected output"), ToShaderId(Invalid), 0);

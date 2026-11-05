@@ -323,7 +323,7 @@ static FShaderInitialDefinesInitializer GInitialDefinesInitializer;
 
 
 // if we change the logic, increment this number to force a DDC key change
-static const int32 GBufferGeneratorVersion = 7; // [DeferredToon] Independent emissive MRT.
+static const int32 GBufferGeneratorVersion = 9; // [DeferredToon] Highlight Custom Data writes and matching derived MRT flags.
 
 static FShaderGlobalDefines FetchShaderGlobalDefines(EShaderPlatform TargetPlatform, EGBufferLayout GBufferLayout)
 {
@@ -1954,6 +1954,12 @@ static void DetermineUsedMaterialSlots(
 	if (Mat.MATERIAL_SHADINGMODEL_DEFAULT_LIT)
 	{
 		SetStandardGBufferSlots(Slots, bWriteEmissive, bHasTangent, bHasVelocity, bWritesVelocity, bHasStaticLighting, bIsSubstrateMaterial, bIsSubstrateNewGBuffer);
+		// Keep the existing MRT layout. Always write valid=0 without the node so
+		// selective base-pass outputs cannot retain the background's highlight color.
+		if (FEATURE_LEVEL >= ERHIFeatureLevel::SM5 && !bIsSubstrateMaterial)
+		{
+			Slots[GBS_CustomData] = EGBufferSlotUsage::Written;
+		}
 	}
 
 	if (Mat.MATERIAL_SHADINGMODEL_SUBSURFACE)

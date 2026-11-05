@@ -1,5 +1,7 @@
 # 直接光高光：硬边单档
 
+2026-11-05 材质扩展：[高光颜色节点与独立预览](deferred-toon-material-specular-color.md)。此阶段只提供逐材质颜色数据，尚未接入高光配色或插值合成。
+
 > 调试编号说明（2026-10-26）：本文保留当时的旧编号，运行命令和界面请按[新版索引对照表](deferred-toon-debug-view-indices.md)换算；`AOFilterDebug` 子模式编号不变。
 
 日期：2026-10-24。间接光与 AO 暂不继续扩展。本轮只处理原生 Deferred Light 的直接镜面高光。
