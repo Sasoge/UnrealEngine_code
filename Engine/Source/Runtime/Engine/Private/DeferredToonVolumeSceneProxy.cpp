@@ -131,6 +131,15 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
     float SecondarySin, SecondaryCos;
     FMath::SinCos(&SecondarySin, &SecondaryCos, FMath::DegreesToRadians(SecondaryRotation));
     ShadowTextureVariationParams = FVector4f(SecondaryCos * SecondaryScale, SecondarySin * SecondaryScale, Variation, 0.0f);
+    const bool bSourceColorsValid = Component->ShadowTextureColorsSource == Component->ShadowTexture
+        && Component->ShadowTextureSourceColors.Num() == 3;
+    ShadowTextureVariationParams.W = Component->bPreserveShadowTextureColors && bSourceColorsValid ? 1.0f : 0.0f;
+    for (int32 Index = 0; Index < 3; ++Index)
+    {
+        const FLinearColor Color = bSourceColorsValid ? Component->ShadowTextureSourceColors[Index] : FLinearColor::Black;
+        const auto SafeChannel = [](float Value) { return FMath::IsFinite(Value) ? FMath::Clamp(Value, 0.0f, 65504.0f) : 0.0f; };
+        ShadowTextureSourceColors[Index] = FVector4f(SafeChannel(Color.R), SafeChannel(Color.G), SafeChannel(Color.B), 1.0f);
+    }
     if (UTexture2D* Texture = Component->ShadowTexture)
     {
         if (FTextureResource* Resource = Texture->GetResource())

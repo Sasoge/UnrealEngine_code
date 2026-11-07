@@ -126,6 +126,7 @@ void Apply(bool bChinese)
         {TEXT("ShadowTextureVariation"), TEXT("去重复强度"), TEXT("将同一纹理按另一组缩放、旋转和偏移再次采样，并在盒体空间中变化混合比例，减弱重复图案。0 恢复原采样；不改变各明暗档位的纹理影响范围。最多增加三次纹理采样。")},
         {TEXT("ShadowTextureSecondaryScale"), TEXT("第二层相对平铺"), TEXT("第二次采样相对主纹理的平铺倍率；建议使用非整数，如 1.37。越大图案越小。")},
         {TEXT("ShadowTextureSecondaryRotation"), TEXT("第二层旋转角度"), TEXT("第二次采样在每个盒体投影平面内的旋转角度，默认 37 度。图案固定在盒体空间，不随相机转动。")},
+        {TEXT("bPreserveShadowTextureColors"), TEXT("保留原纹理三色"), TEXT("自动取当前阴影纹理的三种代表色。每个投影方向先完成变化混合去重复，再立即归回原纹理三色，最后进行三平面混合。无需手动设置色板。后续投影、透明度、材质与光照混合仍保留。无法获取源颜色时保持原混色。")},
         {TEXT("ShadowColorVolume"), TEXT("阴影体积纹理（3D）"), TEXT("可选三维颜色纹理，在盒体局部空间采样。")},
         {TEXT("ShadowColorVolumeWeight"), TEXT("体积纹理混合强度"), TEXT("控制三维纹理对目标颜色的影响，多档模式还会乘以每档阴影纹理影响。")},
         {TEXT("BoxExtent"), TEXT("盒体半尺寸"), TEXT("局部空间的半尺寸，单位为厘米。物体或组件缩放也会影响实际范围。")},

@@ -7,6 +7,8 @@ source = Path(__file__).with_name('verify_direct_specular_editor.py').read_text(
 exec(compile(source.split('\nphases = [', 1)[0], 'shadow_variation_setup', 'exec'), globals())
 out = Path(unreal.Paths.project_saved_dir()) / 'Automation/ShadowTextureVariation'
 out.mkdir(parents=True, exist_ok=True)
+# Keep these regression captures focused on the original continuous variation.
+apply('set_preserve_shadow_texture_colors', False)
 for actor in actors:
     if actor.get_components_by_class(unreal.StaticMeshComponent):
         actor.set_is_temporarily_hidden_in_editor(True)
