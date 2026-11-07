@@ -93,6 +93,7 @@ float ShadowTextureWeight;
 float2 ShadowTextureTiling;
 float2 ShadowTextureOffset;
 float4 ShadowTextureVariationParams;
+float4 ShadowTexturePalette[3];
 float Priority;
 uint bShadowColorVolumeValid;
 uint DebugView;
@@ -175,6 +176,26 @@ float4 SampleDeferredToonShadowTexture(float2 UV, float2 SeedOffset)
     const float Alpha = lerp(Primary.a, Secondary.a, Mix);
     const float3 Premultiplied = lerp(Primary.rgb * Primary.a, Secondary.rgb * Secondary.a, Mix);
     return float4(Alpha > 1e-6f ? Premultiplied / max(Alpha, 1e-6f) : 0.0f, Alpha);
+}
+
+float3 ConstrainDeferredToonShadowTexture(float3 Color)
+{
+    float3 Selected = ShadowTexturePalette[0].rgb;
+    float3 Delta = Color - Selected;
+    float BestDistance = dot(Delta, Delta);
+    UNROLL
+    for (uint Index = 1u; Index < 3u; ++Index)
+    {
+        Delta = Color - ShadowTexturePalette[Index].rgb;
+        const float Distance = dot(Delta, Delta);
+        // Stable tie-break: retain the earlier palette entry, with no dithering.
+        if (Distance < BestDistance)
+        {
+            Selected = ShadowTexturePalette[Index].rgb;
+            BestDistance = Distance;
+        }
+    }
+    return Selected;
 }
 
 // [DeferredToon] Hard intervals: exact boundaries choose the higher band.
@@ -588,6 +609,12 @@ void MainPS(
         ShadowTexel = SampleDeferredToonShadowTexture(NormalizedPosition.yz * ShadowTextureTiling + ShadowTextureOffset, float2(11, 37)) * ProjectionWeight.x
             + SampleDeferredToonShadowTexture(NormalizedPosition.zx * ShadowTextureTiling + ShadowTextureOffset, float2(71, 19)) * ProjectionWeight.y
             + SampleDeferredToonShadowTexture(NormalizedPosition.xy * ShadowTextureTiling + ShadowTextureOffset, float2(23, 83)) * ProjectionWeight.z;
+        // Quantize only the fully blended texture RGB. Preserve alpha, band
+        // selection and the downstream material/lighting composition.
+        if (ShadowTextureVariationParams.w > 0.0f)
+        {
+            ShadowTexel.rgb = ConstrainDeferredToonShadowTexture(ShadowTexel.rgb);
+        }
     }
     float3 AuthoredShadowColor = max(ToonDarkColor.rgb, 0.0f);
     if (bShadowColorVolumeValid != 0u)

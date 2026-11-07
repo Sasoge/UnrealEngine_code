@@ -356,6 +356,18 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Textures", AdvancedDisplay, meta=(DisplayName="Secondary Texture Rotation", Units="deg", UIMin="-180.0", UIMax="180.0", DisplayPriority="6", EditCondition="ShadowTexture != nullptr && ShadowTextureVariation > 0.0 && (OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade || OutputMode == EDeferredToonVolumeOutputMode::ToonRecompose || OutputMode == EDeferredToonVolumeOutputMode::NativeComposite)", EditConditionHides, ToolTip="Rotation of the second sample within each box-local projection. Applied in texture space, independent of camera movement."))
     float ShadowTextureSecondaryRotation = 37.0f;
 
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Textures", meta=(DisplayName="Constrain Texture to Three Colors", DisplayPriority="7", EditCondition="ShadowTexture != nullptr", EditConditionHides, ToolTip="After variation and triplanar blending, choose the nearest of the three texture palette colors. Texture alpha and later material/lighting blending are preserved. Use Extract and Enable Three Colors to initialize the palette from the source texture."))
+    bool bUseShadowTexturePalette = false;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Textures", AdvancedDisplay, meta=(DisplayName="Texture Dark Color", HideAlphaChannel, DisplayPriority="8", EditCondition="ShadowTexture != nullptr && bUseShadowTexturePalette", EditConditionHides))
+    FLinearColor ShadowTexturePaletteDark = FLinearColor::Black;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Textures", AdvancedDisplay, meta=(DisplayName="Texture Middle Color", HideAlphaChannel, DisplayPriority="9", EditCondition="ShadowTexture != nullptr && bUseShadowTexturePalette", EditConditionHides))
+    FLinearColor ShadowTexturePaletteMiddle = FLinearColor(0.18f, 0.18f, 0.18f, 1.0f);
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Textures", AdvancedDisplay, meta=(DisplayName="Texture Light Color", HideAlphaChannel, DisplayPriority="10", EditCondition="ShadowTexture != nullptr && bUseShadowTexturePalette", EditConditionHides))
+    FLinearColor ShadowTexturePaletteLight = FLinearColor::White;
+
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Debug", meta=(DisplayName="Buffer Preview", DisplayPriority="0", ToolTip="Local buffer preview. Console / Global follows the debug remote or CVar; Selected Output shows the current output mode. 22 displays the selected band."))
     EDeferredToonDebugView DebugView;
 
@@ -441,6 +453,8 @@ public:
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetShadowTextureVariation(float NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetShadowTextureSecondaryScale(float NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetShadowTextureSecondaryRotation(float NewValue);
+    UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetUseShadowTexturePalette(bool NewValue);
+    UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetShadowTexturePalette(FLinearColor Dark, FLinearColor Middle, FLinearColor Light);
 
     // [DeferredToon] Editor presets and runtime APIs share the same proxy invalidation.
     UFUNCTION(BlueprintCallable, CallInEditor, Category="Toon Bands", meta=(DisplayName="Reset to Four Bands", ToolTip="Replaces the current band array with the four-band preset and enables it. Existing colors and other output controls are retained. Undo is supported."))
@@ -455,6 +469,9 @@ public:
     ENGINE_API FDeferredToonVolumeSceneProxy* CreateSceneProxy();
 
 #if WITH_EDITOR
+    UFUNCTION(BlueprintCallable, CallInEditor, Category="Toon Textures", meta=(DisplayName="Extract and Enable Three Colors", ToolTip="Extract three representative colors from the assigned texture source and enable palette matching. Ignores transparent pixels. Stores the palette on this component, does not modify the texture; supports Undo. Re-run after changing the texture."))
+    ENGINE_API void ExtractShadowTexturePalette();
+
     virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
     virtual void PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent) override;
 #endif

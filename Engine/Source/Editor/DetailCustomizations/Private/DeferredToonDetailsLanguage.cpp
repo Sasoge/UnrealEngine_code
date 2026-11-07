@@ -126,6 +126,10 @@ void Apply(bool bChinese)
         {TEXT("ShadowTextureVariation"), TEXT("去重复强度"), TEXT("将同一纹理按另一组缩放、旋转和偏移再次采样，并在盒体空间中变化混合比例，减弱重复图案。0 恢复原采样；不改变各明暗档位的纹理影响范围。最多增加三次纹理采样。")},
         {TEXT("ShadowTextureSecondaryScale"), TEXT("第二层相对平铺"), TEXT("第二次采样相对主纹理的平铺倍率；建议使用非整数，如 1.37。越大图案越小。")},
         {TEXT("ShadowTextureSecondaryRotation"), TEXT("第二层旋转角度"), TEXT("第二次采样在每个盒体投影平面内的旋转角度，默认 37 度。图案固定在盒体空间，不随相机转动。")},
+        {TEXT("bUseShadowTexturePalette"), TEXT("纹理三色归并"), TEXT("在去重复与三平面混合之后，将纹理 RGB 归到最接近的深、中、浅三色。先点击“从纹理提取并启用三色”可沿用原图配色。保留纹理 Alpha、材质与后续光照混合，因此最终画面不限定为三色。")},
+        {TEXT("ShadowTexturePaletteDark"), TEXT("纹理深色"), TEXT("三色色板的第一种颜色；提取后仍可手动修改。只参与纹理颜色归并。")},
+        {TEXT("ShadowTexturePaletteMiddle"), TEXT("纹理中色"), TEXT("三色色板的第二种颜色；提取后仍可手动修改。")},
+        {TEXT("ShadowTexturePaletteLight"), TEXT("纹理浅色"), TEXT("三色色板的第三种颜色；提取后仍可手动修改。")},
         {TEXT("ShadowColorVolume"), TEXT("阴影体积纹理（3D）"), TEXT("可选三维颜色纹理，在盒体局部空间采样。")},
         {TEXT("ShadowColorVolumeWeight"), TEXT("体积纹理混合强度"), TEXT("控制三维纹理对目标颜色的影响，多档模式还会乘以每档阴影纹理影响。")},
         {TEXT("BoxExtent"), TEXT("盒体半尺寸"), TEXT("局部空间的半尺寸，单位为厘米。物体或组件缩放也会影响实际范围。")},
@@ -172,6 +176,9 @@ void Apply(bool bChinese)
         UFunction* Two = Component->FindFunctionByName(TEXT("UseTwoBandCompatibility"));
         Translate(Two, TEXT("DisplayName"), TEXT("切换为二分"), bChinese);
         Translate(Two, TEXT("ToolTip"), TEXT("关闭多档但保留已有档位数组，支持撤销。"), bChinese);
+        UFunction* Palette = Component->FindFunctionByName(TEXT("ExtractShadowTexturePalette"));
+        Translate(Palette, TEXT("DisplayName"), TEXT("从纹理提取并启用三色"), bChinese);
+        Translate(Palette, TEXT("ToolTip"), TEXT("从当前二维阴影纹理源图提取三种代表色并启用归并，忽略透明像素。色板保存在盒体中，不修改纹理，支持撤销。更换纹理后请重新提取，也可在高级中手动调整三色。"), bChinese);
     }
     const FEnumText Enum0[] = {
         {TEXT("NativeComposite"), TEXT("整体染色（高级）")},

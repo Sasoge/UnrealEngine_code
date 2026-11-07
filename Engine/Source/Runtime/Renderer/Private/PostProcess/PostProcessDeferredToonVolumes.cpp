@@ -349,6 +349,7 @@ namespace
 			SHADER_PARAMETER(FVector2f, ShadowTextureTiling)
 			SHADER_PARAMETER(FVector2f, ShadowTextureOffset)
             SHADER_PARAMETER(FVector4f, ShadowTextureVariationParams)
+            SHADER_PARAMETER_ARRAY(FVector4f, ShadowTexturePalette, [3])
 			SHADER_PARAMETER(float, Priority)
 			SHADER_PARAMETER(uint32, bShadowColorVolumeValid)
 			SHADER_PARAMETER(uint32, DebugView)
@@ -561,6 +562,10 @@ namespace
 		PassParameters->ShadowTextureTiling = FVector2f(Volume.ShadowTextureTiling);
 		PassParameters->ShadowTextureOffset = FVector2f(Volume.ShadowTextureOffset);
         PassParameters->ShadowTextureVariationParams = Volume.ShadowTextureVariationParams;
+        for (int32 Index = 0; Index < 3; ++Index)
+        {
+            PassParameters->ShadowTexturePalette[Index] = Volume.ShadowTexturePalette[Index];
+        }
         PassParameters->bEffectiveLightAvailable = View.GetSceneTextures().EffectiveLightBuffer && HasBeenProduced(View.GetSceneTextures().EffectiveLightBuffer) ? 1u : 0u;
         PassParameters->EffectiveLightBufferTexture = PassParameters->bEffectiveLightAvailable ? View.GetSceneTextures().EffectiveLightBuffer : GSystemTextures.GetBlackDummy(GraphBuilder);
         PassParameters->bShadowTextureValid = Volume.bShadowTextureValid ? 1u : 0u;
