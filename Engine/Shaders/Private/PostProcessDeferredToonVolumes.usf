@@ -92,6 +92,7 @@ uint bUnifiedIndirectOcclusion; // [DeferredToon]
 float ShadowTextureWeight;
 float2 ShadowTextureTiling;
 float2 ShadowTextureOffset;
+float4 ShadowTextureVariationParams;
 float Priority;
 uint bShadowColorVolumeValid;
 uint DebugView;
@@ -132,6 +133,48 @@ float4 SampleColorCurve(float Value, float4 Samples[16])
 float SampleDeferredToonFacing(float2 UV)
 {
 	return saturate(SpecularBufferTexture.SampleLevel(SpecularBufferSampler, UV, 0).a);
+}
+
+float DeferredToonShadowVariationHash(float2 Cell)
+{
+    const int2 SignedCell = int2(Cell);
+    uint Hash = uint(SignedCell.x) * 1664525u + uint(SignedCell.y) * 1013904223u;
+    Hash ^= Hash >> 16u;
+    Hash *= 2246822519u;
+    Hash ^= Hash >> 13u;
+    return float(Hash & 0x00ffffffu) * (1.0f / 16777215.0f);
+}
+
+float DeferredToonShadowVariationNoise(float2 Position)
+{
+    const float2 Cell = floor(Position);
+    const float2 F = frac(Position);
+    const float2 Blend = F * F * (3.0f - 2.0f * F);
+    return lerp(
+        lerp(DeferredToonShadowVariationHash(Cell), DeferredToonShadowVariationHash(Cell + float2(1, 0)), Blend.x),
+        lerp(DeferredToonShadowVariationHash(Cell + float2(0, 1)), DeferredToonShadowVariationHash(Cell + float2(1, 1)), Blend.x), Blend.y);
+}
+
+float4 SampleDeferredToonShadowTexture(float2 UV, float2 SeedOffset)
+{
+    const float4 Primary = Texture2DSample(ShadowTexture, ShadowTextureSampler, UV);
+    // Uniform branch: zero keeps the previous output and avoids secondary texture reads.
+    if (ShadowTextureVariationParams.z <= 0.0f)
+    {
+        return Primary;
+    }
+    const float2 P = UV - 0.5f;
+    const float C = ShadowTextureVariationParams.x;
+    const float S = ShadowTextureVariationParams.y;
+    const float2 SecondaryUV = float2(C * P.x - S * P.y, S * P.x + C * P.y) + 0.5f + float2(0.37f, 0.61f);
+    const float4 Secondary = Texture2DSample(ShadowTexture, ShadowTextureSampler, SecondaryUV);
+    // Low-frequency variation in unwrapped box-local UVs avoids a fixed repeated blend.
+    // No frame number, screen coordinate, or time enters the pattern.
+    const float Mix = ShadowTextureVariationParams.z
+        * lerp(0.25f, 0.75f, DeferredToonShadowVariationNoise(UV * 0.37f + SeedOffset));
+    const float Alpha = lerp(Primary.a, Secondary.a, Mix);
+    const float3 Premultiplied = lerp(Primary.rgb * Primary.a, Secondary.rgb * Secondary.a, Mix);
+    return float4(Alpha > 1e-6f ? Premultiplied / max(Alpha, 1e-6f) : 0.0f, Alpha);
 }
 
 // [DeferredToon] Hard intervals: exact boundaries choose the higher band.
@@ -542,9 +585,9 @@ void MainPS(
     float4 ShadowTexel = 0.0f;
     if (bShadowTextureValid != 0u)
     {
-        ShadowTexel = Texture2DSample(ShadowTexture, ShadowTextureSampler, NormalizedPosition.yz * ShadowTextureTiling + ShadowTextureOffset) * ProjectionWeight.x
-            + Texture2DSample(ShadowTexture, ShadowTextureSampler, NormalizedPosition.zx * ShadowTextureTiling + ShadowTextureOffset) * ProjectionWeight.y
-            + Texture2DSample(ShadowTexture, ShadowTextureSampler, NormalizedPosition.xy * ShadowTextureTiling + ShadowTextureOffset) * ProjectionWeight.z;
+        ShadowTexel = SampleDeferredToonShadowTexture(NormalizedPosition.yz * ShadowTextureTiling + ShadowTextureOffset, float2(11, 37)) * ProjectionWeight.x
+            + SampleDeferredToonShadowTexture(NormalizedPosition.zx * ShadowTextureTiling + ShadowTextureOffset, float2(71, 19)) * ProjectionWeight.y
+            + SampleDeferredToonShadowTexture(NormalizedPosition.xy * ShadowTextureTiling + ShadowTextureOffset, float2(23, 83)) * ProjectionWeight.z;
     }
     float3 AuthoredShadowColor = max(ToonDarkColor.rgb, 0.0f);
     if (bShadowColorVolumeValid != 0u)

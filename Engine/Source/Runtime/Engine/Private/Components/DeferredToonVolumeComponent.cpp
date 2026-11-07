@@ -290,6 +290,9 @@ void UDeferredToonVolumeComponent::SetShadowTexture(UTexture2D* NewValue) { DTOO
 void UDeferredToonVolumeComponent::SetShadowTextureWeight(float NewValue) { DTOON_SET(ShadowTextureWeight, FMath::Clamp(NewValue, 0.0f, 1.0f), MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetShadowTextureTiling(FVector2D NewValue) { DTOON_SET(ShadowTextureTiling, NewValue, MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetShadowTextureOffset(FVector2D NewValue) { DTOON_SET(ShadowTextureOffset, NewValue, MarkRenderStateDirty()); }
+void UDeferredToonVolumeComponent::SetShadowTextureVariation(float NewValue) { DTOON_SET(ShadowTextureVariation, FMath::IsFinite(NewValue) ? FMath::Clamp(NewValue, 0.0f, 1.0f) : 0.0f, MarkRenderStateDirty()); }
+void UDeferredToonVolumeComponent::SetShadowTextureSecondaryScale(float NewValue) { DTOON_SET(ShadowTextureSecondaryScale, FMath::IsFinite(NewValue) ? FMath::Clamp(NewValue, 0.1f, 8.0f) : 1.37f, MarkRenderStateDirty()); }
+void UDeferredToonVolumeComponent::SetShadowTextureSecondaryRotation(float NewValue) { DTOON_SET(ShadowTextureSecondaryRotation, FMath::IsFinite(NewValue) ? FMath::UnwindDegrees(FMath::Fmod(NewValue, 360.0f)) : 37.0f, MarkRenderStateDirty()); }
 // [DeferredToon] Threshold edits never rebuild the underlying lighting RTs.
 void UDeferredToonVolumeComponent::SetUseLightBands(bool NewValue) { DTOON_SET(bUseLightBands, NewValue, MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetLightBandColorCurve(UCurveLinearColor* NewValue) { DTOON_SET(LightBandColorCurve, NewValue, BindCurveDelegates(); MarkRenderStateDirty()); }
