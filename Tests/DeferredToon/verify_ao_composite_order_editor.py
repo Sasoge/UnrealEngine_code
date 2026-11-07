@@ -1,4 +1,4 @@
-"""AO must survive authored indirect colors; transient D3D12 rendering only."""
+"""Independent AO attenuates diffuse even at zero GI; transient D3D12 rendering only."""
 from pathlib import Path
 import unreal
 
@@ -26,6 +26,9 @@ def configure():
     command('r.ScreenPercentage 100')
     command('r.EyeAdaptation.PreExposureOverride 1')
     isolate()
+    apply('set_direct_specular_style', unreal.DeferredToonDirectSpecularStyle.NATIVE)
+    apply('set_override_indirect_specular', False)
+    apply('set_override_emissive', False)
     mode(Mode.HARD_TWO_TONE)
     threshold(.8)
     apply('set_indirect_diffuse_style', Style.COLOR_GRADE)
@@ -33,11 +36,11 @@ def configure():
     apply('set_indirect_diffuse_dark_color', unreal.LinearColor(.04, .08, .25, 1))
     apply('set_indirect_diffuse_color_replace_weight', 1)
 
-def direct_color():
+def direct_color(rgb=(.08, .03, .01)):
     for v in volumes:
         bands = list(v.get_editor_property('light_bands'))
         for band in bands:
-            band.set_editor_property('color', unreal.LinearColor(.08, .03, .01, 1))
+            band.set_editor_property('color', unreal.LinearColor(*rgb, 1))
         v.set_light_bands(bands)
 
 for provider, select in [('lumen', lumen_again), ('sky', sky_only)]:
@@ -54,13 +57,25 @@ for provider, select in [('lumen', lumen_again), ('sky', sky_only)]:
         (prefix+'dark-half', [lambda:strength(.5)]),
         (prefix+'band-before', [lambda:apply('set_indirect_diffuse_threshold',.1), lambda:strength(0), lambda:d(42)]),
         (prefix+'band-hard', [lambda:strength(1)]),
-        (prefix+'direct-only', [direct_color, lambda:apply('set_indirect_diffuse_intensity',0), lambda:d(0)]),
-        (prefix+'composite-before', [lambda:apply('set_indirect_diffuse_intensity',1),
+        (prefix+'direct-before', [direct_color, lambda:apply('set_indirect_diffuse_intensity',0), lambda:strength(0), lambda:d(0)]),
+        (prefix+'direct-only', [lambda:strength(1)]),
+        (prefix+'direct-half', [lambda:strength(.5)]),
+        (prefix+'direct-no-override', [lambda:strength(1), lambda:apply('set_override_indirect_diffuse',False)]),
+        (prefix+'direct-mask', [lambda:d(51)]),
+        (prefix+'composite-before', [lambda:d(0), lambda:apply('set_override_indirect_diffuse',True), lambda:apply('set_indirect_diffuse_intensity',1),
                                     lambda:apply('set_indirect_diffuse_style',Style.COLOR_GRADE), lambda:strength(0)]),
         (prefix+'composite-hard', [lambda:strength(1)]),
+        # Diffuse is zero; retained non-diffuse residuals must not be multiplied by AO.
+        (prefix+'residual-before', [lambda:direct_color((0,0,0)), lambda:apply('set_indirect_diffuse_intensity',0),
+                                    lambda:apply('set_other_lighting_weight',1), lambda:strength(0)]),
+        (prefix+'residual-hard', [lambda:strength(1)]),
+        # Test explicitly extracted environment reflection as well as the native residual.
+        (prefix+'reflection-before', [lambda:apply('set_override_indirect_specular',True),
+                                      lambda:apply('set_indirect_specular_intensity',2), lambda:strength(0)]),
+        (prefix+'reflection-hard', [lambda:strength(1)]),
     ])
 phases.extend([
-    ('order-missing-valid', [lambda:sky_visibility(False), lambda:d(53)]),
+    ('order-missing-valid', [direct_color, lambda:sky_visibility(False), lambda:d(53)]),
     ('order-missing-hard', [lambda:d(0)]),
     ('order-missing-native', [lambda:mode(Mode.NATIVE)]),
 ])

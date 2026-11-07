@@ -287,7 +287,8 @@ float3 ResolveDeferredToonIndirectForGrading(float3 IndirectRGB, float3 Extracte
     return NativeIndirect;
 }
 
-// [DeferredToon] Final indirect-only attenuation. Missing/disabled providers are neutral.
+// [DeferredToon] Independent artistic AO on the composed diffuse layers.
+// Missing/disabled providers are neutral; specular and emission are composed later.
 float ResolveDeferredToonFinalAO(FDeferredToonOcclusion Occlusion)
 {
     if (bHardIndirectOcclusion == 0u)
@@ -904,6 +905,7 @@ void MainPS(
                 ? min(max(EnvironmentSample.rgb, 0.0f), RemainingAfterDirect) : 0.0f;
             const float3 EnvironmentContribution = ExtractedEnvironment * max(IndirectSpecularIntensity, 0.0f);
             const float3 Residual = RemainingAfterDirect - ExtractedEnvironment;
+            float3 DiffuseContribution = GradedDirect;
             float3 OtherContribution = Residual * saturate(OtherLightingWeight);
             if (bValidIndirect && (bOverrideIndirectDiffuse != 0u || (bUnifiedIndirectOcclusion != 0u && Occlusion.Source != 0u)))
             {
@@ -937,12 +939,15 @@ void MainPS(
                 {
                     GradedIndirect = NativeIndirect * PrimaryView.PreExposure * saturate(OtherLightingWeight);
                 }
-                // [DeferredToon] Apply after color replacement, whole-GI bands and
-                // standalone weighting. Never attenuate direct light or specular.
-                GradedIndirect *= ResolveDeferredToonFinalAO(Occlusion);
-                OtherContribution = GradedIndirect + (Residual - ExtractedIndirect) * saturate(OtherLightingWeight);
+                DiffuseContribution += GradedIndirect;
+                OtherContribution = (Residual - ExtractedIndirect) * saturate(OtherLightingWeight);
             }
-            const float3 WithoutDirectHighlight = GradedDirect + OtherContribution + EnvironmentContribution + EmissionContribution;
+            // [DeferredToon] AO is independent of indirect intensity/override and
+            // Other Lighting Weight. Restore captured before-AO indirect above, then
+            // attenuate graded direct + indirect diffuse exactly once. Keep native
+            // residuals, environment reflections and emission outside this product.
+            DiffuseContribution *= ResolveDeferredToonFinalAO(Occlusion);
+            const float3 WithoutDirectHighlight = DiffuseContribution + OtherContribution + EnvironmentContribution + EmissionContribution;
             // Native direct specular was removed above exactly once. At band 1 the
             // authored endpoint replaces this surface result, without F0/light/box tint.
             const float3 WithDirectHighlight = bStyleSpecular && bValidHighlight

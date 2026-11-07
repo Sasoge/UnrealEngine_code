@@ -1,4 +1,4 @@
-"""Check AO after indirect replacement/banding, with direct light preserved."""
+"""Check independent diffuse AO, zero GI, native residuals and reflection exclusion."""
 from pathlib import Path
 import sys
 import numpy as np
@@ -39,13 +39,33 @@ for provider in ['lumen','sky']:
     print(provider,'GI band AO-strength MAE',band_error)
     assert band_error<3,'Independent AO still changes the GI palette classification'
     direct = read(p+'direct-only')
+    direct_before = read(p+'direct-before')
+    direct_half = read(p+'direct-half')
     before = read(p+'composite-before')
     hard = read(p+'composite-hard')
     error = float(np.abs(hard[dark]-direct[dark]).mean())
     print(provider,'occluded composite vs direct-only MAE',error)
-    assert direct[dark].mean()>10,'Direct contribution missing from test'
-    assert error<3,'AO attenuated direct light or failed to remove indirect'
+    assert direct_before[dark].mean()>10,'Direct contribution missing from test'
+    assert direct[dark].mean()<5,'AO disappeared when indirect intensity was zero'
+    assert direct_before[dark].mean()>direct_half[dark].mean()>direct[dark].mean()
+    assert np.abs(direct_before[lit]-direct[lit]).mean()<3,'AO changed unoccluded direct diffuse'
+    assert error<3,'AO failed to attenuate both diffuse layers'
+    assert np.abs(read(p+'direct-no-override')[valid]-direct[valid]).mean()<3,'AO still depends on enabling indirect grading'
+    assert np.abs(read(p+'direct-mask')[valid]-read(p+'mask')[valid]).mean()<3,'GI intensity changed AO selection'
     assert np.abs(before[lit]-hard[lit]).mean()<3
+    for layer in ['residual','reflection']:
+        before = read(p+layer+'-before')
+        hard = read(p+layer+'-hard')
+        error = float(np.abs(before[valid]-hard[valid]).mean())
+        dark_error = float(np.abs(before[dark]-hard[dark]).mean())
+        # Without TAA, native residuals contain stochastic per-pixel noise even
+        # outside AO. Test the affected AO interiors directly, and additionally
+        # reject a whole-frame/channel brightness shift; log raw MAE as evidence.
+        bias = float(np.abs(before[valid].mean(axis=0)-hard[valid].mean(axis=0)).max())
+        print(provider,layer,'raw MAE',error,'AO interior MAE',dark_error,'RGB bias',bias,'AO signal',before[dark].mean())
+        assert before[dark].mean()>1,'Non-diffuse test has no visible signal in AO regions'
+        assert dark_error<3,'AO attenuated non-diffuse lighting'
+        assert bias<1,'Non-diffuse lighting has a systematic brightness shift'
 assert read('order-missing-valid').max()<5
 assert np.abs(read('order-missing-hard')-read('order-missing-native')).mean()<2
 print('AO_COMPOSITE_ORDER_IMAGE_PASS')

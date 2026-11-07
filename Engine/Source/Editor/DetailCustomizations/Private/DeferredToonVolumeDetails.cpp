@@ -72,7 +72,7 @@ void FDeferredToonVolumeDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBu
         {TEXT("Toon Emissive"), FText::FromString(bChinese ? TEXT("风格化 | 自发光") : TEXT("Toon | Emissive")), true},
         {TEXT("Toon Reflections"), FText::FromString(bChinese ? TEXT("风格化 | 环境镜面反射") : TEXT("Toon | Environment Reflections")), true},
         {TEXT("Toon Indirect"), FText::FromString(bChinese ? TEXT("风格化 | 间接漫反射") : TEXT("Toon | Indirect Diffuse")), true}, // [DeferredToon]
-        {TEXT("Toon Occlusion"), FText::FromString(bChinese ? TEXT("风格化 | 间接漫反射遮蔽") : TEXT("Toon | Indirect Diffuse Occlusion")), true}, // [DeferredToon]
+        {TEXT("Toon Occlusion"), FText::FromString(bChinese ? TEXT("风格化 | 独立遮蔽（AO）") : TEXT("Toon | Independent Occlusion (AO)")), true}, // [DeferredToon]
         {TEXT("Toon Textures"), FText::FromString(bChinese ? TEXT("风格化 | 纹理") : TEXT("Toon | Textures")), true},
         {TEXT("Toon Bounds"), FText::FromString(bChinese ? TEXT("风格化 | 盒体范围与混合") : TEXT("Toon | Box & Blending")), true},
         {TEXT("Toon Debug"), FText::FromString(bChinese ? TEXT("风格化 | 调试") : TEXT("Toon | Debug")), true},
@@ -84,8 +84,8 @@ void FDeferredToonVolumeDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBu
     .WholeRowContent()
     [
         SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(bChinese
-            ? TEXT("自动选择有效来源：Lumen 短程 AO / 普通天光综合遮蔽。50 查看原始遮蔽，54 查看来源，51 查看遮蔽二分。单独处理 AO 时无需开启整层间接光调色或二分。旧分路参数保留在高级设置中。")
-            : TEXT("Auto source: Lumen short-range AO / dynamic sky occlusion. View 50: raw AO; 54: source; 51: AO two-tone mask. AO-only processing needs no whole-layer indirect grading or quantization. Legacy settings remain under Advanced.")))
+            ? TEXT("自动选择有效来源：Lumen 短程 AO / 普通天光综合遮蔽。50 查看原始遮蔽，54 查看来源，51 查看遮蔽二分。二分 AO 独立作用于直接与间接漫反射，间接光强度为 0 时仍生效；高光、反射、自发光不受此 AO 压暗。统一强度和旧分路仍只调整间接光。")
+            : TEXT("Auto source: Lumen short-range AO / dynamic sky occlusion. View 50: raw AO; 54: source; 51: AO two-tone mask. AO Two-Tone independently attenuates direct + indirect diffuse, even at zero indirect intensity. Specular, reflections and emission are excluded. Unified strength and legacy controls still affect indirect only.")))
     ];
     TArray<TPair<FName, FText>> SectionLabels;
     SectionLabels.Emplace(TEXT("Toon Language"), FText::FromString(TEXT("界面语言 / Language")));
