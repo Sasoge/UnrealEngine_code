@@ -293,15 +293,6 @@ void UDeferredToonVolumeComponent::SetShadowTextureOffset(FVector2D NewValue) { 
 void UDeferredToonVolumeComponent::SetShadowTextureVariation(float NewValue) { DTOON_SET(ShadowTextureVariation, FMath::IsFinite(NewValue) ? FMath::Clamp(NewValue, 0.0f, 1.0f) : 0.0f, MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetShadowTextureSecondaryScale(float NewValue) { DTOON_SET(ShadowTextureSecondaryScale, FMath::IsFinite(NewValue) ? FMath::Clamp(NewValue, 0.1f, 8.0f) : 1.37f, MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetShadowTextureSecondaryRotation(float NewValue) { DTOON_SET(ShadowTextureSecondaryRotation, FMath::IsFinite(NewValue) ? FMath::UnwindDegrees(FMath::Fmod(NewValue, 360.0f)) : 37.0f, MarkRenderStateDirty()); }
-void UDeferredToonVolumeComponent::SetUseShadowTexturePalette(bool NewValue) { DTOON_SET(bUseShadowTexturePalette, NewValue, MarkRenderStateDirty()); }
-void UDeferredToonVolumeComponent::SetShadowTexturePalette(FLinearColor Dark, FLinearColor Middle, FLinearColor Light)
-{
-    if (!AreDynamicDataChangesAllowed()) return;
-    ShadowTexturePaletteDark = Dark;
-    ShadowTexturePaletteMiddle = Middle;
-    ShadowTexturePaletteLight = Light;
-    MarkRenderStateDirty();
-}
 // [DeferredToon] Threshold edits never rebuild the underlying lighting RTs.
 void UDeferredToonVolumeComponent::SetUseLightBands(bool NewValue) { DTOON_SET(bUseLightBands, NewValue, MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetLightBandColorCurve(UCurveLinearColor* NewValue) { DTOON_SET(LightBandColorCurve, NewValue, BindCurveDelegates(); MarkRenderStateDirty()); }

@@ -91,9 +91,8 @@ public:
     float ShadowTextureWeight = 1.0f;
     FVector2D ShadowTextureTiling = FVector2D(1.0, 1.0);
     FVector2D ShadowTextureOffset = FVector2D::ZeroVector;
-    // Scaled rotation (cos, sin), variation strength, enable three-color palette.
+    // Scaled rotation (cos, sin), variation strength, reserved.
     FVector4f ShadowTextureVariationParams = FVector4f(1.0f, 0.0f, 0.0f, 0.0f);
-    FVector4f ShadowTexturePalette[3];
     FTextureRHIRef ShadowTextureResource;
     bool bShadowTextureValid = false;
 
