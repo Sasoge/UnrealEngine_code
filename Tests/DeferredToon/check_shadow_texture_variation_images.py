@@ -32,9 +32,29 @@ for name in ['scale-change', 'rotation-change']:
     assert np.abs(read(name) - varied)[region].mean() > .005, name
 assert np.abs(read('reference-on') - read('reference-off'))[region].mean() > .002, 'Reference image unchanged'
 
-# With opaque inputs, variation strength should interpolate continuously without overshoot.
-half_error = np.abs(read('varied-half') - (periodic + varied) * .5)[region]
-assert half_error.max() < 2 / 255, ('Half strength', half_error.max())
+# Coverage must select either the original or brighter result, not blend them.
+half = read('varied-half')
+to_original = np.abs(half - periodic).max(axis=2)
+to_brighter = np.abs(half - varied).max(axis=2)
+assert np.minimum(to_original, to_brighter)[region].max() < 2 / 255
+changed = region & (np.abs(periodic - varied).max(axis=2) > .03)
+fraction_selected = (to_brighter[changed] < 2 / 255).mean()
+assert .1 < fraction_selected < .9, ('Partial coverage ineffective', fraction_selected)
+
+# B is independently sampled from a baked offset copy. Compare actual filtered
+# RGB values, rather than reproducing the shader's UV/noise implementation.
+a, b, selected = read('selection-a'), read('selection-b'), read('selection-brighter')
+luma = np.array([.2126, .7152, .0722])
+la, lb = a @ luma, b @ luma
+expected = np.where((lb > la)[:, :, None], b, a)
+unambiguous = region & (np.abs(lb - la) > 3 / 255)
+assert unambiguous.sum() > 100000
+selection_error = np.abs(selected - expected)[unambiguous]
+assert selection_error.max() < 4 / 255, ('Brighter whole-color selection', selection_error.max())
+assert (selected @ luma - la)[region].min() > -2 / 255, 'Opaque texture became darker'
+half = read('selection-half')
+assert np.minimum(np.abs(half - a).max(axis=2), np.abs(half - selected).max(axis=2))[region].max() < 2 / 255, 'Coverage invented new colors'
+near('selection-a', 'selection-a-restored')
 
 # Find the original screen-space repeat distance on the top-down flat receiver.
 # Evaluate repetition directly from pixels, without reimplementing the shader noise.
@@ -68,9 +88,25 @@ assert np.abs(read('scope-off') - read('scope-on'))[dark].mean() > .005
 
 alpha = read('alpha')[region]
 assert alpha[:, 0].max() > .8 and alpha[:, 0].min() < .1, 'Alpha coverage test is ineffective'
-# Bilinear source filtering already mixes hidden RGB at alpha edges. The second
-# layer must not introduce broad green contamination beyond that baseline.
-baseline_green = read('alpha-off')[region, 1].mean()
-assert alpha[:, 1].mean() < baseline_green + .002, ('Cross-layer alpha leakage', baseline_green, alpha[:, 1].mean())
+# Selection joins both layers' coverage and therefore also keeps both sets of
+# filtered edges. Mean edge color need not match a single-layer baseline. Verify
+# that edge amplitude is not amplified and no broad green regions are invented.
+baseline_green_max = read('alpha-off')[region, 1].max()
+assert alpha[:, 1].max() < baseline_green_max + 2 / 255
 assert np.quantile(alpha[:, 1], .90) < 2 / 255 and alpha[:, 2].max() < 2 / 255
-print(f'SHADOW_TEXTURE_VARIATION_PASS: repeat lag={lag}px, error {old_error:.5f} -> {new_error:.5f}; camera match={best}; band scope, alpha, controls, restoration and both output modes passed')
+
+# Independently rendered alpha A/B must match the complete selected RGBA after
+# composition over black. Hidden green at alpha=0 must never erase visible red.
+aa, ab, chosen = read('alpha-selection-a'), read('alpha-selection-b'), read('alpha-selection-brighter')
+assert np.minimum(np.abs(chosen - aa).max(axis=2), np.abs(chosen - ab).max(axis=2))[region].max() < 4 / 255
+# Exclude partially transparent filtered edges: their unassociated RGB can be
+# brighter than opaque red, and selecting their complete RGBA is intentional.
+opaque = region & (((aa[:, :, 0] > .99) & (ab.max(axis=2) < 1 / 255))
+                   | ((ab[:, :, 0] > .99) & (aa.max(axis=2) < 1 / 255))
+                   | ((aa[:, :, 0] > .99) & (ab[:, :, 0] > .99)))
+assert opaque.sum() > 100000
+assert chosen[:, :, 0][opaque].min() > .98, 'Hidden RGB replaced visible red'
+empty = region & (np.maximum(aa, ab).max(axis=2) < 1 / 255)
+assert empty.sum() > 10000
+assert chosen[empty].max() < 2 / 255, 'Transparent samples became visible'
+print(f'SHADOW_TEXTURE_VARIATION_PASS: repeat lag={lag}px, error {old_error:.5f} -> {new_error:.5f}; camera match={best}; whole-color error={selection_error.max():.5f}, partial coverage={fraction_selected:.3f}; band scope, alpha, controls, restoration and both output modes passed')

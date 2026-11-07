@@ -1,4 +1,4 @@
-"""Actual GPU comparisons on a flat receiver; all actor/asset edits are unsaved."""
+"""Actual GPU brighter-sample comparisons; all actor/asset edits are unsaved."""
 from pathlib import Path
 import struct
 import unreal
@@ -7,8 +7,6 @@ source = Path(__file__).with_name('verify_direct_specular_editor.py').read_text(
 exec(compile(source.split('\nphases = [', 1)[0], 'shadow_variation_setup', 'exec'), globals())
 out = Path(unreal.Paths.project_saved_dir()) / 'Automation/ShadowTextureVariation'
 out.mkdir(parents=True, exist_ok=True)
-# Keep these regression captures focused on the original continuous variation.
-apply('set_preserve_shadow_texture_colors', False)
 for actor in actors:
     if actor.get_components_by_class(unreal.StaticMeshComponent):
         actor.set_is_temporarily_hidden_in_editor(True)
@@ -78,6 +76,40 @@ alpha_texture.set_editor_property('srgb', False)
 alpha_texture.set_editor_property('compression_settings', unreal.TextureCompressionSettings.TC_VECTOR_DISPLACEMENTMAP)
 alpha_texture.set_editor_property('mip_gen_settings', unreal.TextureMipGenSettings.TMGS_NO_MIPMAPS)
 
+# Independent captures of A and a baked UV-shifted B verify whole-color selection,
+# including filtered edges. Unequal RGB channels catch per-channel max mistakes.
+selection_colors = [(204, 0, 13), (0, 102, 51), (13, 13, 179)]
+def selection_pixel(x, y):
+    return selection_colors[(x // 20 + y // 25) % 3]
+
+def selection_texture(name, shifted, transparent=False):
+    path = out / (name + '.tga')
+    header = struct.pack('<BBBHHBHHHHBB', 0, 0, 2, 0, 0, 0, 0, 0, 100, 100, 32, 0x28)
+    def source_pixel(x, y):
+        if transparent:
+            return (255, 0, 0, 255) if x < 50 else (0, 255, 0, 0)
+        return (*selection_pixel(x, y), 255)
+    pixels = [source_pixel((x + 37) % 100, (y + 61) % 100) if shifted else source_pixel(x, y)
+              for y in range(100) for x in range(100)]
+    path.write_bytes(header + b''.join(bytes((c[2], c[1], c[0], c[3])) for c in pixels))
+    task = unreal.AssetImportTask()
+    task.set_editor_property('filename', str(path.resolve()))
+    task.set_editor_property('destination_path', '/Game/__DeferredToonTransientTests')
+    task.set_editor_property('destination_name', name)
+    task.set_editor_property('automated', True)
+    task.set_editor_property('save', False)
+    unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])
+    asset = task.get_objects()[0]
+    asset.set_editor_property('srgb', False)
+    asset.set_editor_property('compression_settings', unreal.TextureCompressionSettings.TC_VECTOR_DISPLACEMENTMAP)
+    asset.set_editor_property('mip_gen_settings', unreal.TextureMipGenSettings.TMGS_NO_MIPMAPS)
+    return asset
+
+selection_a = selection_texture('ShadowSelectionA', False)
+selection_b = selection_texture('ShadowSelectionB', True)
+alpha_a = selection_texture('ShadowAlphaSelectionA', False, True)
+alpha_b = selection_texture('ShadowAlphaSelectionB', True, True)
+
 def variation(value): apply('set_shadow_texture_variation', value)
 def texture(value): apply('set_shadow_texture', value)
 def set_camera(location): editor.set_level_viewport_camera_info(location, unreal.Rotator(pitch=-90, yaw=0, roll=0))
@@ -111,6 +143,14 @@ phases = [
     ('scope-mask-after', [lambda: d(22)]),
     ('reference-off', [lambda: sun.set_visibility(False), lambda: blocker.set_is_temporarily_hidden_in_editor(True), lambda: texture(reference), lambda: d(0), lambda: variation(0)]),
     ('reference-on', [lambda: variation(1)]),
+    ('selection-a', [lambda: texture(selection_a), lambda: variation(0), lambda: apply('set_shadow_texture_secondary_scale', 1), lambda: apply('set_shadow_texture_secondary_rotation', 0)]),
+    ('selection-b', [lambda: texture(selection_b)]),
+    ('selection-brighter', [lambda: texture(selection_a), lambda: variation(1)]),
+    ('selection-half', [lambda: variation(.5)]),
+    ('selection-a-restored', [lambda: variation(0)]),
+    ('alpha-selection-a', [lambda: texture(alpha_a)]),
+    ('alpha-selection-b', [lambda: texture(alpha_b)]),
+    ('alpha-selection-brighter', [lambda: texture(alpha_a), lambda: variation(1)]),
 ]
 # Public band-value view is 22; all captures use the current public debug index table.
 exec(compile('\nphase = 0\n' + loop.replace('INDIRECT_DIFFUSE', 'SHADOW_VARIATION'), 'shadow_variation_loop', 'exec'), globals())

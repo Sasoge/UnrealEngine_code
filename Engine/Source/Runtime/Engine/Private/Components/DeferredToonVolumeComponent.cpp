@@ -7,7 +7,6 @@
 #include "Curves/CurveLinearColor.h"
 #include "SceneInterface.h"
 #include "UObject/UnrealType.h"
-#include "UObject/UObjectGlobals.h"
 #include "RenderCommandFence.h"
 #include "Serialization/CustomVersion.h" // [DeferredToon]
 
@@ -91,13 +90,6 @@ void UDeferredToonVolumeComponent::OnRegister()
     Super::OnRegister();
 #if WITH_EDITORONLY_DATA
     BindCurveDelegates();
-#endif
-#if WITH_EDITOR
-    UpdateShadowTextureSourceColors();
-    if (!ShadowTexturePropertyChangedHandle.IsValid())
-    {
-        ShadowTexturePropertyChangedHandle = FCoreUObjectDelegates::OnObjectPropertyChanged.AddUObject(this, &UDeferredToonVolumeComponent::OnReferencedShadowTextureChanged);
-    }
 #endif
     if (ObjectID == 0 && !HasAnyFlags(RF_ClassDefaultObject))
     {
@@ -223,10 +215,6 @@ void UDeferredToonVolumeComponent::DestroyRenderState_Concurrent()
 
 void UDeferredToonVolumeComponent::OnUnregister()
 {
-#if WITH_EDITOR
-    FCoreUObjectDelegates::OnObjectPropertyChanged.Remove(ShadowTexturePropertyChangedHandle);
-    ShadowTexturePropertyChangedHandle.Reset();
-#endif
 #if WITH_EDITORONLY_DATA
     UnbindCurveDelegates();
 #endif
@@ -298,24 +286,7 @@ void UDeferredToonVolumeComponent::SetOverrideLumenShortRangeAO(bool NewValue) {
 void UDeferredToonVolumeComponent::SetLumenShortRangeAOStrength(float NewValue) { SetIndirectOcclusionMode(EDeferredToonIndirectOcclusionMode::Legacy); DTOON_SET(LumenShortRangeAOStrength, FMath::Clamp(NewValue, 0.0f, 1.0f), MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetSkyOcclusionColor(FLinearColor NewValue) { SetIndirectOcclusionMode(EDeferredToonIndirectOcclusionMode::Legacy); DTOON_SET(SkyOcclusionColor, NewValue, MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetSkyOcclusionColorReplaceWeight(float NewValue) { SetIndirectOcclusionMode(EDeferredToonIndirectOcclusionMode::Legacy); DTOON_SET(SkyOcclusionColorReplaceWeight, FMath::Clamp(NewValue, 0.0f, 1.0f), MarkRenderStateDirty()); }
-void UDeferredToonVolumeComponent::SetShadowTexture(UTexture2D* NewValue)
-{
-    if (!AreDynamicDataChangesAllowed()) return;
-    ShadowTexture = NewValue;
-#if WITH_EDITOR
-    UpdateShadowTextureSourceColors();
-#endif
-    MarkRenderStateDirty();
-}
-void UDeferredToonVolumeComponent::SetPreserveShadowTextureColors(bool NewValue)
-{
-    if (!AreDynamicDataChangesAllowed()) return;
-    bPreserveShadowTextureColors = NewValue;
-#if WITH_EDITOR
-    UpdateShadowTextureSourceColors();
-#endif
-    MarkRenderStateDirty();
-}
+void UDeferredToonVolumeComponent::SetShadowTexture(UTexture2D* NewValue) { DTOON_SET(ShadowTexture, NewValue, MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetShadowTextureWeight(float NewValue) { DTOON_SET(ShadowTextureWeight, FMath::Clamp(NewValue, 0.0f, 1.0f), MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetShadowTextureTiling(FVector2D NewValue) { DTOON_SET(ShadowTextureTiling, NewValue, MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetShadowTextureOffset(FVector2D NewValue) { DTOON_SET(ShadowTextureOffset, NewValue, MarkRenderStateDirty()); }
@@ -365,11 +336,6 @@ void UDeferredToonVolumeComponent::UseTwoBandCompatibility()
 #if WITH_EDITOR
 void UDeferredToonVolumeComponent::HandlePostEditChange(FName PropertyName)
 {
-    if (PropertyName == GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, ShadowTexture)
-        || PropertyName == GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, bPreserveShadowTextureColors))
-    {
-        UpdateShadowTextureSourceColors();
-    }
     if (PropertyName == TEXT("RelativeLocation") ||
         PropertyName == TEXT("RelativeRotation") ||
         PropertyName == TEXT("RelativeScale3D"))
@@ -397,15 +363,6 @@ void UDeferredToonVolumeComponent::HandlePostEditChange(FName PropertyName)
                 Owner->SyncEditorBounds();
             }
         }
-        MarkRenderStateDirty();
-    }
-}
-
-void UDeferredToonVolumeComponent::OnReferencedShadowTextureChanged(UObject* Object, FPropertyChangedEvent& Event)
-{
-    if (Object == ShadowTexture)
-    {
-        UpdateShadowTextureSourceColors();
         MarkRenderStateDirty();
     }
 }

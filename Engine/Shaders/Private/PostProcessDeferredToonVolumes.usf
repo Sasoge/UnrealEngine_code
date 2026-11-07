@@ -93,7 +93,6 @@ float ShadowTextureWeight;
 float2 ShadowTextureTiling;
 float2 ShadowTextureOffset;
 float4 ShadowTextureVariationParams;
-float4 ShadowTextureSourceColors[3];
 float Priority;
 uint bShadowColorVolumeValid;
 uint DebugView;
@@ -156,53 +155,33 @@ float DeferredToonShadowVariationNoise(float2 Position)
         lerp(DeferredToonShadowVariationHash(Cell + float2(0, 1)), DeferredToonShadowVariationHash(Cell + float2(1, 1)), Blend.x), Blend.y);
 }
 
-float3 RestoreDeferredToonShadowSourceColors(float3 Color)
-{
-    float3 Selected = ShadowTextureSourceColors[0].rgb;
-    float3 Delta = Color - Selected;
-    float BestDistance = dot(Delta, Delta);
-    UNROLL
-    for (uint Index = 1u; Index < 3u; ++Index)
-    {
-        Delta = Color - ShadowTextureSourceColors[Index].rgb;
-        const float Distance = dot(Delta, Delta);
-        if (Distance < BestDistance)
-        {
-            Selected = ShadowTextureSourceColors[Index].rgb;
-            BestDistance = Distance;
-        }
-    }
-    return Selected;
-}
-
 float4 SampleDeferredToonShadowTexture(float2 UV, float2 SeedOffset)
 {
     const float4 Primary = Texture2DSample(ShadowTexture, ShadowTextureSampler, UV);
-    // Uniform branch: zero avoids secondary texture reads. Source-color restore
-    // is independent of variation strength, including the single-sample case.
+    // Uniform branch: zero keeps the original sample and avoids the second read.
     if (ShadowTextureVariationParams.z <= 0.0f)
     {
-        return float4(ShadowTextureVariationParams.w > 0.0f ? RestoreDeferredToonShadowSourceColors(Primary.rgb) : Primary.rgb, Primary.a);
+        return Primary;
     }
     const float2 P = UV - 0.5f;
     const float C = ShadowTextureVariationParams.x;
     const float S = ShadowTextureVariationParams.y;
     const float2 SecondaryUV = float2(C * P.x - S * P.y, S * P.x + C * P.y) + 0.5f + float2(0.37f, 0.61f);
     const float4 Secondary = Texture2DSample(ShadowTexture, ShadowTextureSampler, SecondaryUV);
-    // Low-frequency variation in unwrapped box-local UVs avoids a fixed repeated blend.
-    // No frame number, screen coordinate, or time enters the pattern.
-    const float Mix = ShadowTextureVariationParams.z
-        * lerp(0.25f, 0.75f, DeferredToonShadowVariationNoise(UV * 0.37f + SeedOffset));
-    const float Alpha = lerp(Primary.a, Secondary.a, Mix);
-    const float3 Premultiplied = lerp(Primary.rgb * Primary.a, Secondary.rgb * Secondary.a, Mix);
-    float3 MixedColor = Alpha > 1e-6f ? Premultiplied / max(Alpha, 1e-6f) : 0.0f;
-    // Restore this projection's mixed TEXTURE to its original three colors,
-    // before triplanar weighting, shadow masking, material and lighting blends.
-    if (ShadowTextureVariationParams.w > 0.0f)
+    // Choose one complete RGBA sample by linear luminance, never per-channel max
+    // or a color lerp. Hidden RGB in a fully transparent sample cannot win.
+    const float3 LuminanceWeights = float3(0.2126f, 0.7152f, 0.0722f);
+    const bool bUseSecondary = Secondary.a > 1e-6f
+        && (Primary.a <= 1e-6f || dot(Secondary.rgb, LuminanceWeights) > dot(Primary.rgb, LuminanceWeights));
+    const float4 Brighter = bUseSecondary ? Secondary : Primary;
+    if (ShadowTextureVariationParams.z >= 1.0f)
     {
-        MixedColor = RestoreDeferredToonShadowSourceColors(MixedColor);
+        return Brighter;
     }
-    return float4(MixedColor, Alpha);
+    // Intermediate strength controls spatial coverage, not color interpolation.
+    // The low-frequency gate is fixed in unwrapped box-local UVs, not time/screen.
+    const float CoverageNoise = DeferredToonShadowVariationNoise(UV * 0.37f + SeedOffset);
+    return CoverageNoise < ShadowTextureVariationParams.z ? Brighter : Primary;
 }
 
 // [DeferredToon] Hard intervals: exact boundaries choose the higher band.

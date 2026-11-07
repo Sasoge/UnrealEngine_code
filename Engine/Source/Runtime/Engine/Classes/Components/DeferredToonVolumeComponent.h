@@ -347,7 +347,7 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Textures", meta=(ToolTip="UV offset shared by box-local triplanar projections.", DisplayName="Texture Offset", DisplayPriority="3", EditCondition="ShadowTexture != nullptr && ((OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade || OutputMode == EDeferredToonVolumeOutputMode::ToonRecompose) || OutputMode == EDeferredToonVolumeOutputMode::NativeComposite)", EditConditionHides))
     FVector2D ShadowTextureOffset = FVector2D::ZeroVector;
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Textures", meta=(DisplayName="Texture Variation", ClampMin="0.0", ClampMax="1.0", DisplayPriority="4", EditCondition="ShadowTexture != nullptr && (OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade || OutputMode == EDeferredToonVolumeOutputMode::ToonRecompose || OutputMode == EDeferredToonVolumeOutputMode::NativeComposite)", EditConditionHides, ToolTip="Break up visible repetition using a second scaled, rotated and offset sample of the same texture with spatially varying blending. 0 restores the original sampling. Does not change which light bands accept the texture. Adds up to three texture samples per pixel."))
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Textures", meta=(DisplayName="Texture Variation Coverage", ClampMin="0.0", ClampMax="1.0", DisplayPriority="4", EditCondition="ShadowTexture != nullptr && (OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade || OutputMode == EDeferredToonVolumeOutputMode::ToonRecompose || OutputMode == EDeferredToonVolumeOutputMode::NativeComposite)", EditConditionHides, ToolTip="Choose the brighter complete color from two scaled, rotated samples. 0 uses the original sample; 1 selects the brighter sample everywhere. Intermediate values enable selection over stable low-frequency regions, without blending colors or quantizing a palette. Transparent samples cannot replace visible colors. Does not change which light bands accept the texture. Adds up to three texture samples per pixel."))
     float ShadowTextureVariation = 1.0f;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Textures", AdvancedDisplay, meta=(DisplayName="Secondary Texture Scale", ClampMin="0.1", ClampMax="8.0", UIMax="4.0", DisplayPriority="5", EditCondition="ShadowTexture != nullptr && ShadowTextureVariation > 0.0 && (OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade || OutputMode == EDeferredToonVolumeOutputMode::ToonRecompose || OutputMode == EDeferredToonVolumeOutputMode::NativeComposite)", EditConditionHides, ToolTip="Relative tiling of the second sample. A non-integer scale helps hide repetition; larger values make secondary shapes smaller."))
@@ -355,15 +355,6 @@ public:
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Textures", AdvancedDisplay, meta=(DisplayName="Secondary Texture Rotation", Units="deg", UIMin="-180.0", UIMax="180.0", DisplayPriority="6", EditCondition="ShadowTexture != nullptr && ShadowTextureVariation > 0.0 && (OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade || OutputMode == EDeferredToonVolumeOutputMode::ToonRecompose || OutputMode == EDeferredToonVolumeOutputMode::NativeComposite)", EditConditionHides, ToolTip="Rotation of the second sample within each box-local projection. Applied in texture space, independent of camera movement."))
     float ShadowTextureSecondaryRotation = 37.0f;
-
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Textures", meta=(DisplayName="Preserve Original Three Colors", DisplayPriority="7", EditCondition="ShadowTexture != nullptr && (OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade || OutputMode == EDeferredToonVolumeOutputMode::ToonRecompose || OutputMode == EDeferredToonVolumeOutputMode::NativeComposite)", EditConditionHides, ToolTip="Automatically derive three representative colors from the assigned texture. Restore those colors immediately after each projection's variation blend, before triplanar blending. No manual palette is needed. Missing source colors preserve continuous blending."))
-    bool bPreserveShadowTextureColors = true;
-
-    // Derived source data, serialized for cooked rendering. Not an authored palette.
-    UPROPERTY()
-    TArray<FLinearColor> ShadowTextureSourceColors;
-    UPROPERTY()
-    TObjectPtr<UTexture2D> ShadowTextureColorsSource = nullptr;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Debug", meta=(DisplayName="Buffer Preview", DisplayPriority="0", ToolTip="Local buffer preview. Console / Global follows the debug remote or CVar; Selected Output shows the current output mode. 22 displays the selected band."))
     EDeferredToonDebugView DebugView;
@@ -450,9 +441,6 @@ public:
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetShadowTextureVariation(float NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetShadowTextureSecondaryScale(float NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetShadowTextureSecondaryRotation(float NewValue);
-    UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetPreserveShadowTextureColors(bool NewValue);
-    UFUNCTION(BlueprintPure, Category="Deferred Toon Volume|Texture Source", meta=(ToolTip="Read the automatically derived linear source colors. Empty when no matching source data is available."))
-    TArray<FLinearColor> GetShadowTextureSourceColors() const { return ShadowTexture && ShadowTextureColorsSource == ShadowTexture ? ShadowTextureSourceColors : TArray<FLinearColor>(); }
 
     // [DeferredToon] Editor presets and runtime APIs share the same proxy invalidation.
     UFUNCTION(BlueprintCallable, CallInEditor, Category="Toon Bands", meta=(DisplayName="Reset to Four Bands", ToolTip="Replaces the current band array with the four-band preset and enables it. Existing colors and other output controls are retained. Undo is supported."))
@@ -467,7 +455,6 @@ public:
     ENGINE_API FDeferredToonVolumeSceneProxy* CreateSceneProxy();
 
 #if WITH_EDITOR
-    virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
     virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
     virtual void PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent) override;
 #endif
@@ -487,11 +474,6 @@ protected:
     void UnbindCurveDelegates();
     void OnReferencedCurveChanged(UCurveBase* Curve, EPropertyChangeType::Type ChangeType);
 #if WITH_EDITORONLY_DATA
-    UPROPERTY()
-    FGuid ShadowTextureColorsSourceId;
-    UPROPERTY()
-    bool bShadowTextureColorsSRGB = true;
-    FDelegateHandle ShadowTexturePropertyChangedHandle;
     FDelegateHandle FalloffCurveChangedHandle;
     FDelegateHandle LightingColorCurveChangedHandle;
     FDelegateHandle ShadowColorCurveChangedHandle;
@@ -505,8 +487,6 @@ protected:
 private:
 #if WITH_EDITOR
     void HandlePostEditChange(FName PropertyName);
-    void UpdateShadowTextureSourceColors();
-    void OnReferencedShadowTextureChanged(UObject* Object, FPropertyChangedEvent& Event);
 #endif
     void SendRenderTransformCommand();
     FDeferredToonVolumeSceneProxy* DeferredToonVolumeSceneProxy;
