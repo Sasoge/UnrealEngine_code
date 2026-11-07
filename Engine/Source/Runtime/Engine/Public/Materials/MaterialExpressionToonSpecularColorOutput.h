@@ -6,9 +6,9 @@
 #include "Materials/MaterialExpressionCustomOutput.h"
 #include "MaterialExpressionToonSpecularColorOutput.generated.h"
 
-/** Per-pixel artistic highlight color. Exports data only; does not change the native BRDF. */
+/** Per-pixel surface-color endpoint for Deferred Toon hard highlights; native BRDF stays unchanged. */
 UCLASS(MinimalAPI, collapsecategories, hidecategories=Object,
-    meta=(DisplayName="Toon Specular Color", ToolTip="Exports a material highlight color for Deferred Toon. Connect a color parameter or texture RGB. Linear RGB is clamped to 0..1. Supports opaque/masked Default Lit and Toon in the desktop deferred renderer. Preview with Toon debug 33/34; this node does not yet change highlight composition. / 材质高光颜色：连接颜色参数或纹理 RGB，使用调试视图 33/34 预览。"))
+    meta=(DisplayName="Toon Specular Color", ToolTip="Material color endpoint for Deferred Toon hard highlights in Direct Light Grade. Connect a color parameter or texture RGB (linear 0..1). Band 0 keeps the shaded surface without direct specular; band 1 reaches this color at strength 1. Ignores box tint. Supports opaque/masked Default Lit and Toon in desktop deferred rendering. Preview data with 33/34. / 材质高光目标色：直接光调色的硬边高光按档位插值到此颜色，不乘盒体染色。"))
 class UMaterialExpressionToonSpecularColorOutput : public UMaterialExpressionCustomOutput
 {
     GENERATED_UCLASS_BODY()

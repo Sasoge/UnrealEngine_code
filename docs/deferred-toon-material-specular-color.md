@@ -1,12 +1,12 @@
-# 材质高光颜色节点（数据阶段）
+# 材质高光颜色与分档插值
 
-日期：2026-11-06。
+更新：2026-11-07。节点与数据导出于 2026-11-06 完成；本次接入最终着色。
 
-## 本轮范围
+## 当前行为
 
 新增材质图节点 **Toon Specular Color / 高光颜色**，让材质传递逐像素高光配色。支持 `Color` 输入连接颜色常量、Vector Parameter 或纹理 RGB；不连接时使用节点详情中的 Default Color（默认白色）。输入为线性 RGB，限制到 0～1。
 
-本轮只扩展材质、传递和预览数据。**没有改变原生 F0、高光选区、现有高光颜色或加法合成。** 后续再把这个数据接入已讨论的高光目标色/插值合成，避免现在擅自选择染色或固定替换语义。环境镜面反射接入仍暂缓。
+在「直接光调色 / Direct Light Grade」的硬边单档或硬边多档模式下，有效节点提供高光目标色。低档位在无直接高光的表面着色与目标色之间插值，最高档位值 1、强度 1 时到达目标色。无节点的材质保留原来的盒体加法高光；「原生」模式不使用此艺术颜色。原生 BRDF、F0 与高光选区计算不变。
 
 ## 使用
 
@@ -14,12 +14,35 @@
 2. 将颜色参数或纹理 RGB 接到 `Color`。这是自定义输出节点，不需要连到主材质的 Base Color 或 Specular。
 3. 编译材质；材质实例可以通过相连的 Vector Parameter/Texture Parameter 调整配色。
 4. 使用盒体/Toon 调试面板 **33「材质高光颜色」**预览；**34「材质高光颜色有效性」**区分有无输入。
+5. 盒体选择「直接光调色」，高光方式选择「硬边多档」，强度先设为 1。档位值例如 0.3、0.6、1；低于首档阈值自动为 0。此时调材质参数就会改变最终高光。
 
 无节点时有效性为 0；有节点且颜色为黑时 RGB 为 0、有效性仍为 1。颜色预览受显示处理影响，不是物理光照，也不随灯光变化；测试时关闭色调映射以验证数值。
 
+## 着色公式与顺序
+
+```hlsl
+// 原生直接高光只从残差中扣除一次，然后完成其他层的着色。
+C0 = GradedDirect + OtherContribution + EnvironmentContribution + EmissionContribution;
+H = MaterialSpecularColor * View.PreExposure;
+t = saturate(SelectedSpecularBand * max(HighlightStrength, 0));
+WithHighlight = lerp(C0, H, t);
+Output = lerp(CurrentSceneColor, WithHighlight, BoxWeight);
+```
+
+- `C0` 是当前盒体已完成的合成颜色，含按当前设置保留的间接光、AO、环境反射和自发光，但不含已分离的原生直接高光；不是原始 Base Color，也不是含高光的 SceneColor。
+- 强度为 1 时，`t=0/0.3/0.6/1` 分别表示保留 C0、30% 目标色、60% 目标色和完全目标色。档位选择仍是硬切换，不增加空间渐变。
+- 强度 0 移除直接高光并保留 C0；大于 1 会让较低档更快达到目标色。权重限制到 1，不向目标色之外外推。
+- 有效节点不再乘盒体高光染色、材质底色或灯光/F0 颜色。灯光、法线、粗糙度、F0、视角、可见性仍通过原生高光影响**选区和选档**。
+- **满权重是表面颜色替换**，会覆盖 C0 中包含的间接光、环境反射、自发光。中间档对整个 C0 与 H 插值。这是使最亮区到达指定颜色的艺术合成方式；不是保持所有层能量的加法。
+- 最终颜色仍受盒体混合/边缘、后续曝光、色调映射、Bloom、抗锯齿影响。目标色精确匹配指全盒体权重下、后处理前的线性颜色。
+- 无节点或不支持的像素保留旧加法：`C0 + StyledSpecular`。黑色有效节点仍执行插值，不触发回退。原生高光导出不可用时不凭空产生高光。
+- 调试 31 是原生选档值（不含强度）；32 在有节点处显示目标贡献 `H*t`，不会显示同时衰减的 `C0*(1-t)`；33/34 继续检查材质颜色及有效性。最终插值请看正常输出。
+
+本次没有增加 RT、Pass、参数布局或公共调试编号。硬边路径增加一次 GBuffer D 采样和一次颜色插值；环境反射中命中场景的风格化集成仍未接入。
+
 ## 数据路径与兼容性
 
-`MaterialExpressionToonSpecularColorOutput` → `GetToonSpecularColor0(MaterialParameters)` → Base Pass 的 `GBuffer.CustomData` → 现有 GBuffer D → 盒体调试读取。
+`MaterialExpressionToonSpecularColorOutput` → `GetToonSpecularColor0(MaterialParameters)` → Base Pass 的 `GBuffer.CustomData` → 现有 GBuffer D → 盒体调试读取与硬边高光插值合成。
 
 - 支持桌面延迟、传统 GBuffer 的不透明/Masked **Default Lit 或 Toon** 材质。这两个模型的 Custom Data 在此路径中可用于颜色 RGB 和有效性 A。
 - Clear Coat、皮肤、布料、头发等已有原生 Custom Data 用途，节点给出明确的编译错误，不覆盖它们的参数。
@@ -30,7 +53,7 @@
 - C++ 的派生输出标志与 Shader 的 Custom Data 写入规则同步；移除了旧代码中第二次赋值覆盖 Toon 输出标志的问题，确保选择性输出路径也遵循同一规则。
 - 调试公开索引 33/34 对应新增内部 ID 45/46，旧索引和序列化 ID 不变。
 
-## 验证
+## 数据导出阶段验证（2026-11-06）
 
 `UnrealEditor Win64 Development` C++ 编译与完整链接通过；D3D12 / SM6 的 21 组 GPU 截图及检查脚本通过。测试时通过命令行开启 `r.SelectiveBasePassOutputs=1`，日志确认生效，没有写入项目配置。测试入口：
 
@@ -56,4 +79,20 @@ python Tests/DeferredToon/check_material_specular_color_images.py
 
 验证脚本临时关闭 SMRT 随机软阴影采样；在原生材质对照阶段另行关闭灯光投影，并拍摄不改材质的重复截图作为逐帧波动基线，随后恢复投影检查高光档位。Masked 用例使用普通背景和单独的遮罩球体，避免孔洞后方的另一张有效材质掩盖覆盖范围变化。
 
-本轮仅有数据输出，不应以最终高光是否变色判断节点是否生效；请使用 33/34。
+## 插值着色验证（2026-11-07）
+
+`UnrealEditor Win64 Development` 完整构建通过（105.38 秒）。D3D12 / SM6 的 24 组 GPU 截图与数值比较通过，入口为：
+
+```powershell
+Engine/Binaries/Win64/UnrealEditor.exe Project/test/test.uproject /Game/NewMap -d3d12 -RenderOffscreen -unattended -nop4 -nosplash -NoSound -ExecutePythonScript=Tests/DeferredToon/verify_material_highlight_blend_editor.py
+python Tests/DeferredToon/check_material_highlight_blend_images.py
+```
+
+使用 `/Game/NewMap`，临时改动不保存关卡或材质。测试固定球体缩放以确保每档都有样本；关闭色调映射、Bloom 和抗锯齿后，对独立截图的底图、材质端点及档位值按公式比较。只在盒体完全生效的像素比较数值，避开边界混合；本次四档分别有 4723、99、45、38 个样本，正常插值的最大误差为 8 位通道的 0.6 个单位。
+
+- 验证 0 / 0.3 / 0.6 / 1 的实际输出、修改底色后的插值，以及保留其他光照后的合成基底。
+- 验证盒体颜色与颜色来源不影响有效材质节点；黑色节点仍按有效目标色插值。
+- 验证强度 0、0.5、1、3 的行为和权重上限，以及预曝光倍率 1 / 4 的一致性。
+- 验证调试 32 的目标贡献项、硬边单档、无光时无高光、无节点的旧加法回退，以及原生模式有无节点的一致性。
+
+检查脚本输出 `MATERIAL_HIGHLIGHT_BLEND_PASS`。引擎启动日志仍有此前已存在的两条 `LogAutomationTest: Error: Condition failed`；本轮没有 Shader 编译失败或运行崩溃。新增合成测试使用 Default Lit 夹具，未对城市场景、所有材质类型和 SM5 做完整视觉验收。

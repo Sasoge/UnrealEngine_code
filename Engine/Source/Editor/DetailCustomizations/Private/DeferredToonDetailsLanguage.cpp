@@ -82,12 +82,12 @@ void Apply(bool bChinese)
         {TEXT("BlendWeight"), TEXT("效果强度"), TEXT("0 保留原画面；1 在盒体内部完整应用效果。")},
         // [DeferredToon] Keep new authoring controls bilingual.
         // [DeferredToon] Compact direct-highlight controls.
-        {TEXT("DirectSpecularStyle"), TEXT("高光方式"), TEXT("原生：高光沿用保留其他光照。硬边单档：独立替换实际直接光高光，使用 UE 的阴影、衰减与通道结果。不包含环境反射或 Lumen 反射。")},
-        {TEXT("DirectSpecularBands"), TEXT("高光档位"), TEXT("最多使用前 8 档，按阈值排序，相同阈值取后项。低于最低阈值或完全无光时为 0；空数组回退到单档阈值。每档输出亮度再乘全局高光强度，不做软过渡。")},
+        {TEXT("DirectSpecularStyle"), TEXT("高光方式"), TEXT("原生：保留原有路径。硬边档位按原生有效直接高光选区。有高光颜色节点时，从已合成但无直接高光的表面颜色插值到材质目标色；满权重时目标色覆盖整个合成表面。无节点时保留盒体加法高光。")},
+        {TEXT("DirectSpecularBands"), TEXT("高光档位"), TEXT("最多 8 档，按阈值排序，相同阈值取后项。低于最低阈值或完全无光时为 0；空数组回退到单档。有材质高光颜色节点时，档位值是从无高光表面到目标色的插值比例；无节点时是加法高光亮度。档位边界保持硬边。")},
         {TEXT("DirectSpecularThreshold"), TEXT("高光范围阈值"), TEXT("对去预曝光后的实际直接光高光亮度做硬阈值判断。越高范围越小；零光照不会产生高光。不是归一化值，粗糙度、法线、视角及光源仍决定形状。视图 31 查看遮罩。")},
-        {TEXT("DirectSpecularColorMode"), TEXT("高光配色来源"), TEXT("材质与灯光颜色：保留原生有效高光的 RGB 比例，只对亮度分档，包含 F0、菲涅尔与多光源混色。固定颜色替换：只使用指定颜色。两种方式均不改变遮罩。")},
-        {TEXT("DirectSpecularColor"), TEXT("高光染色 / 替换色"), TEXT("白色为中性染色：乘在原生高光颜色比例上。固定颜色替换模式下作为输出颜色。原生输入已含材质 F0 和灯光颜色，不再重复相乘。最终仍经过 UE 曝光与色调映射。")},
-        {TEXT("DirectSpecularIntensity"), TEXT("高光强度"), TEXT("材质与灯光颜色模式下，控制档位值为 1 时染色前的线性亮度；固定颜色模式下缩放替换色。均不改变选区，0 移除已分离的直接高光。独立于保留其他光照。")},
+        {TEXT("DirectSpecularColorMode"), TEXT("无材质节点时的配色来源"), TEXT("仅用于没有有效高光颜色节点的材质。材质与灯光颜色保留原生高光 RGB 比例；固定颜色使用盒体颜色。有节点时直接使用材质目标色，包括黑色，不改变选区。")},
+        {TEXT("DirectSpecularColor"), TEXT("无材质节点时的染色 / 替换色"), TEXT("仅用于无高光颜色节点的材质：染色原生高光或作为固定加法颜色。有节点时忽略此项。两条路径最终都经过 UE 曝光与色调映射。")},
+        {TEXT("DirectSpecularIntensity"), TEXT("高光强度"), TEXT("有材质颜色节点时，插值权重为档位值乘强度并限制到 0～1：0 保留无直接高光的表面；1 按原档位插值；大于 1 会让低档更快到达目标色。无节点时缩放加法高光亮度。不改变原生选区。")},
         {TEXT("bOverrideEmissive"), TEXT("独立调整自发光"), TEXT("将材质自发光从其他光照中分出，保留其他光照为 0 时仍可显示。不透明/遮罩和 Nanite 的传统材质可用，包括 Unlit；不改变材质对 Lumen GI 和倒影的发光贡献。")},
         {TEXT("EmissiveIntensity"), TEXT("自发光强度"), TEXT("0 去除已提取的可见自发光；1 保留原始 HDR 颜色和强度。不重复乘底色或灯光颜色，后续曝光和 Bloom 仍生效。透明、水、天空、Hair、独立 SSS 与 Substrate 暂不支持。")},
         {TEXT("bOverrideIndirectSpecular"), TEXT("独立调整环境镜面反射"), TEXT("从其他光照中分出支持的原生环境镜面反射，单独控制。保留其他光照为 0 时仍可添加倒影。无有效数据时沿用原合成；视图 81 可检查可用范围。不会恢复原生材质主动屏蔽的反射。")},
@@ -148,7 +148,7 @@ void Apply(bool bChinese)
     TranslateProperties(Band, BandProperties, bChinese);
     const FPropertyText SpecularBandProperties[] = {
         {TEXT("MinHighlight"), TEXT("进入阈值"), TEXT("去预曝光后的原生直接高光亮度下限，包含等号。数值越高，进入此档的区域越小。")},
-        {TEXT("OutputLevel"), TEXT("输出亮度"), TEXT("此档的离散亮度，0 到 1，再乘全局高光强度。各档之间不插值。")},
+        {TEXT("OutputLevel"), TEXT("档位值 / 插值比例"), TEXT("有材质高光颜色节点：0 为无直接高光的着色结果，1 为材质目标色，中间值插值。无节点：加法高光亮度。再乘高光强度；选档仍是硬边，无软渐变。")},
     };
     TranslateProperties(FindObject<UScriptStruct>(nullptr, TEXT("/Script/Engine.DeferredToonSpecularBand")), SpecularBandProperties, bChinese);
     const FPropertyText LayerProperties[] = {

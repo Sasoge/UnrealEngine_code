@@ -449,14 +449,16 @@ void MainPS(
 	const float3 LocalPosition = mul(float4(WorldPosition, 1.0f), WorldToLocal).xyz;
 	// GBuffer presence distinguishes real deferred surfaces from sky/background pixels.
 	const FGBufferData GBufferData = GetGBufferData(UV);
+    const bool bHardSpecularStyle = DirectSpecularStyle == 1u || DirectSpecularStyle == 2u;
+    const float4 MaterialHighlight = (bHardSpecularStyle || DebugView == 45u || DebugView == 46u)
+        ? SceneTexturesStruct.GBufferDTexture.SampleLevel(GlobalPointClampedSampler, UV, 0) : 0.0f;
+    const bool bSupportedHighlightSurface = GBufferData.ShadingModelID == SHADINGMODELID_DEFAULT_LIT
+        || GBufferData.ShadingModelID == SHADINGMODELID_TOON;
+    const bool bValidHighlight = bSupportedHighlightSurface && MaterialHighlight.a > 0.5f;
     // Native Default Lit/Toon decoding intentionally ignores CustomData. Read the
     // authored data explicitly; never reinterpret skin/coat/foliage parameters.
     if (DebugView == 45u || DebugView == 46u)
     {
-        const float4 MaterialHighlight = SceneTexturesStruct.GBufferDTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
-        const bool bSupportedHighlightSurface = GBufferData.ShadingModelID == SHADINGMODELID_DEFAULT_LIT
-            || GBufferData.ShadingModelID == SHADINGMODELID_TOON;
-        const bool bValidHighlight = bSupportedHighlightSurface && MaterialHighlight.a > 0.5f;
         const float3 DisplayColor = DebugView == 46u ? (bValidHighlight ? 1.0f : 0.0f).xxx
             : (bValidHighlight ? MaterialHighlight.rgb : 0.0f);
         OutColor = float4(DisplayColor * PrimaryView.PreExposure, 1.0f);
@@ -500,7 +502,13 @@ void MainPS(
     const float3 VisibleSpecular = bSpecularAvailable != 0u
         ? max(SpecularBufferTexture.SampleLevel(SpecularBufferSampler, UV, 0).rgb * PrimaryView.OneOverPreExposure, 0.0f) : 0.0f;
     const float SpecularMask = DeferredToonSpecularMask(VisibleSpecular);
-    const float3 StyledSpecular = DeferredToonSpecularColor(VisibleSpecular) * max(DirectSpecularIntensity, 0.0f) * SpecularMask * PrimaryView.PreExposure;
+    // Authored material color is a surface-color endpoint, not added radiance.
+    // Keep intensity as an artistic amount: at 1 the selected band is the lerp weight.
+    const float MaterialHighlightWeight = saturate(SpecularMask * max(DirectSpecularIntensity, 0.0f));
+    const float3 MaterialHighlightTarget = saturate(MaterialHighlight.rgb) * PrimaryView.PreExposure;
+    // Debug 32 isolates the target term; the matching base attenuation happens at composition.
+    const float3 StyledSpecular = bValidHighlight ? MaterialHighlightTarget * MaterialHighlightWeight
+        : DeferredToonSpecularColor(VisibleSpecular) * max(DirectSpecularIntensity, 0.0f) * SpecularMask * PrimaryView.PreExposure;
     const float4 IndirectSample = IndirectDiffuseTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
     const bool bValidIndirect = bIndirectDiffuseAvailable != 0u && IndirectSample.a > 0.5f;
     // [DeferredToon] -1 is invalid, while zero visibility is a valid fully occluded surface.
@@ -884,7 +892,13 @@ void MainPS(
                 GradedIndirect *= ResolveDeferredToonFinalAO(Occlusion);
                 OtherContribution = GradedIndirect + (Residual - ExtractedIndirect) * saturate(OtherLightingWeight);
             }
-            OutputColor = lerp(SceneColor.rgb, GradedDirect + OtherContribution + EnvironmentContribution + EmissionContribution + (bStyleSpecular ? StyledSpecular : 0.0f), Weight);
+            const float3 WithoutDirectHighlight = GradedDirect + OtherContribution + EnvironmentContribution + EmissionContribution;
+            // Native direct specular was removed above exactly once. At band 1 the
+            // authored endpoint replaces this surface result, without F0/light/box tint.
+            const float3 WithDirectHighlight = bStyleSpecular && bValidHighlight
+                ? lerp(WithoutDirectHighlight, MaterialHighlightTarget, MaterialHighlightWeight)
+                : WithoutDirectHighlight + (bStyleSpecular ? StyledSpecular : 0.0f);
+            OutputColor = lerp(SceneColor.rgb, WithDirectHighlight, Weight);
         }
 		OutColor = float4(OutputColor, SceneColor.a);
 	}
