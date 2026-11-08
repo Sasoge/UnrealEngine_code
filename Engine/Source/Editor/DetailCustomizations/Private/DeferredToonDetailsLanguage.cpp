@@ -77,8 +77,8 @@ void Apply(bool bChinese)
 {
     UClass* Component = FindObject<UClass>(nullptr, TEXT("/Script/Engine.DeferredToonVolumeComponent"));
     const FPropertyText Properties[] = {
-        {TEXT("MaterialOcclusionMode"), TEXT("材质遮蔽方式"), TEXT("材质环境遮蔽输入形成的独立艺术遮蔽层，作用于调色后的直接与间接漫反射。间接强度为 0 时仍可用。不经过实时 AO 滤波或历史累计。原生 GI 和反射中已有的材质 AO 保留，启用后可能叠加压暗。不支持的表面不压暗。14/15/16 查看原始值、实际衰减、有效性。")},
-        {TEXT("MaterialOcclusionStrength"), TEXT("材质遮蔽强度"), TEXT("0 不添加材质遮蔽；1 完整使用材质灰度或二分遮罩压暗漫反射。不会移除原生 GI 中已有的材质 AO，也不改变高光、反射和自发光。")},
+        {TEXT("MaterialOcclusionMode"), TEXT("材质遮蔽方式"), TEXT("材质环境遮蔽输入形成的独立艺术遮蔽层，作用于调色后的直接与间接漫反射，以及直接高光（包括材质高光目标色）。间接强度为 0 时仍可用。不经过实时 AO 滤波或历史累计。原生 GI 和反射中已有的材质 AO 保留，启用后可能叠加压暗。不支持的表面不压暗。14/15/16 查看原始值、实际衰减、有效性。")},
+        {TEXT("MaterialOcclusionStrength"), TEXT("材质遮蔽强度"), TEXT("0 不添加材质遮蔽；1 完整使用材质灰度或二分遮罩压暗漫反射和直接高光。高光选区与档位不变。不会移除原生 GI 中已有的材质 AO，也不压暗环境镜面反射和自发光。")},
         {TEXT("MaterialOcclusionThreshold"), TEXT("材质遮蔽二分阈值"), TEXT("材质 AO 小于阈值时判为遮蔽，等于阈值时无遮挡。增大阈值扩大范围。明暗分界没有软过渡，遮蔽强度决定暗部亮度。")},
         {TEXT("bEnabled"), TEXT("启用风格化盒体"), TEXT("启用或停用此盒体的风格化效果。")},
         {TEXT("OutputMode"), TEXT("输出模式"), TEXT("直接光调色：处理原生有效直接漫反射；独立重组：输出色板与可选材质底色。整体染色与输入层预览用于辅助调试。")},

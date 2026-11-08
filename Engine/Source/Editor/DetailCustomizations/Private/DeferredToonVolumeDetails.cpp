@@ -92,8 +92,8 @@ void FDeferredToonVolumeDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBu
     .WholeRowContent()
     [
         SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(bChinese
-            ? TEXT("仅使用材质的环境遮蔽输入，不经过实时 AO 降噪。14 查看原始值，15 查看实际衰减，16 查看有效性。独立压暗直接与间接漫反射，间接强度为 0 时仍可用。原生 GI 与普通天光综合遮蔽中已有的材质 AO 保留，开启后可能叠加压暗。")
-            : TEXT("Uses the material Ambient Occlusion input, without real-time AO filtering. Views 14/15/16: raw/applied/availability. Independently attenuates direct + indirect diffuse, including at zero indirect intensity. Material AO already in native GI and combined sky occlusion is retained; enabling this can add darkening.")))
+            ? TEXT("仅使用材质的环境遮蔽输入，不经过实时 AO 降噪。14 查看原始值，15 查看实际衰减，16 查看有效性。独立压暗直接与间接漫反射及直接高光，间接强度为 0 时仍可用。环境反射与自发光不乘此遮蔽。原生 GI 与普通天光综合遮蔽中已有的材质 AO 保留，开启后可能叠加压暗。")
+            : TEXT("Uses the material Ambient Occlusion input, without real-time AO filtering. Views 14/15/16: raw/applied/availability. Attenuates direct + indirect diffuse and direct highlights, including at zero indirect intensity. Environment reflections and emission are excluded. Material AO already in native GI and combined sky occlusion is retained; enabling this can add darkening.")))
     ];
     TArray<TPair<FName, FText>> SectionLabels;
     SectionLabels.Emplace(TEXT("Toon Language"), FText::FromString(TEXT("界面语言 / Language")));

@@ -1,12 +1,12 @@
 # 材质高光颜色与分档插值
 
-更新：2026-11-07。节点与数据导出于 2026-11-06 完成；本次接入最终着色。
+更新：2026-11-08。节点与数据导出于 2026-11-06 完成，11-07 接入最终着色，11-08 修正材质 AO 与高光的合成。
 
 ## 当前行为
 
 新增材质图节点 **Toon Specular Color / 高光颜色**，让材质传递逐像素高光配色。支持 `Color` 输入连接颜色常量、Vector Parameter 或纹理 RGB；不连接时使用节点详情中的 Default Color（默认白色）。输入为线性 RGB，限制到 0～1。
 
-在「直接光调色 / Direct Light Grade」的硬边单档或硬边多档模式下，有效节点提供高光目标色。低档位在无直接高光的表面着色与目标色之间插值，最高档位值 1、强度 1 时到达目标色。无节点的材质保留原来的盒体加法高光；「原生」模式不使用此艺术颜色。原生 BRDF、F0 与高光选区计算不变。
+在「直接光调色 / Direct Light Grade」的硬边单档或硬边多档模式下，有效节点提供高光目标色。低档位在无直接高光的表面着色与目标色之间插值，最高档位值 1、强度 1 时到达目标色。启用独立材质 AO 后，目标色也乘该遮蔽衰减，避免在全遮蔽区漏出高光。无节点的材质保留盒体加法高光；「原生」模式不使用此艺术颜色。原生 BRDF、F0 与高光选区计算不变。
 
 ## 使用
 
@@ -22,8 +22,9 @@
 
 ```hlsl
 // 原生直接高光只从残差中扣除一次，然后完成其他层的着色。
-C0 = GradedDirect + OtherContribution + EnvironmentContribution + EmissionContribution;
-H = MaterialSpecularColor * View.PreExposure;
+C0 = (GradedDirect + GradedIndirect) * RealtimeAO * MaterialAOAttenuation
+   + OtherContribution + EnvironmentContribution + EmissionContribution;
+H = MaterialSpecularColor * View.PreExposure * MaterialAOAttenuation;
 t = saturate(SelectedSpecularBand * max(HighlightStrength, 0));
 WithHighlight = lerp(C0, H, t);
 Output = lerp(CurrentSceneColor, WithHighlight, BoxWeight);
@@ -35,8 +36,8 @@ Output = lerp(CurrentSceneColor, WithHighlight, BoxWeight);
 - 有效节点不再乘盒体高光染色、材质底色或灯光/F0 颜色。灯光、法线、粗糙度、F0、视角、可见性仍通过原生高光影响**选区和选档**。
 - **满权重是表面颜色替换**，会覆盖 C0 中包含的间接光、环境反射、自发光。中间档对整个 C0 与 H 插值。这是使最亮区到达指定颜色的艺术合成方式；不是保持所有层能量的加法。
 - 最终颜色仍受盒体混合/边缘、后续曝光、色调映射、Bloom、抗锯齿影响。目标色精确匹配指全盒体权重下、后处理前的线性颜色。
-- 无节点或不支持的像素保留旧加法：`C0 + StyledSpecular`。黑色有效节点仍执行插值，不触发回退。原生高光导出不可用时不凭空产生高光。
-- 调试 31 是原生选档值（不含强度）；32 在有节点处显示目标贡献 `H*t`，不会显示同时衰减的 `C0*(1-t)`；33/34 继续检查材质颜色及有效性。最终插值请看正常输出。
+- 无节点或不支持的像素使用加法：`C0 + StyledSpecular * MaterialAOAttenuation`。材质 AO 无效／关闭时衰减为 1。黑色有效节点仍执行插值，不触发回退。原生高光导出不可用时不凭空产生高光。
+- 调试 31 是原生选档值（不含强度和材质 AO）；32 在有节点处显示目标贡献 `H*t`（包含材质 AO 衰减），不会显示同时衰减的 `C0*(1-t)`；33/34 继续检查原始材质颜色及有效性。最终插值请看正常输出。
 
 本次没有增加 RT、Pass、参数布局或公共调试编号。硬边路径增加一次 GBuffer D 采样和一次颜色插值；环境反射中命中场景的风格化集成仍未接入。
 
