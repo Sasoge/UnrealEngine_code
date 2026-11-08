@@ -47,6 +47,7 @@ struct FPrimitiveSceneProxyDesc
 		bIsBeingMovedByEditor = false;
 		bReceiveMobileCSMShadows = true;
 		bRenderCustomDepth = false;
+		bToonReflectionReceiver = false;
 		bVisibleInSceneCaptureOnly = false;
 		bHiddenInSceneCapture = false;
 		bForceMipStreaming = false;
@@ -124,6 +125,8 @@ struct FPrimitiveSceneProxyDesc
 	uint32 bIsBeingMovedByEditor : 1;
 	uint32 bReceiveMobileCSMShadows : 1;
 	uint32 bRenderCustomDepth : 1;
+	// Snapshot of the mesh component's ToonReflection tag; not an Actor tag.
+	uint32 bToonReflectionReceiver : 1;
 	uint32 bVisibleInSceneCaptureOnly : 1;
 	uint32 bHiddenInSceneCapture : 1;
 	uint32 bForceMipStreaming : 1;

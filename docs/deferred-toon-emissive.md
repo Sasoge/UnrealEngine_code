@@ -8,7 +8,7 @@
 
 输出模式选择「直接光调色」，在「风格化 | 自发光」开启「独立调整自发光」。强度 0 去除提取出的可见发光，1 保留原生 HDR 颜色和强度。即使「保留其他光照」为 0，自发光也能独立显示；默认关闭以保留已有场景行为。
 
-调试视图 43 显示原始材质自发光，44 显示可用范围（白=有效，黑=未提供）。有效且没有发光的表面是 RGB=0、A>0.5，不应把它视为缺失。预览不随作者强度变化；最终效果请返回正常输出。面板支持中英文，提供 Blueprint setter。
+调试视图 43 显示原始材质自发光，44 显示可用范围（白=有效，黑=未提供）。有效且没有发光的表面是 RGB=0、abs(A)>0.5，不应把它视为缺失。预览不随作者强度变化；最终效果请返回正常输出。面板支持中英文，提供 Blueprint setter。
 
 这控制的是当前可见表面的发光分量，不改材质表达式、Lumen Surface Cache 或反射场景。将强度设为 0 不表示该物体停止照亮其他物体，也不保证它从镜子里消失。后续 Bloom、曝光与色调映射仍生效；本阶段没有把 Bloom 单独拆成一层。
 
@@ -16,7 +16,7 @@
 
 在 `BasePassPixelShader.usf` 从 `GetMaterialEmissive(PixelMaterialInputs)` 直接取得材质发光，写入 `FSceneTextures::ToonEmissive`。不能把 Base Pass 的整个 SceneColor 当成自发光，因为其中可能已有 Lightmap、VLM 等光照。
 
-RGB 保留预曝光，与 SceneColor 使用相同空间。2026-11-08 起 A 复用为 `1 + saturate(MaterialAO)`，0 表示无数据，`A > 0.5` 仍表示自发光有效；自发光 RGB 与合成不变。详见[独立材质 AO](deferred-toon-material-ao.md)。使用 RGBA16F，不重复乘底色、F0 或灯光颜色。材质纹理、UV、顶点工厂和 WPO 等仍由原生 Base Pass 求值。MRT 写入继承原生遮罩与深度测试，不用无序 UAV 写入可见性，因此被遮住的表面不能覆盖前景发光。
+RGB 保留预曝光，与 SceneColor 使用相同空间。2026-11-09 起 A 复用为 `±(1 + saturate(MaterialAO))`，负号表示 ToonReflection 接收标签，0 表示无数据，`abs(A) > 0.5` 仍表示自发光有效；自发光 RGB 与合成不变。详见[独立材质 AO](deferred-toon-material-ao.md)。使用 RGBA16F，不重复乘底色、F0 或灯光颜色。材质纹理、UV、顶点工厂和 WPO 等仍由原生 Base Pass 求值。MRT 写入继承原生遮罩与深度测试，不用无序 UAV 写入可见性，因此被遮住的表面不能覆盖前景发光。
 
 通过传统 GBuffer 布局末尾的附加 MRT 导出，不改已有 GBuffer 编码。正常不透明布局最多使用七个原生目标，附加后不超过八个。编译器输出掩码、格式、渲染绑定、PSO 以及 Nanite 输出绑定保持一致；GBuffer DDC 版本递增，避免复用旧材质布局。首次启动需要重新编译受影响的材质 Shader。
 

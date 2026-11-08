@@ -1548,6 +1548,9 @@ private:
 	/** This primitive has bRenderCustomDepth enabled */
 	uint8 bRenderCustomDepth : 1;
 
+	/** Component tag selects environment-reflection receivers in deferred toon volumes. */
+	uint8 bToonReflectionReceiver : 1;
+
 	/** This primitive is only visible in Scene Capture */
 	uint8 bVisibleInSceneCaptureOnly : 1;
 

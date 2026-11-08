@@ -206,11 +206,13 @@ RGB 是预曝光颜色，A 是有效性。当前自定义 `SHADINGMODELID_TOON` 
 
 Hair、需独立散射的 SSS、SingleLayerWater、透明和 Substrate 不作为这层完整支持范围。水面倒影不能仅凭 80 判断是否已完整拆出。
 
+2026-11-09 新增 [按组件标签选择反射接收表面](deferred-toon-reflection-receiver-tags.md)。仅改变盒体最终环境镜面层的保留，不改变被反射物体的可见性；调试视图 82 查看标签，原始视图 80/81 保持不变。
+
 ## 8. 材质自发光
 
 Base Pass 直接从 `GetMaterialEmissive(PixelMaterialInputs)` 保存材质 Emissive，乘当前视图预曝光并按输出范围限制后，写入附加 MRT `ToonEmissive`。**不是把 Base Pass 的整个 SceneColor 复制出来**，因为其中也可能有烘焙／间接光等贡献。
 
-MRT 写入继承实际深度测试、Opacity Mask 和材质求值，支持已验证的传统延迟 Lit、Unlit、Masked 以及 Nanite 场景。RGB 是非负预曝光自发光，A>0.5 有效；A 编码为 `1+saturate(MaterialAO)`，有效但不发光的材质 RGB 为 0，不能判为缺失。Unlit 没有有效法线时，开启独立自发光可凭有效导出参与盒体，并跳过直接漫反射色板替换。
+MRT 写入继承实际深度测试、Opacity Mask 和材质求值，支持已验证的传统延迟 Lit、Unlit、Masked 以及 Nanite 场景。RGB 是非负预曝光自发光，abs(A)>0.5 有效；A 编码为 `±(1+saturate(MaterialAO))`，负号为 ToonReflection 接收标签，有效但不发光的材质 RGB 为 0，不能判为缺失。Unlit 没有有效法线时，开启独立自发光可凭有效导出参与盒体，并跳过直接漫反射色板替换。
 
 透明、SingleLayerWater、天空、Hair、独立 SSS、Substrate、移动和 Forward 未作为这次完整支持范围；后续自发光 Decal、透明粒子及负 Emissive 特殊用法也不等于已完整分离。水体另有 MRT 用途，绑定／PSO 排除自发光槽，消费侧也拒绝水面覆盖后的旧像素。
 
@@ -227,7 +229,7 @@ MRT 写入继承实际深度测试、Opacity Mask 和材质求值，支持已验
 | `ShadowBuffer` | R16F | 无曝光 | 遮挡量累积，预览通常饱和 |
 | `SpecularBuffer` | RGBA16F | RGB 有预曝光，A 无 | RGB 加法，A 最大朝向 |
 | `ToonIndirectDiffuse`、`ToonIndirectSpecular` | RGBA16F | RGB 有预曝光，A 无 | A=1 有效，A=0 缺失 |
-| `ToonEmissive` | RGBA16F | RGB 有预曝光，A 无 | A=1+材质AO 有效，A=0 缺失 |
+| `ToonEmissive` | RGBA16F | RGB 有预曝光，A 无 | abs(A)=1+材质AO 有效，A<0 接收反射标签，A=0 缺失 |
 | `ToonSkyDiffuseBeforeAO`、`ToonLumenDiffuseBeforeShortAO` | RGBA16F | RGB 有预曝光，A 无 | A 为可见度；-1 缺失，0 仍有效 |
 
 盒体进行阈值、调色等场景线性计算时对对应 RGB／有效受光量乘 `OneOverPreExposure`，加回 SceneColor 时恢复预曝光。不能对所有纹理的 A 一律做曝光转换。截图还经过后续显示处理，不能直接当作 RT 数值读回。

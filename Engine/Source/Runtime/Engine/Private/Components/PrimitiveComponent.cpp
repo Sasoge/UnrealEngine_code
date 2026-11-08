@@ -1485,6 +1485,13 @@ void UPrimitiveComponent::PostEditChangeProperty(FPropertyChangedEvent& Property
 		const FName PropertyName = PropertyThatChanged->GetFName();
 		const FName MemberPropertyName = PropertyChangedEvent.MemberProperty ? PropertyChangedEvent.MemberProperty->GetFName() : NAME_None;
 
+		// Component tags feed the deferred toon reflection-receiver flag in GPUScene.
+		if (PropertyName == GET_MEMBER_NAME_CHECKED(UActorComponent, ComponentTags) ||
+			MemberPropertyName == GET_MEMBER_NAME_CHECKED(UActorComponent, ComponentTags))
+		{
+			MarkRenderStateDirty();
+		}
+
 		// [ShadowChannelPrototype] Editing a nested ShadowChannels checkbox must rebuild
 		// the scene proxy so the receiver stencil reaches the render thread immediately.
 		if (PropertyName == GET_MEMBER_NAME_CHECKED(UPrimitiveComponent, ShadowChannelMask) ||
@@ -1646,9 +1653,11 @@ void UPrimitiveComponent::PostEditChangeChainProperty(FPropertyChangedChainEvent
 	const FName NAME_Scale(TEXT("Scale"));
 	const FName NAME_Translation(TEXT("Translation"));
 	bool bShadowChannelChanged = false;
+	bool bComponentTagsChanged = false;
 
 	for( FEditPropertyChain::TIterator It(PropertyChangedEvent.PropertyChain.GetHead()); It; ++It )
 	{
+		bComponentTagsChanged |= It->GetFName() == GET_MEMBER_NAME_CHECKED(UActorComponent, ComponentTags);
 		// [ShadowChannelPrototype] Nested ShadowChannels checkboxes arrive through the
 		// property-chain callback; refresh the proxy so stencil data is not stale.
 		if (It->GetFName() == GET_MEMBER_NAME_CHECKED(UPrimitiveComponent, ShadowChannels) ||
@@ -1667,7 +1676,7 @@ void UPrimitiveComponent::PostEditChangeChainProperty(FPropertyChangedChainEvent
 		}
 	}
 
-	if (bShadowChannelChanged)
+	if (bShadowChannelChanged || bComponentTagsChanged)
 	{
 		MarkRenderStateDirty();
 	}

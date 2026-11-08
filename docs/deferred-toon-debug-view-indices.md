@@ -1,6 +1,6 @@
 # 盒体调试视图：分组索引与兼容性
 
-更新：2026-11-08（新增材质 AO 表面数据视图，不改已有编号）。
+更新：2026-11-09（新增反射接收标签视图 82，不改已有编号）。
 
 组件“缓冲视图预览”和 `r.Toon.DeferredVolumes.DebugView` 使用下列**公开索引**。按功能分段，段内优先排列实际颜色、选区与有效性；保留空号供后续扩展。最初的编号整理只改变选择入口；后续功能扩展使用保留槽位，材质 AO 的实现见[专题](deferred-toon-material-ao.md)。
 
@@ -16,7 +16,7 @@
 | 50～59 | 综合遮蔽 | 50 原始遮蔽；51 AO 二分；53 有效性；54 来源；55 屏幕 AO |
 | 60～69 | 非 Lumen 天光分路 | 60 AO 前漫反射；61 综合遮蔽；62 有效性 |
 | 70～79 | Lumen 短程 AO 分路 | 70 短程 AO 前漫反射；71 短程 AO；72 有效性 |
-| 80～89 | 环境镜面反射 | 80 颜色；81 有效性 |
+| 80～89 | 环境镜面反射 | 80 颜色；81 有效性；82 接收标签 |
 | 90～99 | 材质自发光 | 90 颜色；91 有效性 |
 | 100～109 | 阴影输入与旧版诊断 | 100 原生遮挡；101 艺术阴影通道；102 组合遮罩 |
 | 110～119 | 实验分层 | 110 分层遮罩；111 分层颜色 |
@@ -87,6 +87,7 @@ r.Toon.DeferredVolumes.DebugView 80
 | 72 | Lumen 短程 AO 数据有效性 | `LumenShortRangeAOCoverage` | 32 |
 | 80 | 间接镜面反射（环境反射） | `IndirectSpecular` | 41 |
 | 81 | 间接镜面反射可用范围 | `IndirectSpecularCoverage` | 42 |
+| 82 | 反射接收标签（ToonReflection） | `ReflectionReceiver` | 50（新增） |
 | 90 | 材质自发光 | `Emissive` | 43 |
 | 91 | 材质自发光可用范围 | `EmissiveCoverage` | 44 |
 | 100 | 原生阴影 | `NativeShadow` | 5 |
@@ -109,6 +110,8 @@ r.Toon.DeferredVolumes.DebugView 80
 历史专题和 AO 逐次优化日志保留当时编号，以便理解旧截图、运行记录与提交；文首注明使用本表换算。当前光照总览已更新为新索引，仓库中的运行验证脚本也已迁移。
 
 ## 验证
+
+2026-11-09 新增反射接收标签 82（内部 50），`Engine.DeferredToon.DebugViewIndices` 在 SM6 / SM5 编辑器中均通过，覆盖 51 个视图。渲染验证见 [反射接收标签](deferred-toon-reflection-receiver-tags.md)。
 
 2026-11-06 新增材质高光颜色 33/34（内部 45/46），自动化检查已扩展为 47 个视图。新增验证记录见 [材质高光颜色节点](deferred-toon-material-specular-color.md)。以下保留原索引整理时的验证记录。
 

@@ -159,6 +159,7 @@ enum class EDeferredToonDebugView : uint8
     // Reflections / 环境镜面反射
     IndirectSpecular = 41 UMETA(DisplayName="80 - Indirect Specular (Environment Reflections)"),
     IndirectSpecularCoverage = 42 UMETA(DisplayName="81 - Indirect Specular Availability"),
+    ReflectionReceiver = 50 UMETA(DisplayName="82 - ToonReflection Receiver Tag"),
     // Emission / 自发光
     Emissive = 43 UMETA(DisplayName="90 - Material Emissive"),
     EmissiveCoverage = 44 UMETA(DisplayName="91 - Material Emissive Availability"),
@@ -263,6 +264,9 @@ public:
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Reflections", meta=(DisplayName="Reflection Intensity", ClampMin="0.0", UIMax="4.0", EditCondition="bOverrideIndirectSpecular && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="0 removes the extracted environment reflection; 1 preserves its native contribution. Independent of indirect diffuse, its AO controls and Keep Other Lighting. Native material/F0 and reflected colors are preserved. UE exposure and tonemapping still apply."))
     float IndirectSpecularIntensity = 1.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Reflections", meta=(DisplayName="Only ToonReflection Components", EditCondition="bOverrideIndirectSpecular && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Keep environment reflections only on mesh components with the Component Tag ToonReflection. Actor Tags do not count. Untagged objects can still appear in tagged surfaces' reflections. Direct highlights are unchanged. Supports the opaque/masked deferred export; unsupported surfaces retain the previous behavior. View 82 previews the receiver tag."))
+    bool bOnlyTaggedReflections = false;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Emissive", meta=(DisplayName="Adjust Emissive Separately", EditCondition="OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Keep material emission independently of Other Lighting. Supports opaque/masked traditional GBuffer and Nanite materials, including Unlit. Missing data retains the original behavior. Does not change the light emitted into Lumen GI or reflections."))
     bool bOverrideEmissive = false;
@@ -438,6 +442,7 @@ public:
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetEmissiveIntensity(float NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetOverrideIndirectSpecular(bool NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetIndirectSpecularIntensity(float NewValue);
+    UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetOnlyTaggedReflections(bool NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetOverrideIndirectDiffuse(bool NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetIndirectDiffuseIntensity(float NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetIndirectDiffuseStyle(EDeferredToonIndirectDiffuseStyle NewValue);

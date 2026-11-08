@@ -27,11 +27,11 @@
 
 ```text
 RGB = 现有预曝光材质自发光（不变）
-A   = 1 + saturate(MaterialAO)，范围 [1,2]
+A   = (1 + saturate(MaterialAO)) × 接收标签符号；绝对值范围 [1,2]
 A   = 0 表示未提供
 ```
 
-Alpha 不乘预曝光。自发光仍以 `A > 0.5` 判有效；材质 AO 用 `saturate(A - 1)` 解码，另外拒绝 Unlit 和后续覆盖像素的 SingleLayerWater。RGB 消费方式不变。不新增 MRT 槽、纹理或全屏 Pass；盒体复用已经采样的自发光值，增加少量标量运算。
+Alpha 不乘预曝光。自发光以 `abs(A) > 0.5` 判有效；材质 AO 用 `saturate(abs(A) - 1)` 解码，另外拒绝 Unlit 和后续覆盖像素的 SingleLayerWater。RGB 消费方式不变。不新增 MRT 槽、纹理或全屏 Pass；盒体复用已经采样的自发光值，增加少量标量运算。
 
 在 `PostProcessDeferredToonVolumes.usf` 的 DirectLightGrade 合成中：
 
@@ -92,3 +92,5 @@ Surface = Diffuse + Residual + EnvironmentReflection + Emission
 - 既有材质高光插值回归 24 张截图通过，包含旧材质回退、黑色端点、强度、四档与单档、无光、曝光、原生模式。
 - 既有材质 AO 回归 29 张截图通过，球体 2713 像素、立方体 4635 像素；原始输入、局部／全局调试、GI 与曝光切换、强度、阈值、Unlit／自发光排除保持有效。
 - 全部只操作 `/Game/NewMap` 的临时材质和运行时参数，不保存关卡或用户材质。最终日志为 `verify_material_ao_specular_editor_ao_composition.log`、`verify_material_highlight_blend_editor_ao_composition.log`、`verify_material_ao_editor_ao_composition.log`，均位于 `Project/test/Saved/Logs`。仍可见上述启动阶段的旧自动化 Condition failed；本次没有新增 Shader／RDG／Fatal 错误。
+
+2026-11-09：alpha 符号复用于 `ToonReflection` 接收标签，负值表示已标记；AO 由绝对值解码，不损失原有 FP16 精度。详见 [反射接收标签](deferred-toon-reflection-receiver-tags.md)。

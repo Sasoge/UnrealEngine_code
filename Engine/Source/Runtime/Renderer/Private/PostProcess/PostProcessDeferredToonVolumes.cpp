@@ -304,6 +304,7 @@ namespace
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, IndirectSpecularTexture)
             SHADER_PARAMETER(uint32, bIndirectSpecularAvailable)
             SHADER_PARAMETER(uint32, bOverrideIndirectSpecular)
+            SHADER_PARAMETER(uint32, bOnlyTaggedReflections)
             SHADER_PARAMETER(float, IndirectSpecularIntensity)
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, EmissiveTexture)
             SHADER_PARAMETER(uint32, bEmissiveAvailable)
@@ -421,7 +422,7 @@ namespace
         const DeferredToonDebugPreview::FState& Preview)
     {
         if (Preview.bActive) { return uint32(Preview.ShaderId); }
-        return Volume.DebugView == 255u ? uint32(GetDeferredToonVolumeDebugView()) : FMath::Min<uint32>(Volume.DebugView, 49u);
+        return Volume.DebugView == 255u ? uint32(GetDeferredToonVolumeDebugView()) : FMath::Min<uint32>(Volume.DebugView, 50u);
     }
 
 	static FScreenPassTextureSlice AddVolumePass(
@@ -527,6 +528,7 @@ namespace
         PassParameters->MaterialOcclusionStrength = Volume.MaterialOcclusionStrength;
         PassParameters->MaterialOcclusionThreshold = Volume.MaterialOcclusionThreshold;
         PassParameters->bOverrideIndirectSpecular = Volume.bOverrideIndirectSpecular ? 1u : 0u;
+        PassParameters->bOnlyTaggedReflections = Volume.bOnlyTaggedReflections ? 1u : 0u;
         PassParameters->IndirectSpecularIntensity = Volume.IndirectSpecularIntensity;
         PassParameters->bOverrideIndirectDiffuse = Volume.bOverrideIndirectDiffuse ? 1u : 0u;
         PassParameters->IndirectDiffuseIntensity = Volume.IndirectDiffuseIntensity;

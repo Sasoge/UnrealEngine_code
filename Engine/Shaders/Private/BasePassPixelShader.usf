@@ -2377,10 +2377,13 @@ void FPixelShaderInOut_MainPS(
     // MRT writes inherit the native depth/opacity coverage (also Nanite material shading).
     const bool bToonEmissionValid = GBuffer.ShadingModelID != SHADINGMODELID_HAIR
         && GBuffer.ShadingModelID != SHADINGMODELID_SINGLELAYERWATER && !UseSubsurfaceProfile(GBuffer.ShadingModelID);
+    const bool bToonReflectionReceiver = (GetPrimitiveData(MaterialParameters).Flags & PRIMITIVE_SCENE_DATA_FLAG_TOON_REFLECTION_RECEIVER) != 0;
+    const float ToonSurfaceMetadata = (1.0f + saturate(MaterialAO)) * (bToonReflectionReceiver ? -1.0f : 1.0f);
     Out.MRT[TOON_EMISSIVE_MRT_INDEX] = bToonEmissionValid
-        // Alpha: 0 = invalid; [1,2] = valid + original material AO. Preserve RGB emission.
+        // Alpha: 0 = invalid; abs(A) = 1 + material AO; negative = ToonReflection receiver.
+        // The sign preserves FP16 AO precision without adding a target or touching Custom Stencil.
         // Capture the input, not GBufferAO (which may hold bent-normal/specular AO or irradiance).
-        ? float4(min(max(ToonMaterialEmissive * View.PreExposure, 0.0f), View.MaterialMaxEmissiveValue.xxx), 1.0f + saturate(MaterialAO)) : 0.0f;
+        ? float4(min(max(ToonMaterialEmissive * View.PreExposure, 0.0f), View.MaterialMaxEmissiveValue.xxx), ToonSurfaceMetadata) : 0.0f;
 #endif
 
 	// If support OIT, then remove blending contribution and insert OIT sample

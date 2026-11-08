@@ -57,6 +57,7 @@ uint bIndirectDiffuseAvailable;
 Texture2D IndirectSpecularTexture;
 uint bIndirectSpecularAvailable;
 uint bOverrideIndirectSpecular;
+uint bOnlyTaggedReflections;
 float IndirectSpecularIntensity;
 Texture2D EmissiveTexture;
 uint bEmissiveAvailable;
@@ -520,13 +521,22 @@ void MainPS(
     }
     const float4 EmissiveSample = EmissiveTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
     // Water can cover a previously written opaque pixel in a later pass.
-    const bool bValidEmissive = bEmissiveAvailable != 0u && EmissiveSample.a > 0.5f
+    const bool bValidEmissive = bEmissiveAvailable != 0u && abs(EmissiveSample.a) > 0.5f
         && GBufferData.ShadingModelID != SHADINGMODELID_SINGLELAYERWATER;
     const bool bAdjustEmissive = bOverrideEmissive != 0u && bValidEmissive;
-    // The emissive MRT alpha also carries the original material AO input (1 + AO).
+    const bool bTaggedReflectionReceiver = bValidEmissive && EmissiveSample.a < -0.5f;
+    // Unsupported surfaces retain the existing composite; absence is not an untagged receiver.
+    const float ReflectionReceiverMask = bOnlyTaggedReflections != 0u && bValidEmissive
+        ? (bTaggedReflectionReceiver ? 1.0f : 0.0f) : 1.0f;
+    if (DebugView == 50u)
+    {
+        OutColor = float4((bTaggedReflectionReceiver ? 1.0f : 0.0f).xxx * PrimaryView.PreExposure, 1.0f);
+        return;
+    }
+    // The emissive MRT alpha magnitude carries the original material AO input (1 + AO).
     // No GI dependency, source selection, spatial filter or AO history on this path.
     const bool bValidMaterialAO = bValidEmissive && GBufferData.ShadingModelID != SHADINGMODELID_UNLIT;
-    const float MaterialAO = bValidMaterialAO ? saturate(EmissiveSample.a - 1.0f) : 1.0f;
+    const float MaterialAO = bValidMaterialAO ? saturate(abs(EmissiveSample.a) - 1.0f) : 1.0f;
     const float MaterialAOMask = MaterialOcclusionMode == 2u ? step(MaterialOcclusionThreshold, MaterialAO) : MaterialAO;
     const float MaterialAOAttenuation = bValidMaterialAO && MaterialOcclusionMode != 0u
         ? lerp(1.0f, MaterialAOMask, saturate(MaterialOcclusionStrength)) : 1.0f;
@@ -924,7 +934,9 @@ void MainPS(
             const float3 RemainingAfterDirect = OriginalResidual - ExtractedSpecular;
             const float3 ExtractedEnvironment = bAdjustEnvironment
                 ? min(max(EnvironmentSample.rgb, 0.0f), RemainingAfterDirect) : 0.0f;
-            const float3 EnvironmentContribution = ExtractedEnvironment * max(IndirectSpecularIntensity, 0.0f);
+            // Always subtract the whole native layer, then mask the replacement. Otherwise
+            // untagged reflection leaks through Keep Other Lighting when it is nonzero.
+            const float3 EnvironmentContribution = ExtractedEnvironment * max(IndirectSpecularIntensity, 0.0f) * ReflectionReceiverMask;
             const float3 Residual = RemainingAfterDirect - ExtractedEnvironment;
             float3 DiffuseContribution = GradedDirect;
             float3 OtherContribution = Residual * saturate(OtherLightingWeight);

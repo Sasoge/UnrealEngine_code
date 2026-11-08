@@ -68,6 +68,7 @@ inline constexpr FEntry Entries[] =
     // Reflections / 环境镜面反射
     {80, EDeferredToonDebugView::IndirectSpecular, TEXT("IndirectSpecular"), TEXT("Indirect Specular (Environment Reflections)"), TEXT("间接镜面反射（环境反射）"), false},
     {81, EDeferredToonDebugView::IndirectSpecularCoverage, TEXT("IndirectSpecularCoverage"), TEXT("Indirect Specular Availability"), TEXT("间接镜面反射可用范围"), false},
+    {82, EDeferredToonDebugView::ReflectionReceiver, TEXT("ReflectionReceiver"), TEXT("ToonReflection Receiver Tag"), TEXT("反射接收标签（ToonReflection）"), false},
     // Emission / 自发光
     {90, EDeferredToonDebugView::Emissive, TEXT("Emissive"), TEXT("Material Emissive"), TEXT("材质自发光"), false},
     {91, EDeferredToonDebugView::EmissiveCoverage, TEXT("EmissiveCoverage"), TEXT("Material Emissive Availability"), TEXT("材质自发光可用范围"), false},

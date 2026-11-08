@@ -320,6 +320,8 @@ void FPrimitiveSceneProxyDesc::InitializeFromPrimitiveComponent(const UPrimitive
 	bIsBeingMovedByEditor = InComponent->bIsBeingMovedByEditor;
 	bReceiveMobileCSMShadows = InComponent->bReceiveMobileCSMShadows;
 	bRenderCustomDepth = InComponent->bRenderCustomDepth;
+	static const FName ToonReflectionTag(TEXT("ToonReflection"));
+	bToonReflectionReceiver = InComponent->ComponentHasTag(ToonReflectionTag);
 	bVisibleInSceneCaptureOnly = InComponent->bVisibleInSceneCaptureOnly;
 	bHiddenInSceneCapture = InComponent->bHiddenInSceneCapture;
 	bForceMipStreaming = InComponent->bForceMipStreaming;
@@ -537,6 +539,7 @@ FPrimitiveSceneProxy::FPrimitiveSceneProxy(const FPrimitiveSceneProxyDesc& InPro
 ,	bIsBeingMovedByEditor(InProxyDesc.bIsBeingMovedByEditor)
 ,	bReceiveMobileCSMShadows(InProxyDesc.bReceiveMobileCSMShadows)
 ,	bRenderCustomDepth(InProxyDesc.bRenderCustomDepth)
+,	bToonReflectionReceiver(InProxyDesc.bToonReflectionReceiver)
 ,	bVisibleInSceneCaptureOnly(InProxyDesc.bVisibleInSceneCaptureOnly)
 ,	bHiddenInSceneCapture(InProxyDesc.bHiddenInSceneCapture)
 ,	bForceMipStreaming(InProxyDesc.bForceMipStreaming)
@@ -922,7 +925,8 @@ void FPrimitiveSceneProxy::BuildUniformShaderParameters(FPrimitiveUniformShaderP
 			.RayTracingHasGroupId(GetRayTracingGroupId() != FPrimitiveSceneProxy::InvalidRayTracingGroupId)
 			.MeshPaintTextureDescriptor(GetMeshPaintTextureDescriptor())
 			.MaterialCacheTextureDescriptor(GetMaterialCacheTextureDescriptor())
-			.IsFirstPerson(IsFirstPerson());
+			.IsFirstPerson(IsFirstPerson())
+			.ToonReflectionReceiver(bToonReflectionReceiver);
 
 	if (PrimitiveSceneInfo != nullptr)
 	{
