@@ -84,6 +84,9 @@ public:
     float SkyOcclusionColorReplaceWeight = 0.0f;
     // [DeferredToon] Lumen short-range diffuse AO, independent from sky AO.
     bool bHardIndirectOcclusion = false;
+    uint8 MaterialOcclusionMode = 0;
+    float MaterialOcclusionStrength = 1.0f;
+    float MaterialOcclusionThreshold = 0.5f;
     float IndirectOcclusionThreshold = 0.8f;
     bool bUnifiedIndirectOcclusion = false; // [DeferredToon] Can operate without indirect color grading.
     bool bOverrideLumenShortRangeAO = false;

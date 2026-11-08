@@ -62,6 +62,9 @@ Texture2D EmissiveTexture;
 uint bEmissiveAvailable;
 uint bOverrideEmissive;
 float EmissiveIntensity;
+uint MaterialOcclusionMode;
+float MaterialOcclusionStrength;
+float MaterialOcclusionThreshold;
 uint bOverrideIndirectDiffuse;
 uint IndirectDiffuseStyle;
 float IndirectDiffuseThreshold;
@@ -520,6 +523,19 @@ void MainPS(
     const bool bValidEmissive = bEmissiveAvailable != 0u && EmissiveSample.a > 0.5f
         && GBufferData.ShadingModelID != SHADINGMODELID_SINGLELAYERWATER;
     const bool bAdjustEmissive = bOverrideEmissive != 0u && bValidEmissive;
+    // The emissive MRT alpha also carries the original material AO input (1 + AO).
+    // No GI dependency, source selection, spatial filter or AO history on this path.
+    const bool bValidMaterialAO = bValidEmissive && GBufferData.ShadingModelID != SHADINGMODELID_UNLIT;
+    const float MaterialAO = bValidMaterialAO ? saturate(EmissiveSample.a - 1.0f) : 1.0f;
+    const float MaterialAOMask = MaterialOcclusionMode == 2u ? step(MaterialOcclusionThreshold, MaterialAO) : MaterialAO;
+    const float MaterialAOAttenuation = bValidMaterialAO && MaterialOcclusionMode != 0u
+        ? lerp(1.0f, MaterialAOMask, saturate(MaterialOcclusionStrength)) : 1.0f;
+    if (DebugView == 47u || DebugView == 48u || DebugView == 49u)
+    {
+        const float Value = DebugView == 47u ? MaterialAO : DebugView == 48u ? MaterialAOAttenuation : (bValidMaterialAO ? 1.0f : 0.0f);
+        OutColor = float4(Value.xxx * PrimaryView.PreExposure, 1.0f);
+        return;
+    }
 	// [DeferredToon] Canonical inputs never depend on authored layer order.
 	const float4 DirectLightInput = SceneTexturesStruct.LightingBufferTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
 	const float4 BaseColorInput = float4(GBufferData.BaseColor, 1.0f);
@@ -907,7 +923,8 @@ void MainPS(
             const float3 Residual = RemainingAfterDirect - ExtractedEnvironment;
             float3 DiffuseContribution = GradedDirect;
             float3 OtherContribution = Residual * saturate(OtherLightingWeight);
-            if (bValidIndirect && (bOverrideIndirectDiffuse != 0u || (bUnifiedIndirectOcclusion != 0u && Occlusion.Source != 0u)))
+            if (bValidIndirect && (bOverrideIndirectDiffuse != 0u || (bUnifiedIndirectOcclusion != 0u && Occlusion.Source != 0u)
+                || (bValidMaterialAO && MaterialOcclusionMode != 0u && MaterialOcclusionStrength > 0.0f)))
             {
                 // [DeferredToon] Bound subtraction by the available residual. Fog/SSS
                 // and other later passes may prevent an exact local decomposition.
@@ -933,7 +950,7 @@ void MainPS(
                         * max(IndirectDiffuseIntensity, 0.0f) * PrimaryView.PreExposure;
                     GradedIndirect = lerp(GradedIndirect, OcclusionReplacement, OccludedWeight);
                 }
-                // [DeferredToon] Standalone unified AO preserves the existing residual weight.
+                // [DeferredToon] Standalone combined/material AO preserves the existing residual weight.
                 // Indirect grading parameters remain inactive when their own override is off.
                 if (bOverrideIndirectDiffuse == 0u)
                 {
@@ -947,6 +964,7 @@ void MainPS(
             // attenuate graded direct + indirect diffuse exactly once. Keep native
             // residuals, environment reflections and emission outside this product.
             DiffuseContribution *= ResolveDeferredToonFinalAO(Occlusion);
+            DiffuseContribution *= MaterialAOAttenuation;
             const float3 WithoutDirectHighlight = DiffuseContribution + OtherContribution + EnvironmentContribution + EmissionContribution;
             // Native direct specular was removed above exactly once. At band 1 the
             // authored endpoint replaces this surface result, without F0/light/box tint.

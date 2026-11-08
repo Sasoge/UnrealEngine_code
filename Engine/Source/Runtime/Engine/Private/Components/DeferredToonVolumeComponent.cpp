@@ -276,6 +276,9 @@ void UDeferredToonVolumeComponent::SetIndirectDiffuseColor(FLinearColor NewValue
 void UDeferredToonVolumeComponent::SetIndirectDiffuseColorReplaceWeight(float NewValue) { DTOON_SET(IndirectDiffuseColorReplaceWeight, FMath::Clamp(NewValue, 0.0f, 1.0f), MarkRenderStateDirty()); }
 // [DeferredToon] Unified entry point; old setters below explicitly select compatibility mode.
 void UDeferredToonVolumeComponent::SetIndirectOcclusionMode(EDeferredToonIndirectOcclusionMode NewValue) { DTOON_SET(IndirectOcclusionMode, NewValue, MarkRenderStateDirty()); }
+void UDeferredToonVolumeComponent::SetMaterialOcclusionMode(EDeferredToonMaterialOcclusionMode NewValue) { DTOON_SET(MaterialOcclusionMode, NewValue, MarkRenderStateDirty()); }
+void UDeferredToonVolumeComponent::SetMaterialOcclusionStrength(float NewValue) { DTOON_SET(MaterialOcclusionStrength, FMath::IsFinite(NewValue) ? FMath::Clamp(NewValue, 0.0f, 1.0f) : 1.0f, MarkRenderStateDirty()); }
+void UDeferredToonVolumeComponent::SetMaterialOcclusionThreshold(float NewValue) { DTOON_SET(MaterialOcclusionThreshold, FMath::IsFinite(NewValue) ? FMath::Clamp(NewValue, 0.0f, 1.0f) : 0.5f, MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetIndirectOcclusionStrength(float NewValue) { DTOON_SET(IndirectOcclusionStrength, FMath::Clamp(NewValue, 0.0f, 1.0f), MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetIndirectOcclusionThreshold(float NewValue) { DTOON_SET(IndirectOcclusionThreshold, FMath::Clamp(NewValue, 0.0f, 1.0f), MarkRenderStateDirty()); }
 // [DeferredToon] Sky occlusion controls.

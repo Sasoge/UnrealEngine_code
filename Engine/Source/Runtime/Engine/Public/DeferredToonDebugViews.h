@@ -28,6 +28,9 @@ inline constexpr FEntry Entries[] =
     {11, EDeferredToonDebugView::WorldNormal, TEXT("WorldNormal"), TEXT("World Normal"), TEXT("世界空间法线"), false},
     {12, EDeferredToonDebugView::Depth, TEXT("Depth"), TEXT("Linear Depth"), TEXT("线性深度"), false},
     {13, EDeferredToonDebugView::Velocity, TEXT("Velocity"), TEXT("Velocity"), TEXT("运动速度"), false},
+    {14, EDeferredToonDebugView::MaterialAO, TEXT("MaterialAO"), TEXT("Material AO (Raw)"), TEXT("材质 AO（原始输入）"), false},
+    {15, EDeferredToonDebugView::StyledMaterialAO, TEXT("StyledMaterialAO"), TEXT("Material AO (Applied Attenuation)"), TEXT("材质 AO（实际衰减）"), false},
+    {16, EDeferredToonDebugView::MaterialAOCoverage, TEXT("MaterialAOCoverage"), TEXT("Material AO Availability"), TEXT("材质 AO 数据有效性"), false},
     // Direct diffuse / 直接漫反射
     {20, EDeferredToonDebugView::EffectiveDirectLight, TEXT("EffectiveDirectLight"), TEXT("Effective Direct Diffuse"), TEXT("有效直接漫反射"), false},
     {21, EDeferredToonDebugView::EffectiveLightResponse, TEXT("EffectiveLightResponse"), TEXT("Effective Light Response"), TEXT("有效受光响应"), false},

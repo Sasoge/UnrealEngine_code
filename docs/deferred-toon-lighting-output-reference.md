@@ -1,6 +1,6 @@
 # 盒体光照独立输出总览：来源、提取与合成
 
-更新：2026-10-26。光照代码基线：`e5bbb06`（材质自发光拆分）；本文调试编号已更新为分组后的公开索引，见[完整索引与旧编号对照](deferred-toon-debug-view-indices.md)。本文记录当前实现，不把规划中的拆分或历史方案当成现有能力。
+更新：2026-11-08（独立材质 AO 与最新二分 AO 合成）。原始总览基线：`e5bbb06`（材质自发光拆分），本次补充独立材质 AO；本文调试编号已更新为分组后的公开索引，见[完整索引与旧编号对照](deferred-toon-debug-view-indices.md)。本文记录当前实现，不把规划中的拆分或历史方案当成现有能力。
 
 本文中的“原生结果”指**当前修改版引擎实际参与渲染的结果**，包含已有的 Toon Shading Model、Shadow Channel 等改动，不等于未经修改的 Epic 引擎。
 
@@ -30,7 +30,8 @@
 | 普通天光 AO 前漫反射＋综合遮蔽 | `ToonSkyDiffuseBeforeAO.rgb/a` | `SkyLightDiffuse` 的可选输出，在 `ReflectionEnvironmentAndSky` 导出 | RGB 保存去局部 AO 的天光，A 保存综合可见度 | 60/61/62 |
 | Lumen 短程 AO 前漫反射＋短程遮蔽 | `ToonLumenDiffuseBeforeShortAO.rgb/a` | `DiffuseIndirectComposite` 的短程 AO 应用位置 | RGB 在乘 AO 前保存，A 解码原生 `ShortRangeAOTexture` | 70/71/72 |
 | 环境镜面反射 | `ToonIndirectSpecular.rgb/a` | Lumen 合成中的 `IndirectLighting.Specular`，或 `ReflectionEnvironmentAndSky` 中的 `ReflectionEnvironment(...)` | 按实际渲染路径导出最终镜面分量，写 UAV | 80/81 |
-| 材质自发光 | `ToonEmissive.rgb/a` | Base Pass，`GetMaterialEmissive(PixelMaterialInputs)` | 附加 MRT，继承原生深度／遮罩覆盖；A 为有效性 | 90/91 |
+| 材质 AO | `ToonEmissive.a - 1` | Base Pass，`GetMaterialAmbientOcclusion(PixelMaterialInputs)` | 复用已有 Alpha，不从 GI 亮度反推；原生 GI 中的材质 AO 保留 | 14/15/16 |
+| 材质自发光 | `ToonEmissive.rgb/a` | Base Pass，`GetMaterialEmissive(PixelMaterialInputs)` | 附加 MRT，继承原生深度／遮罩覆盖；A>0.5 为有效，A-1 为材质 AO | 90/91 |
 | 自动综合遮蔽与二分 AO | 复用上述 AO 输入；另有自定义滤波／历史纹理 | `DeferredToon AO Stage ...`、`DeferredToonVolume` | 选择有效提供方，再滤波、时域处理和二分 | 50～54、42 |
 
 上表的资源均指 `FSceneTextures` 中的自定义资源，最后一行除外。`ShadowBuffer`、`EffectiveLightBuffer` 等名称不是 UE 原本就提供的标准光照分层。
@@ -182,7 +183,7 @@ RGB 是预曝光颜色，A=1 表示有效，A=0 表示未提供。需要后续�
 
 `DeferredToonAOFilter.usf` 与 C++ 调度负责空间过滤、同表面检查、连续可见度历史、重投影、二分滞回及暗部连续确认。原始 50 不会被这些历史处理改写；51 才是加工后的结果。处理使用自己的临时和历史纹理，不修改 UE 原生 AO 算法。
 
-当前二分 AO 的合成顺序是：**恢复所保存的 AO 前漫反射 → 间接光调色／分档 → 应用二分 AO → 与其他层组合**。不能在已受原生 AO 影响的颜色上再乘一次二分 AO，也不能先乘完 AO 再用固定色把暗部填回去。它只调整间接漫反射，不压暗直接光、镜面反射或自发光。
+当前二分 AO 的合成顺序是：**恢复所保存的 AO 前漫反射 → 间接光调色／分档 → 应用二分 AO → 与其他层组合**。不能在已受原生 AO 影响的颜色上再乘一次二分 AO，也不能先乘完 AO 再用固定色把暗部填回去。2026-11-08 起，二分 AO 在直接与间接漫反射都调色后统一压暗两者，间接强度为 0 时仍可用；镜面反射和自发光不受压暗。统一强度／旧分路仍只调整间接光。
 
 历史、确认延迟、细线删除和运动边界仍有取舍，详细优化过程见 [AO 降噪记录](deferred-toon-ao-edge-filter.md)。关闭间接独立调色、只使用 AO 调整时，这层间接光仍受“保留其他光照”控制。
 
@@ -190,7 +191,7 @@ RGB 是预曝光颜色，A=1 表示有效，A=0 表示未提供。需要后续�
 
 视图 55 直接读取原生 `SceneTexturesStruct.ScreenSpaceAOTexture`，没有为它新建另一张独立 AO RT。它不是 Lumen 短程 AO 的同义词，Lumen 路径下可能没有这张屏幕 AO 的有效信息。
 
-材质 AO 是 GBuffer／原生材质输入的一部分，目前没有一套独立的材质 AO RGB 光照层。它是否进入某张综合遮蔽，应按提供路径判断：普通天光合并逻辑会使用 `GBufferAO`，Lumen 短程 AO 导出的 A 则取自 `ShortRangeAOTexture`，不能称作完整材质 AO 汇总。
+材质 AO 是标量而非 RGB 光照层。2026-11-08 起，新增[独立材质 AO](deferred-toon-material-ao.md)：Base Pass 保存原始材质输入，盒体提供灰度／二分与强度；不经过实时 AO 降噪，保留原生 GI 与反射中已有的材质 AO。它是否进入某张综合遮蔽，应按提供路径判断：普通天光合并逻辑会使用 `GBufferAO`，Lumen 短程 AO 导出的 A 则取自 `ShortRangeAOTexture`，不能称作完整材质 AO 汇总。
 
 ## 7. 环境镜面反射
 
@@ -209,7 +210,7 @@ Hair、需独立散射的 SSS、SingleLayerWater、透明和 Substrate 不作为
 
 Base Pass 直接从 `GetMaterialEmissive(PixelMaterialInputs)` 保存材质 Emissive，乘当前视图预曝光并按输出范围限制后，写入附加 MRT `ToonEmissive`。**不是把 Base Pass 的整个 SceneColor 复制出来**，因为其中也可能有烘焙／间接光等贡献。
 
-MRT 写入继承实际深度测试、Opacity Mask 和材质求值，支持已验证的传统延迟 Lit、Unlit、Masked 以及 Nanite 场景。RGB 是非负预曝光自发光，A=1 有效；有效但不发光的材质仍是 `(0,0,0,1)`。Unlit 没有有效法线时，开启独立自发光可凭有效导出参与盒体，并跳过直接漫反射色板替换。
+MRT 写入继承实际深度测试、Opacity Mask 和材质求值，支持已验证的传统延迟 Lit、Unlit、Masked 以及 Nanite 场景。RGB 是非负预曝光自发光，A>0.5 有效；A 编码为 `1+saturate(MaterialAO)`，有效但不发光的材质 RGB 为 0，不能判为缺失。Unlit 没有有效法线时，开启独立自发光可凭有效导出参与盒体，并跳过直接漫反射色板替换。
 
 透明、SingleLayerWater、天空、Hair、独立 SSS、Substrate、移动和 Forward 未作为这次完整支持范围；后续自发光 Decal、透明粒子及负 Emissive 特殊用法也不等于已完整分离。水体另有 MRT 用途，绑定／PSO 排除自发光槽，消费侧也拒绝水面覆盖后的旧像素。
 
@@ -225,7 +226,8 @@ MRT 写入继承实际深度测试、Opacity Mask 和材质求值，支持已验
 | `LightingBuffer` | RGBA16F | RGB 有预曝光，A 无 | RGB／艺术遮罩累积 |
 | `ShadowBuffer` | R16F | 无曝光 | 遮挡量累积，预览通常饱和 |
 | `SpecularBuffer` | RGBA16F | RGB 有预曝光，A 无 | RGB 加法，A 最大朝向 |
-| `ToonIndirectDiffuse`、`ToonIndirectSpecular`、`ToonEmissive` | RGBA16F | RGB 有预曝光，A 无 | A=1 有效，A=0 缺失 |
+| `ToonIndirectDiffuse`、`ToonIndirectSpecular` | RGBA16F | RGB 有预曝光，A 无 | A=1 有效，A=0 缺失 |
+| `ToonEmissive` | RGBA16F | RGB 有预曝光，A 无 | A=1+材质AO 有效，A=0 缺失 |
 | `ToonSkyDiffuseBeforeAO`、`ToonLumenDiffuseBeforeShortAO` | RGBA16F | RGB 有预曝光，A 无 | A 为可见度；-1 缺失，0 仍有效 |
 
 盒体进行阈值、调色等场景线性计算时对对应 RGB／有效受光量乘 `OneOverPreExposure`，加回 SceneColor 时恢复预曝光。不能对所有纹理的 A 一律做曝光转换。截图还经过后续显示处理，不能直接当作 RT 数值读回。
@@ -260,12 +262,12 @@ F  = 环境镜面独立开启且有效 ? min(IndirectSpecularRT, R2) : 0
 R3 = R2 - F
 I  = 需要处理且有效的间接漫反射，限制在 R3 的可扣除预算内
 
-目标色 = 加工后的直接漫反射
-       + E * 自发光强度
-       + 风格化直接高光（启用硬边模式时）
-       + F * 环境反射强度
-       + 加工后的间接漫反射（包含需要的 AO 处理）
-       + 剩余未拆分贡献 * 保留其他光照
+漫反射 = (加工后的直接漫反射 + 加工后的间接漫反射)
+       * 二分 AO 衰减 * 材质 AO 衰减
+无直接高光表面 = 漫反射 + E * 自发光强度 + F * 环境反射强度
+               + 剩余未拆分贡献 * 保留其他光照
+目标色 = 对无直接高光表面执行现有直接高光合成
+         (有材质高光目标色时端点插值，否则保留盒体加法高光)
 
 最终像素 = 按盒体空间范围、效果强度等权重混合当前画面和目标色
 ```
@@ -281,7 +283,7 @@ AO 前 RGB 用来重建这一份间接光，不作为额外光照再加一次。
 | 部分 | 当前状态 |
 |---|---|
 | Lumen 内天空贡献、各次反弹、GI 传播中的宽范围遮挡 | 仍混合在 Lumen 间接光结果中；短程 AO 不能代替它们 |
-| 材质 AO、DFAO、屏幕 AO 各自完整独立控制 | 有原生输入或局部综合入口，但未全部拆成独立可重组接口 |
+| 材质 AO、DFAO、屏幕 AO 各自完整独立控制 | 已增加原始材质 AO 的额外艺术层；未从所有原生 GI／综合遮蔽中消除其已有贡献，也未完成所有来源的无重叠拆分 |
 | 反射遮蔽、SSR／Reflection Capture／Lumen 反射各来源 | 保留在环境镜面最终结果中，未进一步分开 |
 | SSGI、Lightmap、VLM、ILC、Ambient Cubemap | 不属于目前间接漫反射接口的完整覆盖范围 |
 | 雾、体积光、云等最终合成 | 未做通用独立分层；已包含于某输入的云遮蔽仍保留 |
@@ -310,4 +312,8 @@ AO 前 RGB 用来重建这一份间接光，不作为额外光照再加一次。
 - [环境反射拆分与独立控制](deferred-toon-indirect-light-split.md)
 - [自发光拆分](deferred-toon-emissive.md)
 
-各专题记录自身的验证场景、脚本和限制，不能将某一轮 SM5／SM6 通过扩展成所有平台、所有材质都通过。本文件本轮只进行源码对照和文档检查，不修改渲染行为，不新增运行验收。最近自发光的“静态光照＋Base Pass 速度输出”八槽组合与 SM5 虚拟纹理回退尚未完成专项运行验证，详见自发光文档。
+各专题记录自身的验证场景、脚本和限制，不能将某一轮 SM5／SM6 通过扩展成所有平台、所有材质都通过。原总览整理轮次只做源码对照；本次材质 AO 的实现与运行验收见下方专题。最近自发光的“静态光照＋Base Pass 速度输出”八槽组合与 SM5 虚拟纹理回退尚未完成专项运行验证，详见自发光文档。
+
+### 2026-11-08 材质 AO 合成补充
+
+独立材质 AO 默认关闭。DirectLightGrade 将调色后的直接与间接漫反射相加，再应用现有二分 AO 和新材质 AO 衰减，之后合成剩余光照、环境反射、自发光和直接高光。材质 AO 不依赖间接强度；原生 GI 中的材质 AO 保留，可能形成额外压暗。提取编码、支持范围与运行验证见[材质 AO 专题](deferred-toon-material-ao.md)。

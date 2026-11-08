@@ -2378,7 +2378,9 @@ void FPixelShaderInOut_MainPS(
     const bool bToonEmissionValid = GBuffer.ShadingModelID != SHADINGMODELID_HAIR
         && GBuffer.ShadingModelID != SHADINGMODELID_SINGLELAYERWATER && !UseSubsurfaceProfile(GBuffer.ShadingModelID);
     Out.MRT[TOON_EMISSIVE_MRT_INDEX] = bToonEmissionValid
-        ? float4(min(max(ToonMaterialEmissive * View.PreExposure, 0.0f), View.MaterialMaxEmissiveValue.xxx), 1.0f) : 0.0f;
+        // Alpha: 0 = invalid; [1,2] = valid + original material AO. Preserve RGB emission.
+        // Capture the input, not GBufferAO (which may hold bent-normal/specular AO or irradiance).
+        ? float4(min(max(ToonMaterialEmissive * View.PreExposure, 0.0f), View.MaterialMaxEmissiveValue.xxx), 1.0f + saturate(MaterialAO)) : 0.0f;
 #endif
 
 	// If support OIT, then remove blending contribution and insert OIT sample

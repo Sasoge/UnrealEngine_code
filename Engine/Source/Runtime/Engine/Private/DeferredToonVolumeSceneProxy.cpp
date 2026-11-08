@@ -76,6 +76,10 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
     LumenShortRangeAOStrength = FMath::Clamp(Component->LumenShortRangeAOStrength, 0.0f, 1.0f);
     // [DeferredToon] Resolve the single control into provider settings, once per proxy update.
     bHardIndirectOcclusion = Component->IndirectOcclusionMode == EDeferredToonIndirectOcclusionMode::HardTwoTone;
+    MaterialOcclusionMode = Component->MaterialOcclusionMode == EDeferredToonMaterialOcclusionMode::Grayscale ? 1
+        : Component->MaterialOcclusionMode == EDeferredToonMaterialOcclusionMode::HardTwoTone ? 2 : 0;
+    MaterialOcclusionStrength = FMath::IsFinite(Component->MaterialOcclusionStrength) ? FMath::Clamp(Component->MaterialOcclusionStrength, 0.0f, 1.0f) : 1.0f;
+    MaterialOcclusionThreshold = FMath::IsFinite(Component->MaterialOcclusionThreshold) ? FMath::Clamp(Component->MaterialOcclusionThreshold, 0.0f, 1.0f) : 0.5f;
     IndirectOcclusionThreshold = FMath::Clamp(Component->IndirectOcclusionThreshold, 0.0f, 1.0f);
     bUnifiedIndirectOcclusion = bHardIndirectOcclusion || Component->IndirectOcclusionMode == EDeferredToonIndirectOcclusionMode::Unified;
     if (bUnifiedIndirectOcclusion)

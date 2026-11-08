@@ -51,6 +51,19 @@ def material(color, unlit=False, mask=None):
 
 sphere = next(c for a in actors if a.get_actor_label() == 'Sphere' for c in a.get_components_by_class(unreal.StaticMeshComponent))
 cube = next(c for a in actors if a.get_actor_label() == 'Cube' for c in a.get_components_by_class(unreal.StaticMeshComponent))
+# The shared map is editable by artists. A discarded sphere can reveal an emissive
+# floor, so provide a deterministic non-emissive background for the discard test.
+# Assignments are transient; no scene or material asset is saved.
+background = material((0, 0, 0))
+for actor in actors:
+    for component in actor.get_components_by_class(unreal.StaticMeshComponent):
+        # Keep the sky's IsSky/material flags; replacing it with Default Lit
+        # would manufacture a valid opaque GBuffer surface in the background.
+        mesh = component.get_editor_property('static_mesh')
+        is_sky = 'sky' in actor.get_actor_label().lower() or (mesh and 'sky' in mesh.get_name().lower())
+        if component not in (sphere, cube) and not is_sky:
+            for slot in range(component.get_num_materials()):
+                component.set_material(slot, background)
 lit = material((.2, .06, .02))
 unlit = material((.03, .3, .06), unlit=True)
 hdr = material((2, .6, .2), unlit=True)

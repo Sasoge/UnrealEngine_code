@@ -309,6 +309,9 @@ namespace
             SHADER_PARAMETER(uint32, bEmissiveAvailable)
             SHADER_PARAMETER(uint32, bOverrideEmissive)
             SHADER_PARAMETER(float, EmissiveIntensity)
+            SHADER_PARAMETER(uint32, MaterialOcclusionMode)
+            SHADER_PARAMETER(float, MaterialOcclusionStrength)
+            SHADER_PARAMETER(float, MaterialOcclusionThreshold)
             // [DeferredToon] Visible direct-specular band controls.
             SHADER_PARAMETER(uint32, bSpecularAvailable)
             SHADER_PARAMETER(uint32, DirectSpecularStyle)
@@ -418,7 +421,7 @@ namespace
         const DeferredToonDebugPreview::FState& Preview)
     {
         if (Preview.bActive) { return uint32(Preview.ShaderId); }
-        return Volume.DebugView == 255u ? uint32(GetDeferredToonVolumeDebugView()) : FMath::Min<uint32>(Volume.DebugView, 46u);
+        return Volume.DebugView == 255u ? uint32(GetDeferredToonVolumeDebugView()) : FMath::Min<uint32>(Volume.DebugView, 49u);
     }
 
 	static FScreenPassTextureSlice AddVolumePass(
@@ -520,6 +523,9 @@ namespace
         PassParameters->EmissiveTexture = PassParameters->bEmissiveAvailable ? EmissiveTexture : GSystemTextures.GetBlackDummy(GraphBuilder);
         PassParameters->bOverrideEmissive = Volume.bOverrideEmissive ? 1u : 0u;
         PassParameters->EmissiveIntensity = Volume.EmissiveIntensity;
+        PassParameters->MaterialOcclusionMode = Volume.MaterialOcclusionMode;
+        PassParameters->MaterialOcclusionStrength = Volume.MaterialOcclusionStrength;
+        PassParameters->MaterialOcclusionThreshold = Volume.MaterialOcclusionThreshold;
         PassParameters->bOverrideIndirectSpecular = Volume.bOverrideIndirectSpecular ? 1u : 0u;
         PassParameters->IndirectSpecularIntensity = Volume.IndirectSpecularIntensity;
         PassParameters->bOverrideIndirectDiffuse = Volume.bOverrideIndirectDiffuse ? 1u : 0u;

@@ -77,6 +77,9 @@ void Apply(bool bChinese)
 {
     UClass* Component = FindObject<UClass>(nullptr, TEXT("/Script/Engine.DeferredToonVolumeComponent"));
     const FPropertyText Properties[] = {
+        {TEXT("MaterialOcclusionMode"), TEXT("材质遮蔽方式"), TEXT("材质环境遮蔽输入形成的独立艺术遮蔽层，作用于调色后的直接与间接漫反射。间接强度为 0 时仍可用。不经过实时 AO 滤波或历史累计。原生 GI 和反射中已有的材质 AO 保留，启用后可能叠加压暗。不支持的表面不压暗。14/15/16 查看原始值、实际衰减、有效性。")},
+        {TEXT("MaterialOcclusionStrength"), TEXT("材质遮蔽强度"), TEXT("0 不添加材质遮蔽；1 完整使用材质灰度或二分遮罩压暗漫反射。不会移除原生 GI 中已有的材质 AO，也不改变高光、反射和自发光。")},
+        {TEXT("MaterialOcclusionThreshold"), TEXT("材质遮蔽二分阈值"), TEXT("材质 AO 小于阈值时判为遮蔽，等于阈值时无遮挡。增大阈值扩大范围。明暗分界没有软过渡，遮蔽强度决定暗部亮度。")},
         {TEXT("bEnabled"), TEXT("启用风格化盒体"), TEXT("启用或停用此盒体的风格化效果。")},
         {TEXT("OutputMode"), TEXT("输出模式"), TEXT("直接光调色：处理原生有效直接漫反射；独立重组：输出色板与可选材质底色。整体染色与输入层预览用于辅助调试。")},
         {TEXT("BlendWeight"), TEXT("效果强度"), TEXT("0 保留原画面；1 在盒体内部完整应用效果。")},
@@ -100,7 +103,7 @@ void Apply(bool bChinese)
         {TEXT("IndirectDiffuseStyle"), TEXT("着色方式"), TEXT("原有调色保留乘色与替换；严格二分只输出亮、暗两种颜色，不保留档内原生亮度渐变。")},
         {TEXT("IndirectDiffuseThreshold"), TEXT("明暗阈值"), TEXT("对去预曝光的间接漫反射亮度做硬切换，先于作者强度。遮蔽二分模式使用 AO 前光照分档，最后再施加独立 AO；其他遮蔽模式保持原调整顺序。数据含材质颜色，深色材质可能进入暗档；零光照始终为暗档。不是归一化数值，可大于 1。")},
         {TEXT("IndirectDiffuseDarkColor"), TEXT("暗部颜色"), TEXT("严格二分的固定暗色；上方颜色作为亮色。不乘材质底色，不应用颜色替换或旧天光渐变染色；最终仍经过 UE 曝光与抗锯齿。")},
-        {TEXT("IndirectOcclusionMode"), TEXT("遮蔽控制"), TEXT("统一控制会自动选择 Lumen 短程 AO 或普通天光综合遮蔽。原生模式关闭盒体遮蔽调整；旧版分路模式保留旧资产效果。")},
+        {TEXT("IndirectOcclusionMode"), TEXT("遮蔽控制"), TEXT("统一控制会自动选择 Lumen 短程 AO 或普通天光综合遮蔽。原生模式关闭这一路综合遮蔽调整，材质遮蔽由独立参数控制；旧版分路模式保留旧资产效果。")},
         {TEXT("IndirectOcclusionStrength"), TEXT("遮蔽强度"), TEXT("遮蔽二分：在调色和分档后独立压暗直接与间接漫反射，1 使遮蔽区的漫反射归零，0 移除该 AO。间接强度或保留其他光照为 0、关闭间接调色时仍生效。高光、环境反射和自发光不乘此 AO。统一强度仍只调整原生间接光：1 保留原生 AO，0 恢复遮蔽前间接光。无有效 AO 数据时不压暗。")},
         {TEXT("IndirectOcclusionThreshold"), TEXT("遮蔽二分阈值"), TEXT("原生 AO 可见度低于阈值时进入遮蔽区，等于阈值为无遮挡。值越高遮蔽区越大。只把 AO 分成两档；先恢复 AO 前间接光，经过调色或分档后对直接与间接漫反射一起施加遮蔽。视图 51 查看黑白分区。")},
         {TEXT("bOverrideLumenShortRangeAO"), TEXT("独立调整短程 AO"), TEXT("先启用独立调整间接漫反射。仅控制 Lumen 独立短程漫反射遮蔽；保留追踪形成的 GI 暗影、直接光和高光。")},
@@ -185,6 +188,12 @@ void Apply(bool bChinese)
         {TEXT("TwoTone"), TEXT("严格二分（无渐变）")},
     };
     TranslateEnum(TEXT("/Script/Engine.EDeferredToonIndirectDiffuseStyle"), IndirectStyles, bChinese);
+    const FEnumText MaterialOcclusionModes[] = {
+        {TEXT("Disabled"), TEXT("关闭")},
+        {TEXT("Grayscale"), TEXT("材质灰度")},
+        {TEXT("HardTwoTone"), TEXT("严格二分（无渐变）")},
+    };
+    TranslateEnum(TEXT("/Script/Engine.EDeferredToonMaterialOcclusionMode"), MaterialOcclusionModes, bChinese);
     const FEnumText OcclusionModes[] = {
         {TEXT("Native"), TEXT("原生（不调整）")},
         {TEXT("Unified"), TEXT("统一控制（自动来源）")},

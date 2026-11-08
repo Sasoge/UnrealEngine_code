@@ -84,6 +84,15 @@ enum class EDeferredToonDirectSpecularColorMode : uint8
     FixedColor = 1 UMETA(DisplayName="Fixed Color Replacement"),
 };
 
+// [DeferredToon] Artistic material-input AO, separate from native GI and real-time AO.
+UENUM(BlueprintType)
+enum class EDeferredToonMaterialOcclusionMode : uint8
+{
+    Disabled = 0 UMETA(DisplayName="Disabled"),
+    Grayscale = 1 UMETA(DisplayName="Material Grayscale"),
+    HardTwoTone = 2 UMETA(DisplayName="Hard Two-Tone"),
+};
+
 // [DeferredToon] Explicit compatibility mode avoids merging unequal saved settings.
 UENUM(BlueprintType)
 enum class EDeferredToonIndirectOcclusionMode : uint8
@@ -110,6 +119,9 @@ enum class EDeferredToonDebugView : uint8
     WorldNormal = 8 UMETA(DisplayName="11 - World Normal"),
     Depth = 12 UMETA(DisplayName="12 - Linear Depth"),
     Velocity = 13 UMETA(DisplayName="13 - Velocity"),
+    MaterialAO = 47 UMETA(DisplayName="14 - Material AO (Raw)"),
+    StyledMaterialAO = 48 UMETA(DisplayName="15 - Material AO (Applied Attenuation)"),
+    MaterialAOCoverage = 49 UMETA(DisplayName="16 - Material AO Availability"),
     // Direct diffuse / 直接漫反射
     EffectiveDirectLight = 22 UMETA(DisplayName="20 - Effective Direct Diffuse"),
     EffectiveLightResponse = 23 UMETA(DisplayName="21 - Effective Light Response"),
@@ -302,8 +314,17 @@ public:
 
 
     // [DeferredToon] One authoring interface, selected by actual per-pixel provider validity.
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Occlusion", meta=(DisplayName="Occlusion Control", DisplayPriority="0", EditCondition="OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Unified automatically uses Lumen short-range AO or dynamic SkyLight occlusion. Native disables all box AO adjustments. Legacy preserves older separate settings."))
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Occlusion", meta=(DisplayName="Occlusion Control", DisplayPriority="0", EditCondition="OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Unified automatically uses Lumen short-range AO or dynamic SkyLight occlusion. Native disables this combined AO adjustment; Material AO has separate controls. Legacy preserves older separate settings."))
     EDeferredToonIndirectOcclusionMode IndirectOcclusionMode = EDeferredToonIndirectOcclusionMode::Native;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Material AO", meta=(DisplayName="Material AO Mode", DisplayPriority="0", EditCondition="OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Adds an independent artistic attenuation from the material Ambient Occlusion input to graded direct + indirect diffuse. Works at zero indirect intensity. Native GI/reflection AO is retained, so enabling this can add darkening. No real-time AO filtering/history is used. Unsupported surfaces are neutral. Views 14/15/16 show raw input/applied attenuation/availability."))
+    EDeferredToonMaterialOcclusionMode MaterialOcclusionMode = EDeferredToonMaterialOcclusionMode::Disabled;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Material AO", meta=(DisplayName="Material AO Strength", DisplayPriority="1", ClampMin="0.0", ClampMax="1.0", EditCondition="MaterialOcclusionMode != EDeferredToonMaterialOcclusionMode::Disabled && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="0 disables the additional material attenuation; 1 fully applies the grayscale or binary material mask to diffuse. Does not remove material AO embedded in native GI, or change specular, reflections or emission."))
+    float MaterialOcclusionStrength = 1.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Material AO", meta=(DisplayName="Material AO Threshold", DisplayPriority="2", ClampMin="0.0", ClampMax="1.0", EditCondition="MaterialOcclusionMode == EDeferredToonMaterialOcclusionMode::HardTwoTone && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Material AO below this threshold is occluded; equality is unoccluded. Higher values increase coverage. Binary classification has no soft transition; strength controls how dark the occluded level is."))
+    float MaterialOcclusionThreshold = 0.5f;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Occlusion", meta=(DisplayName="Occlusion Strength", DisplayPriority="1", ClampMin="0.0", ClampMax="1.0", EditCondition="(IndirectOcclusionMode == EDeferredToonIndirectOcclusionMode::Unified || IndirectOcclusionMode == EDeferredToonIndirectOcclusionMode::HardTwoTone) && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="AO Two-Tone: independently attenuates graded direct + indirect diffuse after color replacement and banding. 1 removes diffuse in occluded regions; 0 removes the selected AO. Works with indirect intensity or Other Lighting Weight at zero, without enabling indirect grading. Specular, environment reflections and emission are not attenuated. Unified strength retains its indirect-only meaning: 1 preserves native AO; 0 restores before-AO indirect lighting. Missing AO data is neutral."))
     float IndirectOcclusionStrength = 1.0f;
@@ -426,6 +447,9 @@ public:
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetIndirectDiffuseColorReplaceWeight(float NewValue);
     // [DeferredToon] Runtime authoring invalidates the scene proxy.
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetIndirectOcclusionMode(EDeferredToonIndirectOcclusionMode NewValue);
+    UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetMaterialOcclusionMode(EDeferredToonMaterialOcclusionMode NewValue);
+    UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetMaterialOcclusionStrength(float NewValue);
+    UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetMaterialOcclusionThreshold(float NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetIndirectOcclusionStrength(float NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetIndirectOcclusionThreshold(float NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetOverrideSkyOcclusion(bool NewValue);
