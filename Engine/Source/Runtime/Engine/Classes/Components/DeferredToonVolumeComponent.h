@@ -268,7 +268,10 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Reflections", meta=(DisplayName="Only ToonReflection Components", EditCondition="bOverrideIndirectSpecular && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Keep environment reflections on mesh components or projected decals with the Component Tag ToonReflection. Tag the water DecalComponent, leaving its ground mesh untagged: decal opacity determines coverage. Actor Tags do not count. Untagged objects can still appear in reflections. Supports opaque/masked deferred receivers; unsupported surfaces retain the previous behavior. View 82 previews combined coverage (gray means partial decal opacity)."))
     bool bOnlyTaggedReflections = false;
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Emissive", meta=(DisplayName="Adjust Emissive Separately", EditCondition="OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Keep material emission independently of Other Lighting. Supports opaque/masked traditional GBuffer and Nanite materials, including Unlit. Missing data retains the original behavior. Does not change the light emitted into Lumen GI or reflections."))
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Reflections", meta=(DisplayName="Stylized Screen Reflection Source", EditCondition="OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Publish this box's completed shading to valid Lumen screen hits. Includes diffuse, AO, direct highlights and emission, excludes environment reflections. Uses one-frame history; offscreen or invalid hits remain native. Does not modify Lumen GI inputs."))
+    bool bStylizedReflectionSource = false;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Emissive", meta=(DisplayName="Adjust Emissive Separately", EditCondition="OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Keep material emission independently of Other Lighting. Supports opaque/masked traditional GBuffer and Nanite materials, including Unlit. Missing data retains the original behavior. Does not change emitted light in Lumen GI or native offscreen reflections. Opt-in stylized screen reflections inherit this visible emission setting."))
     bool bOverrideEmissive = false;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Emissive", meta=(DisplayName="Emissive Intensity", ClampMin="0.0", UIMax="4.0", EditCondition="bOverrideEmissive && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="0 removes the extracted visible emission; 1 preserves its native HDR color and intensity. No extra BaseColor or light color multiplication. Bloom and exposure still apply downstream. Transparent, water, sky, Hair, separate SSS and Substrate are not supported."))
@@ -443,6 +446,7 @@ public:
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetOverrideIndirectSpecular(bool NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetIndirectSpecularIntensity(float NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetOnlyTaggedReflections(bool NewValue);
+    UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetStylizedReflectionSource(bool NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetOverrideIndirectDiffuse(bool NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetIndirectDiffuseIntensity(float NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetIndirectDiffuseStyle(EDeferredToonIndirectDiffuseStyle NewValue);

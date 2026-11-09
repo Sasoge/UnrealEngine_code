@@ -10,10 +10,13 @@
 #include "RenderGraphUtils.h"
 #include "ScenePrivate.h"
 #include "SceneTextureParameters.h"
+#include "Lumen/Lumen.h"
 
 // [DeferredToon] One fullscreen ping-pong pass is emitted per volume.
 namespace
 {
+    TAutoConsoleVariable<int32> CVarDeferredToonReflectionSource(TEXT("r.Toon.DeferredVolumes.ReflectionSource"), 1,
+        TEXT("Master switch for opt-in reflection-only stylized screen history. 0 keeps native Lumen sampling."), ECVF_RenderThreadSafe);
 	static constexpr int32 CurveSampleCount = FDeferredToonVolumeSceneProxy::CurveSampleCount;
 	static constexpr int32 InputLayerCount = FDeferredToonInputStack::MaxInputLayers;
 
@@ -357,6 +360,8 @@ namespace
 			SHADER_PARAMETER(float, Priority)
 			SHADER_PARAMETER(uint32, bShadowColorVolumeValid)
 			SHADER_PARAMETER(uint32, DebugView)
+            SHADER_PARAMETER(uint32, ReflectionSourceMode)
+            SHADER_PARAMETER(uint32, bPublishReflectionSource)
 			// [DeferredToon] Keep semantic input binding fixed-size.  The registry
 			// may grow without changing this shader parameter layout.
 			SHADER_PARAMETER_SCALAR_ARRAY(uint32, InputIds, [InputLayerCount])
@@ -434,7 +439,8 @@ namespace
 		const FDeferredToonVolumeSceneProxy& Volume,
         const FDeferredToonAOTextures& SharedAO,
         const DeferredToonDebugPreview::FState& Preview,
-		TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures)
+		TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures,
+        FRDGTextureRef* ReflectionSource)
 	{
 		const FScreenPassTexture Input = FScreenPassTexture::CopyFromSlice(GraphBuilder, SceneColor);
 		const FScreenPassTextureViewport InputViewport(Input);
@@ -583,6 +589,8 @@ namespace
 		PassParameters->Priority = float(Volume.GetPriority());
 		PassParameters->bShadowColorVolumeValid = Volume.bShadowColorVolumeValid ? 1u : 0u;
 		PassParameters->DebugView = DebugView;
+        PassParameters->ReflectionSourceMode = 0;
+        PassParameters->bPublishReflectionSource = 0;
 		FillInputBinding(*PassParameters, Volume);
 		for (int32 Index = 0; Index < CurveSampleCount; ++Index)
 		{
@@ -595,6 +603,23 @@ namespace
 
 		TShaderMapRef<FDeferredToonVolumePS> PixelShader(View.ShaderMap);
 		AddDrawScreenPass(GraphBuilder, RDG_EVENT_NAME("DeferredToonVolume"), View, OutputViewport, InputViewport, PixelShader, PassParameters);
+        if (ReflectionSource)
+        {
+            // Reuse exactly the same resolved AO/masks and authored parameters. Do not
+            // run their history updates twice when rendering the reflection-only copy.
+            auto* SourceParameters = GraphBuilder.AllocParameters<FDeferredToonVolumePS::FParameters>();
+            *SourceParameters = *PassParameters;
+            SourceParameters->ReflectionSourceMode = *ReflectionSource ? 1u : 2u;
+            SourceParameters->bPublishReflectionSource = Volume.bStylizedReflectionSource && Volume.OutputMode == 4u ? 1u : 0u;
+            SourceParameters->SceneColorTexture = *ReflectionSource ? *ReflectionSource : OriginalSceneColor.Texture;
+            FRDGTextureRef Next = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(Input.Texture->Desc.Extent,
+                PF_FloatRGBA, FClearValueBinding::Black, TexCreate_RenderTargetable | TexCreate_ShaderResource),
+                TEXT("DeferredToon.ReflectionSource"));
+            SourceParameters->RenderTargets[0] = FRenderTargetBinding(Next, ERenderTargetLoadAction::EClear);
+            AddDrawScreenPass(GraphBuilder, RDG_EVENT_NAME("DeferredToon ReflectionSource"), View,
+                FScreenPassTextureViewport(Next, Input.ViewRect), InputViewport, PixelShader, SourceParameters);
+            *ReflectionSource = Next;
+        }
 		return FScreenPassTextureSlice::CreateFromScreenPassTexture(GraphBuilder, FScreenPassTexture(Output));
 	}
 }
@@ -635,6 +660,28 @@ bool NeedsDeferredToonReflectionReceiverMask(const FViewInfo& View, const FScene
     return false;
 }
 
+uint64 GetDeferredToonReflectionSourceSignature(const FViewInfo& View, const FScene& Scene)
+{
+    if (CVarDeferredToonReflectionSource.GetValueOnRenderThread() == 0 || CVarDeferredToonVolumes.GetValueOnRenderThread() <= 0
+        || !View.ViewState || View.bIsSceneCapture || View.bIsReflectionCapture || !Scene.HasAnyDeferredToonVolume()
+        || !ShouldRenderLumenReflections(View)) { return 0; }
+    TArray<FDeferredToonVolumeSceneProxy*> Volumes;
+    Scene.CollectDeferredToonVolumes(FBox(EForceInit::ForceInit), Volumes);
+    const auto Preview = ResolvePreview(View, Volumes);
+    bool bRequested = false;
+    uint64 Signature = 14695981039346656037ull;
+    for (const auto* Volume : Volumes)
+    {
+        if (!Volume) { continue; }
+        if (ResolveDebugView(*Volume, Preview) != 0) { return 0; }
+        bRequested |= Volume->IsEnabled() && Volume->BlendWeight > 0 && Volume->OutputMode == 4u && Volume->bStylizedReflectionSource;
+        const FMatrix Matrix = Volume->GetWorldTransform().ToMatrixWithScale();
+        Signature = (Signature ^ Volume->ReflectionSourceRevision) * 1099511628211ull;
+        Signature = (Signature ^ FCrc::MemCrc32(&Matrix, sizeof(Matrix))) * 1099511628211ull;
+    }
+    return bRequested ? (Signature ? Signature : 1) : 0;
+}
+
 FScreenPassTextureSlice AddDeferredToonVolumePass(
 	FRDGBuilder& GraphBuilder,
 	const FViewInfo& View,
@@ -656,6 +703,8 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
         Volumes.RemoveAll([&Preview](const auto* Volume) { return !Preview.Matches(Volume->DebugPreviewKey); });
     }
 	FScreenPassTextureSlice Current = Inputs.SceneColor;
+    const uint64 ReflectionSignature = GetDeferredToonReflectionSourceSignature(View, *Scene);
+    FRDGTextureRef ReflectionSource = nullptr;
 	// [DeferredToon] Resolve once, not once per box, to avoid repeated residual subtraction.
 	const FScreenPassTexture OriginalSceneColor = FScreenPassTexture::CopyFromSlice(GraphBuilder, Inputs.SceneColor);
     // Shared continuous filtering is independent of a box's threshold/palette.
@@ -677,8 +726,17 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
 	{
 		if (Volume)
 		{
-			Current = AddVolumePass(GraphBuilder, View, Current, OriginalSceneColor, *Volume, SharedAO, Preview, Inputs.SceneTextures);
+			Current = AddVolumePass(GraphBuilder, View, Current, OriginalSceneColor, *Volume, SharedAO, Preview, Inputs.SceneTextures,
+                ReflectionSignature ? &ReflectionSource : nullptr);
 		}
 	}
+    if (ReflectionSource && !View.bStatePrevViewInfoIsReadOnly)
+    {
+        auto& Next = View.ViewState->PrevFrameViewInfo;
+        Next.DeferredToonReflectionSourceRect = OriginalSceneColor.ViewRect;
+        Next.DeferredToonReflectionSourcePreExposure = View.PreExposure;
+        Next.DeferredToonReflectionSourceSignature = ReflectionSignature;
+        GraphBuilder.QueueTextureExtraction(ReflectionSource, &Next.DeferredToonReflectionSource);
+    }
 	return Current;
 }

@@ -70,6 +70,8 @@ public:
     float EmissiveIntensity = 1.0f;
     bool bOverrideIndirectSpecular = false;
     bool bOnlyTaggedReflections = false;
+    bool bStylizedReflectionSource = false;
+    uint64 ReflectionSourceRevision = 0;
     float IndirectSpecularIntensity = 1.0f;
     bool bOverrideIndirectDiffuse = false;
     uint8 IndirectDiffuseStyle = 0;

@@ -138,6 +138,11 @@ BEGIN_SHADER_PARAMETER_STRUCT(FLumenHZBScreenTraceParameters, )
 	SHADER_PARAMETER(FVector4f, PrevScreenPositionScaleBias)
 	SHADER_PARAMETER(FVector4f, PrevScreenPositionScaleBiasForDepth)
 	SHADER_PARAMETER(float, PrevSceneColorPreExposureCorrection)
+    SHADER_PARAMETER_RDG_TEXTURE(Texture2D, ToonReflectionSourceTexture)
+    SHADER_PARAMETER(uint32, bToonReflectionSource)
+    SHADER_PARAMETER(FVector4f, ToonReflectionSourceScaleBias)
+    SHADER_PARAMETER(FVector4f, ToonReflectionSourceUVBounds)
+    SHADER_PARAMETER(float, ToonReflectionSourceExposureCorrection)
 END_SHADER_PARAMETER_STRUCT()
 
 BEGIN_SHADER_PARAMETER_STRUCT(FLumenScreenSpaceBentNormalParameters, )
@@ -192,7 +197,8 @@ extern void SetupLumenMeshSDFTracingParameters(FRDGBuilder& GraphBuilder, const 
 extern FLumenHZBScreenTraceParameters SetupHZBScreenTraceParameters(
 	FRDGBuilder& GraphBuilder, 
 	const FViewInfo& View,
-	const FSceneTextures& SceneTextures);
+	const FSceneTextures& SceneTextures,
+    bool bReflectionOnly = false);
 
 extern int32 GLumenIrradianceFieldGather;
 
