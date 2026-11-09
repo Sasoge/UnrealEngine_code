@@ -47,6 +47,7 @@ FDeferredDecalProxy::FDeferredDecalProxy(const UDecalComponent* InComponent)
 	, FadeInStartDelayNormalized(0.0f)
 	, FadeScreenSize(InComponent->FadeScreenSize)
 	, DecalColor(InComponent->DecalColor)
+	, bToonReflectionReceiver(InComponent->ComponentHasTag(TEXT("ToonReflection")))
 {
 	UMaterialInterface* EffectiveMaterial = UMaterial::GetDefaultMaterial(MD_DeferredDecal);
 	UMaterialInterface* ComponentMaterial = InComponent->GetDecalMaterial();
@@ -91,6 +92,7 @@ FDeferredDecalProxy::FDeferredDecalProxy(const USceneComponent* InComponent, UMa
 	, FadeStartDelayNormalized(1.0f)
 	, FadeInStartDelayNormalized(0.0f)
 	, FadeScreenSize(0.1f)
+	, bToonReflectionReceiver(InComponent->ComponentHasTag(TEXT("ToonReflection")))
 {
 	Component = InComponent;
 	DecalMaterial = InMaterial;
@@ -128,6 +130,7 @@ FDeferredDecalProxy::FDeferredDecalProxy(const FDeferredDecalSceneProxyDesc& Des
 	, FadeInStartDelayNormalized(0.0f)
 	, FadeScreenSize(Desc.FadeScreenSize)
 	, DecalColor(Desc.DecalColor)
+	, bToonReflectionReceiver(Desc.bToonReflectionReceiver)
 {
 	Component = Desc.Component;
 	DecalMaterial = Desc.DecalMaterial;
@@ -167,6 +170,7 @@ FDeferredDecalSceneProxyDesc::FDeferredDecalSceneProxyDesc(const UDecalComponent
 	Bounds = InComponent->CalcBounds(InComponent->GetComponentTransform());
 	TransformWithDecalScale = InComponent->GetTransformIncludingDecalSize();
 	DecalColor = InComponent->DecalColor;
+	bToonReflectionReceiver = InComponent->ComponentHasTag(TEXT("ToonReflection"));
 	FadeScreenSize = InComponent->FadeScreenSize;
 	FadeDuration = InComponent->GetFadeDuration();
 	FadeStartDelay = InComponent->GetFadeStartDelay();
@@ -578,6 +582,30 @@ void UDecalComponent::DestroyRenderState_Concurrent()
 }
 
 #if WITH_EDITOR
+
+void UDecalComponent::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
+{
+	const FName TagProperty = GET_MEMBER_NAME_CHECKED(UActorComponent, ComponentTags);
+	if ((PropertyChangedEvent.Property && PropertyChangedEvent.Property->GetFName() == TagProperty) ||
+		(PropertyChangedEvent.MemberProperty && PropertyChangedEvent.MemberProperty->GetFName() == TagProperty))
+	{
+		MarkRenderStateDirty();
+	}
+	Super::PostEditChangeProperty(PropertyChangedEvent);
+}
+
+void UDecalComponent::PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent)
+{
+	for (FEditPropertyChain::TIterator It(PropertyChangedEvent.PropertyChain.GetHead()); It; ++It)
+	{
+		if (It->GetFName() == GET_MEMBER_NAME_CHECKED(UActorComponent, ComponentTags))
+		{
+			MarkRenderStateDirty();
+			break;
+		}
+	}
+	Super::PostEditChangeChainProperty(PropertyChangedEvent);
+}
 
 void UDecalComponent::CheckForErrors()
 {

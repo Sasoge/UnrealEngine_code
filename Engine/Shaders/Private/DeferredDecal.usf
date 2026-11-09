@@ -184,6 +184,11 @@ void FPixelShaderInOut_MainPS(inout FPixelShaderIn In, inout FPixelShaderOut Out
 	
 	const float DecalFading = saturate(4 - 4 * abs(SwizzlePos.z * 2 - 1)) * DecalParams.x;
 
+#if TOON_REFLECTION_DECAL_MASK
+	// Lifetime fading (DecalLifetimeOpacity) and authored holes are part of material
+	// opacity, exactly as in the native decal. Never treat the whole projection box as water.
+	Out.MRT[0] = saturate(GetMaterialOpacity(PixelMaterialInputs) * DecalFading).xxxx;
+#else
 #if SUBSTRATE_ENABLED
 	FSubstratePixelHeader SubstrateHeader = MaterialParameters.GetFrontSubstrateHeader();
 	const float MaterialAO = GetMaterialAmbientOcclusion(PixelMaterialInputs);
@@ -302,6 +307,8 @@ void FPixelShaderInOut_MainPS(inout FPixelShaderIn In, inout FPixelShaderOut Out
 			Opacity);
 	#endif
 #endif
+
+#endif // TOON_REFLECTION_DECAL_MASK
 
 #if MATERIAL_VIRTUALTEXTURE_FEEDBACK
 	FinalizeVirtualTextureFeedback(

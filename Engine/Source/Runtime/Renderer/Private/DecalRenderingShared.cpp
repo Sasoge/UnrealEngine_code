@@ -18,6 +18,10 @@
 #include "PipelineStateCache.h"
 #include "MobileBasePassRendering.h"
 #include "Async/ParallelFor.h"
+#include "PostProcess/PostProcessDeferredToonVolumes.h"
+#include "CompositionLighting/PostProcessDeferredDecals.h"
+#include "PostProcess/SceneRenderTargets.h"
+#include "RenderGraphUtils.h"
 
 static TAutoConsoleVariable<float> CVarDecalFadeScreenSizeMultiplier(
 	TEXT("r.Decal.FadeScreenSizeMult"),
@@ -39,6 +43,7 @@ FVisibleDecal::FVisibleDecal(const FDeferredDecalProxy& InDecalProxy, float InCo
 	, DecalColor(InDecalProxy.DecalColor)
 	, ComponentTrans(InDecalProxy.ComponentTrans)
 	, BoxBounds(InDecalProxy.GetBounds().GetBox())
+	, bToonReflectionReceiver(InDecalProxy.bToonReflectionReceiver)
 {
 	// Build BlendDesc from a potentially incomplete material.
 	// If our shader isn't compiled yet then we will potentially render later with a different fallback material.
@@ -313,6 +318,142 @@ private:
 };
 
 IMPLEMENT_MATERIAL_SHADER_TYPE(,FDeferredDecalPS,TEXT("/Engine/Private/DeferredDecal.usf"),TEXT("MainPS"),SF_Pixel);
+
+// Reuses native decal projection/material opacity, but writes only receiver coverage.
+class FToonReflectionDecalPS : public FDeferredDecalPS
+{
+	DECLARE_SHADER_TYPE(FToonReflectionDecalPS, Material);
+public:
+	static bool ShouldCompilePermutation(const FMaterialShaderPermutationParameters& Parameters)
+	{
+		if (Parameters.MaterialParameters.MaterialDomain != MD_DeferredDecal ||
+			!IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5) ||
+			IsForwardShadingEnabled(Parameters.Platform) || Substrate::IsSubstrateEnabled())
+		{
+			return false;
+		}
+		const EDecalRenderStage Stage = DecalRendering::GetBaseRenderStage(
+			DecalRendering::ComputeDecalBlendDesc(Parameters.Platform, Parameters.MaterialParameters));
+		return Stage == EDecalRenderStage::BeforeBasePass || Stage == EDecalRenderStage::BeforeLighting;
+	}
+	static void ModifyCompilationEnvironment(const FMaterialShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
+	{
+		FDeferredDecalPS::ModifyCompilationEnvironment(Parameters, OutEnvironment);
+		OutEnvironment.SetDefine(TEXT("TOON_REFLECTION_DECAL_MASK"), 1);
+		OutEnvironment.SetDefine(TEXT("DECAL_RENDERTARGET_COUNT"), 1);
+		OutEnvironment.SetDefineAndCompileArgument(TEXT("DECAL_OUT_MRT0"), true);
+		OutEnvironment.SetDefineAndCompileArgument(TEXT("DECAL_OUT_MRT1"), false);
+		OutEnvironment.SetDefineAndCompileArgument(TEXT("DECAL_OUT_MRT2"), false);
+		OutEnvironment.SetDefineAndCompileArgument(TEXT("DECAL_OUT_MRT3"), false);
+		OutEnvironment.SetRenderTargetOutputFormat(0, PF_G8);
+	}
+	FToonReflectionDecalPS() {}
+	FToonReflectionDecalPS(const ShaderMetaType::CompiledShaderInitializerType& Initializer)
+		: FDeferredDecalPS(Initializer) {}
+};
+
+IMPLEMENT_MATERIAL_SHADER_TYPE(, FToonReflectionDecalPS, TEXT("/Engine/Private/DeferredDecal.usf"), TEXT("MainPS"), SF_Pixel);
+
+void AddToonReflectionDecalMaskPass(FRDGBuilder& GraphBuilder, const FScene& Scene,
+	TArrayView<FViewInfo> Views, FSceneTextures& SceneTextures, FDecalVisibilityTaskData* Visibility)
+{
+	if (!Visibility || !SceneTextures.ToonEmissive || Substrate::IsSubstrateEnabled() || !Scene.HasAnyDeferredToonVolume())
+	{
+		return;
+	}
+
+	struct FMaskDraw
+	{
+		FVisibleDecal Decal;
+		const FMaterial* Material;
+		TShaderRef<FToonReflectionDecalPS> Shader;
+	};
+
+	for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ++ViewIndex)
+	{
+		const FViewInfo& View = Views[ViewIndex];
+		if (!View.ShouldRenderView() || !NeedsDeferredToonReflectionReceiverMask(View, Scene)) { continue; }
+		TArray<FMaskDraw> Draws;
+		for (const FVisibleDecal& Decal : Visibility->FinishVisibleDecals(ViewIndex))
+		{
+			if (!Decal.bToonReflectionReceiver) { continue; }
+			const EDecalRenderStage Stage = DecalRendering::GetBaseRenderStage(Decal.BlendDesc);
+			if (!((Stage == EDecalRenderStage::BeforeBasePass && Visibility->IsDBufferEnabled()) ||
+				(Stage == EDecalRenderStage::BeforeLighting && Visibility->IsGBufferEnabled()))) { continue; }
+
+			// Do not use an opaque fallback material: that would turn an uncompiled puddle's box into a receiver.
+			const FMaterial* Material = Decal.MaterialProxy->GetMaterialNoFallback(View.GetFeatureLevel());
+			if (!Material) { continue; }
+			FMaterialShaderTypes ShaderTypes;
+			ShaderTypes.AddShaderType<FToonReflectionDecalPS>();
+			FMaterialShaders Shaders;
+			TShaderRef<FToonReflectionDecalPS> PixelShader;
+			if (Material->TryGetShaders(ShaderTypes, nullptr, Shaders) && Shaders.TryGetPixelShader(PixelShader))
+			{
+				Draws.Add({Decal, Material, PixelShader});
+			}
+		}
+		if (Draws.IsEmpty()) { continue; }
+
+		if (!SceneTextures.ToonReflectionDecalMask)
+		{
+			SceneTextures.ToonReflectionDecalMask = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(
+				SceneTextures.Config.Extent, PF_G8, FClearValueBinding::Black, TexCreate_RenderTargetable | TexCreate_ShaderResource),
+				TEXT("DeferredToon.ReflectionDecalMask"));
+			AddClearRenderTargetPass(GraphBuilder, SceneTextures.ToonReflectionDecalMask, FLinearColor::Black);
+		}
+		const auto Textures = GetDeferredDecalPassTextures(GraphBuilder, View, Scene.SubstrateSceneData,
+			SceneTextures, nullptr, EDecalRenderStage::BeforeLighting);
+		auto* Parameters = GraphBuilder.AllocParameters<FDeferredDecalPassParameters>();
+		Parameters->View = View.GetShaderParameters();
+		Parameters->Scene = View.GetSceneUniforms().GetBuffer(GraphBuilder);
+		Parameters->DeferredDecal = CreateDeferredDecalUniformBuffer(View);
+		Parameters->DecalPass = Textures.DecalPassUniformBuffer;
+		Parameters->RenderTargets[0] = FRenderTargetBinding(SceneTextures.ToonReflectionDecalMask, ERenderTargetLoadAction::ELoad);
+		Parameters->RenderTargets.DepthStencil = FDepthStencilBinding(SceneTextures.Depth.Target,
+			ERenderTargetLoadAction::ELoad, ERenderTargetLoadAction::ELoad, FExclusiveDepthStencil::DepthRead_StencilRead);
+
+		GraphBuilder.AddPass(RDG_EVENT_NAME("DeferredToon TaggedDecalReceivers (%d)", Draws.Num()), Parameters, ERDGPassFlags::Raster,
+			[&View, Draws = MoveTemp(Draws)](FRHICommandList& RHICmdList)
+		{
+			RHICmdList.SetViewport(View.ViewRect.Min.X, View.ViewRect.Min.Y, 0.0f, View.ViewRect.Max.X, View.ViewRect.Max.Y, 1.0f);
+			TShaderMapRef<FDeferredDecalVS> VertexShader(View.ShaderMap);
+			for (const FMaskDraw& Draw : Draws)
+			{
+				const FVisibleDecal& Decal = Draw.Decal;
+				const FMatrix Transform = Decal.ComponentTrans.ToMatrixWithScale();
+				const bool bInside = (View.ViewMatrices.GetViewOrigin() - Transform.GetOrigin()).SizeSquared()
+					< FMath::Square(Decal.ConservativeRadius * 1.05f + View.NearClippingDistance * 2.0f);
+				const FVector Scale = Decal.ComponentTrans.GetScale3D();
+				FGraphicsPipelineStateInitializer PSO;
+				RHICmdList.ApplyCachedRenderTargets(PSO);
+				PSO.RasterizerState = DecalRendering::GetDecalRasterizerState(DecalRendering::GetDecalRasterizerState(
+					bInside, Scale.X * Scale.Y * Scale.Z < 0.0f, View.bReverseCulling));
+				// Union of allowed receivers. Overlapping decals never add brightness or exceed one.
+				PSO.BlendState = TStaticBlendState<CW_RED, BO_Max, BF_One, BF_One>::GetRHI();
+				PSO.DepthStencilState = bInside
+					? TStaticDepthStencilState<false, CF_Always, true, CF_Equal, SO_Keep, SO_Keep, SO_Keep,
+						false, CF_Always, SO_Keep, SO_Keep, SO_Keep, GET_STENCIL_BIT_MASK(RECEIVE_DECAL, 1), 0>::GetRHI()
+					: TStaticDepthStencilState<false, CF_DepthNearOrEqual, true, CF_Equal, SO_Keep, SO_Keep, SO_Keep,
+						false, CF_Always, SO_Keep, SO_Keep, SO_Keep, GET_STENCIL_BIT_MASK(RECEIVE_DECAL, 1), 0>::GetRHI();
+				PSO.PrimitiveType = PT_TriangleList;
+				PSO.BoundShaderState.VertexDeclarationRHI = GetVertexDeclarationFVector4();
+				PSO.BoundShaderState.VertexShaderRHI = VertexShader.GetVertexShader();
+				PSO.BoundShaderState.PixelShaderRHI = Draw.Shader.GetPixelShader();
+				SetGraphicsPipelineState(RHICmdList, PSO, GET_STENCIL_BIT_MASK(RECEIVE_DECAL, 1));
+				FDeferredDecalVS::FParameters VSParameters;
+				VSParameters.View = View.GetShaderParameters();
+				VSParameters.FrustumComponentToClip = FMatrix44f(DecalRendering::ComputeComponentToClipMatrix(View, Transform));
+				VSParameters.PrimitiveUniformBuffer = GIdentityPrimitiveUniformBuffer.GetUniformBufferRef();
+				SetShaderParameters(RHICmdList, VertexShader, VertexShader.GetVertexShader(), VSParameters);
+				SetShaderParametersLegacyPS(RHICmdList, Draw.Shader, View, Decal, Decal.MaterialProxy, Draw.Material, Decal.FadeAlpha);
+				RHICmdList.SetStreamSource(0, GetUnitCubeVertexBuffer(), 0);
+				RHICmdList.DrawIndexedPrimitive(GetUnitCubeIndexBuffer(), 0, 0, 8, 0, UE_ARRAY_COUNT(GCubeIndices) / 3,
+					View.Aspects.IsInstancedMultiViewportEnabled() ? 1 : View.GetStereoPassInstanceFactor());
+			}
+		});
+	}
+}
 
 class FDeferredDecalEmissivePS : public FDeferredDecalPS
 {

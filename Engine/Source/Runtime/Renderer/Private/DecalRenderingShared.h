@@ -12,6 +12,7 @@ class FMaterialRenderProxy;
 class FScene;
 class FViewInfo;
 class FDecalVisibilityTaskData;
+struct FSceneTextures;
 
 class FShader;
 class FShaderMapPointerTable;
@@ -38,10 +39,15 @@ struct FVisibleDecal
 	FLinearColor DecalColor;
 	FTransform ComponentTrans;
 	FBox BoxBounds;
+	bool bToonReflectionReceiver;
 };
 
 using FVisibleDecalList = TArray<FVisibleDecal, SceneRenderingAllocator>;
 using FRelevantDecalList = TArray<const FVisibleDecal*, SceneRenderingAllocator>;
+
+// Must run after the base pass and before its RECEIVE_DECAL stencil bit is cleared.
+void AddToonReflectionDecalMaskPass(FRDGBuilder& GraphBuilder, const FScene& Scene,
+	TArrayView<FViewInfo> Views, FSceneTextures& SceneTextures, FDecalVisibilityTaskData* Visibility);
 
 class FDecalVisibilityViewPacket
 {

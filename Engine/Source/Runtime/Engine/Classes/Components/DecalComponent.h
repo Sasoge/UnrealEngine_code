@@ -187,6 +187,8 @@ public:
 	ENGINE_API virtual void PrecachePSOs() override;
 #if WITH_EDITOR
 	ENGINE_API virtual void CheckForErrors() override;
+	ENGINE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	ENGINE_API virtual void PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent) override;
 #endif
 	//~ End UActorComponent Interface
 	

@@ -3237,6 +3237,9 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 
 		if (!IsForwardShadingEnabled(ShaderPlatform))
 		{
+			// Export only tagged decal receivers while the native receiver stencil is still valid.
+			AddToonReflectionDecalMaskPass(GraphBuilder, *Scene, Views, SceneTextures, InitViewTaskDatas.Decals);
+
 			// Clear stencil to 0 now that deferred decals are done using what was setup in the base pass.
 			//注释说明：延迟贴花（Deferred Decals）已经使用完 Base Pass 中设置的模板缓冲数据，现在需要将模板缓冲清零。
 			AddClearStencilPass(GraphBuilder, SceneTextures.Depth.Target);

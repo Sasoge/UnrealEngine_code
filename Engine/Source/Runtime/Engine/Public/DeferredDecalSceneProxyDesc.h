@@ -36,6 +36,7 @@ struct FDeferredDecalSceneProxyDesc
 	uint8 bDrawInGame : 1 = false;
 	uint8 bDrawInEditor : 1 = false;
 	uint8 bShouldFade : 1 = true;
+	uint8 bToonReflectionReceiver : 1 = false;
 };
 
 #undef UE_API

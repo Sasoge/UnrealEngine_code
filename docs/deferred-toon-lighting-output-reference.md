@@ -30,8 +30,9 @@
 | 普通天光 AO 前漫反射＋综合遮蔽 | `ToonSkyDiffuseBeforeAO.rgb/a` | `SkyLightDiffuse` 的可选输出，在 `ReflectionEnvironmentAndSky` 导出 | RGB 保存去局部 AO 的天光，A 保存综合可见度 | 60/61/62 |
 | Lumen 短程 AO 前漫反射＋短程遮蔽 | `ToonLumenDiffuseBeforeShortAO.rgb/a` | `DiffuseIndirectComposite` 的短程 AO 应用位置 | RGB 在乘 AO 前保存，A 解码原生 `ShortRangeAOTexture` | 70/71/72 |
 | 环境镜面反射 | `ToonIndirectSpecular.rgb/a` | Lumen 合成中的 `IndirectLighting.Specular`，或 `ReflectionEnvironmentAndSky` 中的 `ReflectionEnvironment(...)` | 按实际渲染路径导出最终镜面分量，写 UAV | 80/81 |
-| 材质 AO | `ToonEmissive.a - 1` | Base Pass，`GetMaterialAmbientOcclusion(PixelMaterialInputs)` | 复用已有 Alpha，不从 GI 亮度反推；原生 GI 中的材质 AO 保留 | 14/15/16 |
-| 材质自发光 | `ToonEmissive.rgb/a` | Base Pass，`GetMaterialEmissive(PixelMaterialInputs)` | 附加 MRT，继承原生深度／遮罩覆盖；A>0.5 为有效，A-1 为材质 AO | 90/91 |
+| 材质 AO | `abs(ToonEmissive.a) - 1` | Base Pass，`GetMaterialAmbientOcclusion(PixelMaterialInputs)` | 复用已有 Alpha，不从 GI 亮度反推；原生 GI 中的材质 AO 保留 | 14/15/16 |
+| 材质自发光 | `ToonEmissive.rgb/a` | Base Pass，`GetMaterialEmissive(PixelMaterialInputs)` | 附加 MRT，继承原生深度／遮罩覆盖；abs(A)>0.5 为有效，abs(A)-1 为材质 AO | 90/91 |
+| 贴花反射接收覆盖 | `ToonReflectionDecalMask.r` | Base Pass 后、清除接收贴花 stencil 前，`FToonReflectionDecalPS` | 仅重绘带标签投射贴花的 Opacity，R8 / max 合并；与网格标签合并，不改原生反射输入 | 82 |
 | 自动综合遮蔽与二分 AO | 复用上述 AO 输入；另有自定义滤波／历史纹理 | `DeferredToon AO Stage ...`、`DeferredToonVolume` | 选择有效提供方，再滤波、时域处理和二分 | 50～54、42 |
 
 上表的资源均指 `FSceneTextures` 中的自定义资源，最后一行除外。`ShadowBuffer`、`EffectiveLightBuffer` 等名称不是 UE 原本就提供的标准光照分层。
@@ -207,6 +208,8 @@ RGB 是预曝光颜色，A 是有效性。当前自定义 `SHADINGMODELID_TOON` 
 Hair、需独立散射的 SSS、SingleLayerWater、透明和 Substrate 不作为这层完整支持范围。水面倒影不能仅凭 80 判断是否已完整拆出。
 
 2026-11-09 新增 [按组件标签选择反射接收表面](deferred-toon-reflection-receiver-tags.md)。仅改变盒体最终环境镜面层的保留，不改变被反射物体的可见性；调试视图 82 查看标签，原始视图 80/81 保持不变。
+
+贴花水渍支持：标签也可放在 `DecalComponent` 上。`AddToonReflectionDecalMaskPass` 输出可选 R8 覆盖纹理，复用原生贴花投影和材质 Opacity，再与网格标签取最大值。透明孔洞、原生组件 `Receives Decals`、投影范围和淡出参与计算；默认关闭或没有可绘制的标记贴花时没有额外覆盖 Pass。范围、成本和自定义 DBuffer 接收逻辑的限制见同一专题。
 
 ## 8. 材质自发光
 

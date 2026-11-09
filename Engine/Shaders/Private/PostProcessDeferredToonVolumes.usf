@@ -58,6 +58,7 @@ Texture2D IndirectSpecularTexture;
 uint bIndirectSpecularAvailable;
 uint bOverrideIndirectSpecular;
 uint bOnlyTaggedReflections;
+Texture2D ReflectionDecalMaskTexture;
 float IndirectSpecularIntensity;
 Texture2D EmissiveTexture;
 uint bEmissiveAvailable;
@@ -525,12 +526,15 @@ void MainPS(
         && GBufferData.ShadingModelID != SHADINGMODELID_SINGLELAYERWATER;
     const bool bAdjustEmissive = bOverrideEmissive != 0u && bValidEmissive;
     const bool bTaggedReflectionReceiver = bValidEmissive && EmissiveSample.a < -0.5f;
+    const float DecalReceiverCoverage = saturate(ReflectionDecalMaskTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r);
+    const float TaggedReceiverCoverage = bValidEmissive
+        ? max(bTaggedReflectionReceiver ? 1.0f : 0.0f, DecalReceiverCoverage) : 0.0f;
     // Unsupported surfaces retain the existing composite; absence is not an untagged receiver.
     const float ReflectionReceiverMask = bOnlyTaggedReflections != 0u && bValidEmissive
-        ? (bTaggedReflectionReceiver ? 1.0f : 0.0f) : 1.0f;
+        ? TaggedReceiverCoverage : 1.0f;
     if (DebugView == 50u)
     {
-        OutColor = float4((bTaggedReflectionReceiver ? 1.0f : 0.0f).xxx * PrimaryView.PreExposure, 1.0f);
+        OutColor = float4(TaggedReceiverCoverage.xxx * PrimaryView.PreExposure, 1.0f);
         return;
     }
     // The emissive MRT alpha magnitude carries the original material AO input (1 + AO).

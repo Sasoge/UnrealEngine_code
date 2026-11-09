@@ -73,6 +73,9 @@ public:
 	float FadeScreenSize;
 
 	FLinearColor DecalColor = FLinearColor::White;
+
+	// Snapshot of the Component Tag; render code must not read UObject tag arrays.
+	bool bToonReflectionReceiver = false;
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
