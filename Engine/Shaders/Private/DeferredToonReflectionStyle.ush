@@ -1,0 +1,65 @@
+// Completed environment-reflection image processing only. No source relighting,
+// new temporal history, or writes to Lumen / Surface Cache inputs.
+
+float DeferredToonReflectionReceiverAt(float2 UV)
+{
+    if (bOnlyTaggedReflections == 0u || bEmissiveAvailable == 0u) { return 1.0f; }
+    const float Metadata = EmissiveTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).a;
+    if (abs(Metadata) <= 0.5f) { return 1.0f; } // Same unsupported-data fallback as composition.
+    return max(Metadata < -0.5f ? 1.0f : 0.0f,
+        saturate(ReflectionDecalMaskTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r));
+}
+
+float3 FilterDeferredToonReflection(float2 UV, float3 Center, float CenterDepth, FGBufferData CenterSurface)
+{
+    if (ReflectionDetailRadius <= 0.0f || max3(Center.r, Center.g, Center.b) <= 0.000001f) { return Center; }
+    float3 Sum = Center;
+    float WeightSum = 1.0f;
+    const float2 Spacing = Input_ExtentInverse * (ReflectionDetailRadius * 0.5f);
+    // 5x5 fixed-cost bilateral kernel. Point loads plus explicit validation avoid
+    // bilinear taps silently crossing receiver silhouettes or decal holes.
+    [loop] for (int Y = -2; Y <= 2; ++Y)
+    {
+        [loop] for (int X = -2; X <= 2; ++X)
+        {
+            if (X == 0 && Y == 0) { continue; }
+            const float2 SampleUV = UV + float2(X, Y) * Spacing;
+            if (any(SampleUV < Input_UVViewportBilinearMin) || any(SampleUV > Input_UVViewportBilinearMax)) { continue; }
+            const float4 Sample = IndirectSpecularTexture.SampleLevel(GlobalPointClampedSampler, SampleUV, 0);
+            if (Sample.a <= 0.5f) { continue; }
+            const float ReceiverWeight = DeferredToonReflectionReceiverAt(SampleUV);
+            if (ReceiverWeight <= 0.0f) { continue; }
+            const float SampleDepth = ConvertFromDeviceZ(SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler, SampleUV, 0).r);
+            if (abs(SampleDepth - CenterDepth) > max(2.0f, CenterDepth * 0.01f)) { continue; }
+            const FGBufferData Surface = GetGBufferData(SampleUV);
+            if (dot(Surface.WorldNormal, CenterSurface.WorldNormal) < 0.85f
+                || abs(Surface.Roughness - CenterSurface.Roughness) > 0.15f) { continue; }
+            const float3 Color = max(Sample.rgb, 0.0f) * PrimaryView.OneOverPreExposure;
+            const float3 Largest = max(Center, Color);
+            const float Scale = max(max3(Largest.r, Largest.g, Largest.b), 0.02f);
+            const float3 Difference = (Color - Center) / Scale;
+            // Color edges are only an image-space approximation of reflected edges.
+            const float Weight = exp2(-0.5f * float(X * X + Y * Y) - 8.0f * dot(Difference, Difference)) * ReceiverWeight;
+            Sum += Color * Weight;
+            WeightSum += Weight;
+        }
+    }
+    return Sum / WeightSum;
+}
+
+float3 StyleDeferredToonReflection(float2 UV, float3 NativePreExposed, float SceneDepth, FGBufferData Surface, out float Band)
+{
+    Band = 0.0f;
+    if (ReflectionStyle != 1u) { return NativePreExposed; }
+    const float3 Center = max(NativePreExposed, 0.0f) * PrimaryView.OneOverPreExposure;
+    if (max3(Center.r, Center.g, Center.b) <= 0.000001f) { return 0.0f; }
+    const float3 Filtered = FilterDeferredToonReflection(UV, Center, SceneDepth, Surface);
+    const float Luminance = dot(Filtered, float3(0.2126f, 0.7152f, 0.0722f));
+    const float Steps = float(max(ReflectionBandCount, 2u) - 1u);
+    const float Range = max(ReflectionBandRange, 0.0001f);
+    // More resolution for dark colors than uniform linear-HDR intervals. RGB
+    // ratios remain those of Filtered; never quantize the three channels separately.
+    Band = floor(sqrt(saturate(Luminance / Range)) * Steps + 0.5f) / Steps;
+    const float TargetLuminance = Band * Band * Range;
+    return Filtered * (TargetLuminance / max(Luminance, 0.000001f)) * PrimaryView.PreExposure;
+}

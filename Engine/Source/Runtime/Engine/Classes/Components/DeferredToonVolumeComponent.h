@@ -55,6 +55,14 @@ enum class EDeferredToonIndirectDiffuseStyle : uint8
     TwoTone = 1 UMETA(DisplayName="Hard Two-Tone"),
 };
 
+// Process the completed environment reflection, not its source lighting or GI.
+UENUM(BlueprintType)
+enum class EDeferredToonReflectionStyle : uint8
+{
+    Native = 0 UMETA(DisplayName="Native"),
+    HardBands = 1 UMETA(DisplayName="Simplified Hard Bands (Keep Hue)"),
+};
+
 USTRUCT(BlueprintType)
 struct FDeferredToonSpecularBand
 {
@@ -160,6 +168,8 @@ enum class EDeferredToonDebugView : uint8
     IndirectSpecular = 41 UMETA(DisplayName="80 - Indirect Specular (Environment Reflections)"),
     IndirectSpecularCoverage = 42 UMETA(DisplayName="81 - Indirect Specular Availability"),
     ReflectionReceiver = 50 UMETA(DisplayName="82 - ToonReflection Receiver Tag"),
+    StyledIndirectSpecular = 51 UMETA(DisplayName="83 - Styled Environment Reflections"),
+    ReflectionBand = 52 UMETA(DisplayName="84 - Reflection Brightness Band"),
     // Emission / 自发光
     Emissive = 43 UMETA(DisplayName="90 - Material Emissive"),
     EmissiveCoverage = 44 UMETA(DisplayName="91 - Material Emissive Availability"),
@@ -267,6 +277,18 @@ public:
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Reflections", meta=(DisplayName="Only ToonReflection Components", EditCondition="bOverrideIndirectSpecular && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Keep environment reflections on mesh components or projected decals with the Component Tag ToonReflection. Tag the water DecalComponent, leaving its ground mesh untagged: decal opacity determines coverage. Actor Tags do not count. Untagged objects can still appear in reflections. Supports opaque/masked deferred receivers; unsupported surfaces retain the previous behavior. View 82 previews combined coverage (gray means partial decal opacity)."))
     bool bOnlyTaggedReflections = false;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Reflections", meta=(DisplayName="Reflection Style", EditCondition="bOverrideIndirectSpecular && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Native preserves the previous output exactly. Hard Bands simplifies the completed reflection, then quantizes its brightness while preserving the filtered RGB ratios. Applies to screen and offscreen contributions already present in the export. Does not relight reflected objects or change Lumen GI. Views 83/84 preview color/bands before intensity and receiver masking."))
+    EDeferredToonReflectionStyle ReflectionStyle = EDeferredToonReflectionStyle::Native;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Reflections", meta=(DisplayName="Detail Simplification Radius", ClampMin="0.0", ClampMax="8.0", UIMax="4.0", EditCondition="bOverrideIndirectSpecular && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade && ReflectionStyle == EDeferredToonReflectionStyle::HardBands", EditConditionHides, ToolTip="Filter radius in input-render pixels, before hard bands. 0 disables filtering; start at 2. Protects receiver depth/normal/roughness boundaries, tag coverage and strong color edges. This has no reflected-object geometry and cannot perfectly preserve its silhouettes. Larger radii can erase thin details."))
+    float ReflectionDetailRadius = 2.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Reflections", meta=(DisplayName="Brightness Bands", ClampMin="2", ClampMax="8", EditCondition="bOverrideIndirectSpecular && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade && ReflectionStyle == EDeferredToonReflectionStyle::HardBands", EditConditionHides, ToolTip="2 to 8 hard luminance levels including zero. Levels are evenly spaced in square-root brightness to retain dark detail. Hue stays continuous: this is not a fixed RGB palette. Temporal AA and final composition can soften boundaries."))
+    int32 ReflectionBandCount = 4;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Reflections", meta=(DisplayName="Top Band Luminance", ClampMin="0.0001", ClampMax="65504.0", UIMin="0.01", UIMax="2.0", EditCondition="bOverrideIndirectSpecular && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade && ReflectionStyle == EDeferredToonReflectionStyle::HardBands", EditConditionHides, ToolTip="Scene-linear reflection luminance mapped to the top band, after undoing pre-exposure. Start at 1; lower this if dim reflections all fall into the zero band. Higher values spread thresholds farther apart. Reflection Intensity is applied after band selection; exposure and tonemapping still affect display."))
+    float ReflectionBandRange = 1.0f;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Emissive", meta=(DisplayName="Adjust Emissive Separately", EditCondition="OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Keep material emission independently of Other Lighting. Supports opaque/masked traditional GBuffer and Nanite materials, including Unlit. Missing data retains the original behavior. Does not change the light emitted into Lumen GI or reflections."))
     bool bOverrideEmissive = false;
@@ -442,6 +464,10 @@ public:
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetEmissiveIntensity(float NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetOverrideIndirectSpecular(bool NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetIndirectSpecularIntensity(float NewValue);
+    UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetReflectionStyle(EDeferredToonReflectionStyle NewValue);
+    UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetReflectionDetailRadius(float NewValue);
+    UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetReflectionBandCount(int32 NewValue);
+    UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetReflectionBandRange(float NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetOnlyTaggedReflections(bool NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetOverrideIndirectDiffuse(bool NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetIndirectDiffuseIntensity(float NewValue);

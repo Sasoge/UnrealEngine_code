@@ -5,6 +5,12 @@ import unreal
 source = Path(__file__).with_name('verify_indirect_specular_control_editor.py').read_text(encoding='utf-8-sig')
 exec(compile(source.split('\nphases = [', 1)[0], 'decal_receiver_setup', 'exec'), globals())
 out = Path(unreal.Paths.project_saved_dir()) / ('Automation/ReflectionDecalsSky' if sm5 else 'Automation/ReflectionDecalsLumen')
+if '-reflectionstyle' in unreal.SystemLibrary.get_command_line().lower():
+    out = out.with_name(out.name + 'Styled')
+    apply('set_reflection_style', unreal.DeferredToonReflectionStyle.HARD_BANDS)
+    apply('set_reflection_detail_radius', 2)
+    apply('set_reflection_band_count', 4)
+    apply('set_reflection_band_range', .8)
 out.mkdir(parents=True, exist_ok=True)
 apply('set_material_occlusion_mode', unreal.DeferredToonMaterialOcclusionMode.DISABLED)
 apply('set_override_emissive', False)

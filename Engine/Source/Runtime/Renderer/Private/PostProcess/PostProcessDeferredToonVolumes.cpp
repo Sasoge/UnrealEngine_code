@@ -307,6 +307,10 @@ namespace
             SHADER_PARAMETER(uint32, bOnlyTaggedReflections)
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, ReflectionDecalMaskTexture)
             SHADER_PARAMETER(float, IndirectSpecularIntensity)
+            SHADER_PARAMETER(uint32, ReflectionStyle)
+            SHADER_PARAMETER(float, ReflectionDetailRadius)
+            SHADER_PARAMETER(uint32, ReflectionBandCount)
+            SHADER_PARAMETER(float, ReflectionBandRange)
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, EmissiveTexture)
             SHADER_PARAMETER(uint32, bEmissiveAvailable)
             SHADER_PARAMETER(uint32, bOverrideEmissive)
@@ -423,7 +427,7 @@ namespace
         const DeferredToonDebugPreview::FState& Preview)
     {
         if (Preview.bActive) { return uint32(Preview.ShaderId); }
-        return Volume.DebugView == 255u ? uint32(GetDeferredToonVolumeDebugView()) : FMath::Min<uint32>(Volume.DebugView, 50u);
+        return Volume.DebugView == 255u ? uint32(GetDeferredToonVolumeDebugView()) : FMath::Min<uint32>(Volume.DebugView, 52u);
     }
 
 	static FScreenPassTextureSlice AddVolumePass(
@@ -534,6 +538,10 @@ namespace
         PassParameters->ReflectionDecalMaskTexture = DecalMask && HasBeenProduced(DecalMask)
             ? DecalMask : GSystemTextures.GetBlackDummy(GraphBuilder);
         PassParameters->IndirectSpecularIntensity = Volume.IndirectSpecularIntensity;
+        PassParameters->ReflectionStyle = Volume.ReflectionStyle;
+        PassParameters->ReflectionDetailRadius = Volume.ReflectionDetailRadius;
+        PassParameters->ReflectionBandCount = Volume.ReflectionBandCount;
+        PassParameters->ReflectionBandRange = Volume.ReflectionBandRange;
         PassParameters->bOverrideIndirectDiffuse = Volume.bOverrideIndirectDiffuse ? 1u : 0u;
         PassParameters->IndirectDiffuseIntensity = Volume.IndirectDiffuseIntensity;
         PassParameters->IndirectDiffuseColor = FVector4f(Volume.IndirectDiffuseColor.R, Volume.IndirectDiffuseColor.G, Volume.IndirectDiffuseColor.B, 1);
@@ -626,7 +634,8 @@ bool NeedsDeferredToonReflectionReceiverMask(const FViewInfo& View, const FScene
     {
         if (!Volume || (Preview.bActive && !Preview.Matches(Volume->DebugPreviewKey))) { continue; }
         const uint32 DebugView = ResolveDebugView(*Volume, Preview);
-        if (DebugView == 50u || (DebugView == 0u && Volume->IsEnabled() && Volume->BlendWeight > 0.0f
+        if (DebugView == 50u || ((DebugView == 51u || DebugView == 52u) && Volume->bOnlyTaggedReflections)
+            || (DebugView == 0u && Volume->IsEnabled() && Volume->BlendWeight > 0.0f
             && Volume->OutputMode == 4u && Volume->bOverrideIndirectSpecular && Volume->bOnlyTaggedReflections))
         {
             return true;

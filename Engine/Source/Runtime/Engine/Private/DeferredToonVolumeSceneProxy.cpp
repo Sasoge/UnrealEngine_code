@@ -60,6 +60,10 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
     EmissiveIntensity = FMath::IsFinite(Component->EmissiveIntensity) ? FMath::Max(Component->EmissiveIntensity, 0.0f) : 1.0f;
     bOverrideIndirectSpecular = Component->bOverrideIndirectSpecular;
     bOnlyTaggedReflections = Component->bOnlyTaggedReflections;
+    ReflectionStyle = Component->ReflectionStyle == EDeferredToonReflectionStyle::HardBands ? 1u : 0u;
+    ReflectionDetailRadius = FMath::IsFinite(Component->ReflectionDetailRadius) ? FMath::Clamp(Component->ReflectionDetailRadius, 0.0f, 8.0f) : 2.0f;
+    ReflectionBandCount = FMath::Clamp(Component->ReflectionBandCount, 2, 8);
+    ReflectionBandRange = FMath::IsFinite(Component->ReflectionBandRange) ? FMath::Clamp(Component->ReflectionBandRange, 0.0001f, 65504.0f) : 1.0f;
     IndirectSpecularIntensity = FMath::IsFinite(Component->IndirectSpecularIntensity) ? FMath::Max(Component->IndirectSpecularIntensity, 0.0f) : 1.0f;
     bOverrideIndirectDiffuse = Component->bOverrideIndirectDiffuse;
     IndirectDiffuseStyle = static_cast<uint8>(Component->IndirectDiffuseStyle);

@@ -95,6 +95,10 @@ void Apply(bool bChinese)
         {TEXT("EmissiveIntensity"), TEXT("自发光强度"), TEXT("0 去除已提取的可见自发光；1 保留原始 HDR 颜色和强度。不重复乘底色或灯光颜色，后续曝光和 Bloom 仍生效。透明、水、天空、Hair、独立 SSS 与 Substrate 暂不支持。")},
         {TEXT("bOverrideIndirectSpecular"), TEXT("独立调整环境镜面反射"), TEXT("从其他光照中分出支持的原生环境镜面反射，单独控制。保留其他光照为 0 时仍可添加倒影。无有效数据时沿用原合成；视图 81 可检查可用范围。不会恢复原生材质主动屏蔽的反射。")},
         {TEXT("IndirectSpecularIntensity"), TEXT("反射强度"), TEXT("0 去除分离出的环境反射；1 保留原始贡献。不受间接漫反射、漫反射 AO 及保留其他光照参数控制，保留材质/F0 与倒影颜色，仍经过 UE 曝光和色调映射。")},
+        {TEXT("ReflectionStyle"), TEXT("倒影风格"), TEXT("原生保持原输出。简化硬边分档先压细节，再离散反射亮度，保留滤波后 RGB 比例。处理已导出的屏幕内外反射结果，不重新计算楼房着色，不修改 Lumen GI。83/84 预览强度和接收筛选之前的颜色/档位。")},
+        {TEXT("ReflectionDetailRadius"), TEXT("细节简化半径"), TEXT("分档前滤波半径，单位为输入渲染像素。0 关闭滤波，建议从 2 开始。限制跨越接收表面深度、法线、粗糙度、标签和明显颜色边界；没有倒影中物体的几何信息，不能完美保留其轮廓。半径过大会丢失细线。")},
+        {TEXT("ReflectionBandCount"), TEXT("倒影亮度档数"), TEXT("2～8 个硬边亮度档位，包含零档。按亮度平方根等距划分，给暗色更多层次。保留色相，所以不是固定数量的 RGB 颜色；后续抗锯齿与画面混合仍可能软化边缘。")},
+        {TEXT("ReflectionBandRange"), TEXT("顶档亮度"), TEXT("去预曝光后的反射线性亮度上限，建议先用 1。倒影偏弱、全部落入零档时调低；增大则拉开各档阈值。反射强度在选档后作用，不改变档位选择；最终仍经过曝光和色调映射。")},
         {TEXT("bOnlyTaggedReflections"), TEXT("仅保留 ToonReflection 组件的反射"), TEXT("支持网格组件和投射贴花的组件标签 ToonReflection。水渍贴花请标记 DecalComponent，地面网格不要标记；按贴花透明度确定覆盖范围。Actor 标签无效。未标记建筑仍可出现在倒影中，直接高光不受影响。适用于不透明/遮罩延迟渲染接收表面；不支持的路径保持原合成。视图 82 查看合并覆盖，灰色表示贴花部分透明。")},
         {TEXT("bOverrideIndirectDiffuse"), TEXT("独立调整间接漫反射"), TEXT("从其他光照中分出支持的 Lumen 或动态天光漫反射。不改变直接光档位；不支持的像素沿用原合成。")},
         {TEXT("IndirectDiffuseIntensity"), TEXT("强度"), TEXT("1 保留原始强度；0 去除已分离的间接漫反射。设为 0 时，独立二分 AO 仍可压暗直接漫反射。")},
@@ -189,6 +193,11 @@ void Apply(bool bChinese)
         {TEXT("TwoTone"), TEXT("严格二分（无渐变）")},
     };
     TranslateEnum(TEXT("/Script/Engine.EDeferredToonIndirectDiffuseStyle"), IndirectStyles, bChinese);
+    const FEnumText ReflectionStyles[] = {
+        {TEXT("Native"), TEXT("原生")},
+        {TEXT("HardBands"), TEXT("简化硬边分档（保留色相）")},
+    };
+    TranslateEnum(TEXT("/Script/Engine.EDeferredToonReflectionStyle"), ReflectionStyles, bChinese);
     const FEnumText MaterialOcclusionModes[] = {
         {TEXT("Disabled"), TEXT("关闭")},
         {TEXT("Grayscale"), TEXT("材质灰度")},

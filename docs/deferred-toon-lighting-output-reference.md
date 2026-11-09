@@ -209,6 +209,8 @@ Hair、需独立散射的 SSS、SingleLayerWater、透明和 Substrate 不作为
 
 2026-11-09 新增 [按组件标签选择反射接收表面](deferred-toon-reflection-receiver-tags.md)。仅改变盒体最终环境镜面层的保留，不改变被反射物体的可见性；调试视图 82 查看标签，原始视图 80/81 保持不变。
 
+同日新增[反射结果风格化](deferred-toon-reflection-result-style.md)：对已经导出的 RGB 去预曝光、保边滤波、亮度硬分档并保持滤波后色相，再按反射强度与接收遮罩合成。83 查看处理后源颜色，84 查看档位；都在最终强度/接收筛选之前。不修改此原始 RT，不接入命中点重新着色，也不恢复已撤销的上一帧屏幕风格化颜色继承。
+
 贴花水渍支持：标签也可放在 `DecalComponent` 上。`AddToonReflectionDecalMaskPass` 输出可选 R8 覆盖纹理，复用原生贴花投影和材质 Opacity，再与网格标签取最大值。透明孔洞、原生组件 `Receives Decals`、投影范围和淡出参与计算；默认关闭或没有可绘制的标记贴花时没有额外覆盖 Pass。范围、成本和自定义 DBuffer 接收逻辑的限制见同一专题。
 
 ## 8. 材质自发光

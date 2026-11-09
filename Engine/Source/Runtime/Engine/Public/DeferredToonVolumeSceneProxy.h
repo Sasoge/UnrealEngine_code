@@ -71,6 +71,10 @@ public:
     bool bOverrideIndirectSpecular = false;
     bool bOnlyTaggedReflections = false;
     float IndirectSpecularIntensity = 1.0f;
+    uint8 ReflectionStyle = 0;
+    float ReflectionDetailRadius = 2.0f;
+    uint32 ReflectionBandCount = 4;
+    float ReflectionBandRange = 1.0f;
     bool bOverrideIndirectDiffuse = false;
     uint8 IndirectDiffuseStyle = 0;
     float IndirectDiffuseThreshold = 0.1f;

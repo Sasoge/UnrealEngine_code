@@ -60,6 +60,10 @@ uint bOverrideIndirectSpecular;
 uint bOnlyTaggedReflections;
 Texture2D ReflectionDecalMaskTexture;
 float IndirectSpecularIntensity;
+uint ReflectionStyle;
+float ReflectionDetailRadius;
+uint ReflectionBandCount;
+float ReflectionBandRange;
 Texture2D EmissiveTexture;
 uint bEmissiveAvailable;
 uint bOverrideEmissive;
@@ -484,6 +488,8 @@ void ComposeDeferredToonStyleLayers(
 	}
 }
 
+#include "DeferredToonReflectionStyle.ush"
+
 void MainPS(
 	noperspective float4 UVAndScreenPos : TEXCOORD0,
 	FStereoVSOutput StereoOutput,
@@ -535,6 +541,17 @@ void MainPS(
     if (DebugView == 50u)
     {
         OutColor = float4(TaggedReceiverCoverage.xxx * PrimaryView.PreExposure, 1.0f);
+        return;
+    }
+    if (DebugView == 51u || DebugView == 52u)
+    {
+        const float4 Reflection = IndirectSpecularTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+        float Band = 0.0f;
+        const float3 Styled = bIndirectSpecularAvailable != 0u && Reflection.a > 0.5f
+            ? StyleDeferredToonReflection(UV, max(Reflection.rgb, 0.0f), SceneDepth, GBufferData, Band) : 0.0f;
+        // Like raw view 80, preview the provider independently of output intensity,
+        // receiver masking, residual allocation, and the selected composite mode.
+        OutColor = float4(DebugView == 51u ? Styled : Band.xxx * PrimaryView.PreExposure, 1.0f);
         return;
     }
     // The emissive MRT alpha magnitude carries the original material AO input (1 + AO).
@@ -940,7 +957,19 @@ void MainPS(
                 ? min(max(EnvironmentSample.rgb, 0.0f), RemainingAfterDirect) : 0.0f;
             // Always subtract the whole native layer, then mask the replacement. Otherwise
             // untagged reflection leaks through Keep Other Lighting when it is nonzero.
-            const float3 EnvironmentContribution = ExtractedEnvironment * max(IndirectSpecularIntensity, 0.0f) * ReflectionReceiverMask;
+            float3 StyledEnvironment = ExtractedEnvironment;
+            [branch] if (bAdjustEnvironment && ReflectionStyle == 1u && IndirectSpecularIntensity > 0.0f && ReflectionReceiverMask > 0.0f)
+            {
+                // Keep the original native subtraction budget. Scale the processed
+                // image by the center's allocated fraction, never subtract its new
+                // colors from GI or multiply receiver F0 a second time.
+                const float3 Luma = float3(0.2126f, 0.7152f, 0.0722f);
+                const float NativeEnergy = dot(max(EnvironmentSample.rgb, 0.0f), Luma);
+                const float AllocatedFraction = saturate(dot(ExtractedEnvironment, Luma) / max(NativeEnergy, 0.000001f));
+                float Band;
+                StyledEnvironment = StyleDeferredToonReflection(UV, max(EnvironmentSample.rgb, 0.0f), SceneDepth, GBufferData, Band) * AllocatedFraction;
+            }
+            const float3 EnvironmentContribution = StyledEnvironment * max(IndirectSpecularIntensity, 0.0f) * ReflectionReceiverMask;
             const float3 Residual = RemainingAfterDirect - ExtractedEnvironment;
             float3 DiffuseContribution = GradedDirect;
             float3 OtherContribution = Residual * saturate(OtherLightingWeight);

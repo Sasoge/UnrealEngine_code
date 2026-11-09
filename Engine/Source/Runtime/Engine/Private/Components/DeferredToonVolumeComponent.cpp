@@ -268,6 +268,10 @@ void UDeferredToonVolumeComponent::SetEmissiveIntensity(float NewValue) { DTOON_
 void UDeferredToonVolumeComponent::SetOverrideIndirectSpecular(bool NewValue) { DTOON_SET(bOverrideIndirectSpecular, NewValue, MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetOnlyTaggedReflections(bool NewValue) { DTOON_SET(bOnlyTaggedReflections, NewValue, MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetIndirectSpecularIntensity(float NewValue) { DTOON_SET(IndirectSpecularIntensity, FMath::IsFinite(NewValue) ? FMath::Max(NewValue, 0.0f) : 1.0f, MarkRenderStateDirty()); }
+void UDeferredToonVolumeComponent::SetReflectionStyle(EDeferredToonReflectionStyle NewValue) { DTOON_SET(ReflectionStyle, NewValue == EDeferredToonReflectionStyle::HardBands ? NewValue : EDeferredToonReflectionStyle::Native, MarkRenderStateDirty()); }
+void UDeferredToonVolumeComponent::SetReflectionDetailRadius(float NewValue) { DTOON_SET(ReflectionDetailRadius, FMath::IsFinite(NewValue) ? FMath::Clamp(NewValue, 0.0f, 8.0f) : 2.0f, MarkRenderStateDirty()); }
+void UDeferredToonVolumeComponent::SetReflectionBandCount(int32 NewValue) { DTOON_SET(ReflectionBandCount, FMath::Clamp(NewValue, 2, 8), MarkRenderStateDirty()); }
+void UDeferredToonVolumeComponent::SetReflectionBandRange(float NewValue) { DTOON_SET(ReflectionBandRange, FMath::IsFinite(NewValue) ? FMath::Clamp(NewValue, 0.0001f, 65504.0f) : 1.0f, MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetOverrideIndirectDiffuse(bool NewValue) { DTOON_SET(bOverrideIndirectDiffuse, NewValue, MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetIndirectDiffuseIntensity(float NewValue) { DTOON_SET(IndirectDiffuseIntensity, FMath::Max(NewValue, 0.0f), MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetIndirectDiffuseStyle(EDeferredToonIndirectDiffuseStyle NewValue) { DTOON_SET(IndirectDiffuseStyle, NewValue, MarkRenderStateDirty()); }
