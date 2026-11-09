@@ -985,6 +985,17 @@ struct FDeferredToonAOHistory
     float Threshold = 0;
 };
 
+// [DeferredToon] Per-view, per-volume reflection-image stabilization only.
+struct FDeferredToonReflectionHistory
+{
+    TRefCountPtr<IPooledRenderTarget> State; // scene-linear RGB + discrete band/accepted flag
+    TRefCountPtr<IPooledRenderTarget> Geometry; // normal * (1 + roughness), plane offset
+    FIntRect ViewRect;
+    FVector4f Settings = FVector4f(0,0,0,0);
+    FVector4f TemporalSettings = FVector4f(0,0,0,0);
+    int32 Source = 0;
+};
+
 // Structure that hold all information related to previous frame.
 struct FPreviousViewInfo
 {
@@ -1072,6 +1083,7 @@ struct FPreviousViewInfo
 
     TRefCountPtr<IPooledRenderTarget> DeferredToonAOGeometry;
     TMap<FString, TSharedPtr<FDeferredToonAOHistory>> DeferredToonAOHistories;
+    TMap<FString, TSharedPtr<FDeferredToonReflectionHistory>> DeferredToonReflectionHistories;
 
 	// History for GTAO
 	FGTAOTAAHistory				 GTAOHistory;

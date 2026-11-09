@@ -170,6 +170,7 @@ enum class EDeferredToonDebugView : uint8
     ReflectionReceiver = 50 UMETA(DisplayName="82 - ToonReflection Receiver Tag"),
     StyledIndirectSpecular = 51 UMETA(DisplayName="83 - Styled Environment Reflections"),
     ReflectionBand = 52 UMETA(DisplayName="84 - Reflection Brightness Band"),
+    ReflectionHistory = 53 UMETA(DisplayName="85 - Reflection History Acceptance"),
     // Emission / 自发光
     Emissive = 43 UMETA(DisplayName="90 - Material Emissive"),
     EmissiveCoverage = 44 UMETA(DisplayName="91 - Material Emissive Availability"),
@@ -280,6 +281,9 @@ public:
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Reflections", meta=(DisplayName="Reflection Style", EditCondition="bOverrideIndirectSpecular && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Native preserves the previous output exactly. Hard Bands simplifies the completed reflection, then quantizes its brightness while preserving the filtered RGB ratios. Applies to screen and offscreen contributions already present in the export. Does not relight reflected objects or change Lumen GI. Views 83/84 preview color/bands before intensity and receiver masking."))
     EDeferredToonReflectionStyle ReflectionStyle = EDeferredToonReflectionStyle::Native;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Reflections", meta=(DisplayName="Stabilize Reflection Bands", EditCondition="bOverrideIndirectSpecular && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade && ReflectionStyle == EDeferredToonReflectionStyle::HardBands", EditConditionHides, ToolTip="Stabilize continuous reflection brightness before hard bands, with discrete hysteresis. Rejects changed surfaces and large color/motion changes; does not reuse final scene colors or modify Lumen GI. Disable for the stateless comparison. Adds a pass and per-view/per-volume history textures. View 85 shows accepted history."))
+    bool bStabilizeReflections = true;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Reflections", meta=(DisplayName="Detail Simplification Radius", ClampMin="0.0", ClampMax="8.0", UIMax="4.0", EditCondition="bOverrideIndirectSpecular && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade && ReflectionStyle == EDeferredToonReflectionStyle::HardBands", EditConditionHides, ToolTip="Filter radius in input-render pixels, before hard bands. 0 disables filtering; start at 2. Protects receiver depth/normal/roughness boundaries, tag coverage and strong color edges. This has no reflected-object geometry and cannot perfectly preserve its silhouettes. Larger radii can erase thin details."))
     float ReflectionDetailRadius = 2.0f;
@@ -465,6 +469,7 @@ public:
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetOverrideIndirectSpecular(bool NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetIndirectSpecularIntensity(float NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetReflectionStyle(EDeferredToonReflectionStyle NewValue);
+    UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetStabilizeReflections(bool NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetReflectionDetailRadius(float NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetReflectionBandCount(int32 NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetReflectionBandRange(float NewValue);

@@ -1,5 +1,8 @@
-// Completed environment-reflection image processing only. No source relighting,
-// new temporal history, or writes to Lumen / Surface Cache inputs.
+// Completed environment-reflection image processing only. No source relighting
+// or writes to Lumen / Surface Cache inputs.
+#ifndef REFLECTION_STABILIZATION_PASS
+#define REFLECTION_STABILIZATION_PASS 0
+#endif
 
 float DeferredToonReflectionReceiverAt(float2 UV)
 {
@@ -47,10 +50,19 @@ float3 FilterDeferredToonReflection(float2 UV, float3 Center, float CenterDepth,
     return Sum / WeightSum;
 }
 
+#if !REFLECTION_STABILIZATION_PASS
 float3 StyleDeferredToonReflection(float2 UV, float3 NativePreExposed, float SceneDepth, FGBufferData Surface, out float Band)
 {
     Band = 0.0f;
     if (ReflectionStyle != 1u) { return NativePreExposed; }
+    if (bReflectionStateAvailable != 0u)
+    {
+        const float4 State = ReflectionStateTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+        if (State.a < 0) { return 0.0f; }
+        Band = fmod(State.a, 16.0f) / float(max(ReflectionBandCount, 2u) - 1u);
+        const float Y = dot(State.rgb, float3(0.2126f,0.7152f,0.0722f));
+        return State.rgb * (Band * Band * max(ReflectionBandRange, 0.0001f) / max(Y, 1e-6f)) * PrimaryView.PreExposure;
+    }
     const float3 Center = max(NativePreExposed, 0.0f) * PrimaryView.OneOverPreExposure;
     if (max3(Center.r, Center.g, Center.b) <= 0.000001f) { return 0.0f; }
     const float3 Filtered = FilterDeferredToonReflection(UV, Center, SceneDepth, Surface);
@@ -63,3 +75,4 @@ float3 StyleDeferredToonReflection(float2 UV, float3 NativePreExposed, float Sce
     const float TargetLuminance = Band * Band * Range;
     return Filtered * (TargetLuminance / max(Luminance, 0.000001f)) * PrimaryView.PreExposure;
 }
+#endif

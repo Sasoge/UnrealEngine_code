@@ -38,8 +38,9 @@ bool FDeferredToonDebugIndicesTest::RunTest(const FString& Parameters)
         PreviousPublic = Entry.PublicIndex;
         PreviousEnumIndex = EnumIndex;
     }
-    TestEqual(TEXT("All shader views represented"), StableIds.Num(), 53);
-    for (int32 Id = 0; Id <= 52; ++Id) { TestTrue(TEXT("Shader ID covered"), StableIds.Contains(Id)); }
+    TestEqual(TEXT("All shader views represented"), StableIds.Num(), 54);
+    for (int32 Id = 0; Id <= 53; ++Id) { TestTrue(TEXT("Shader ID covered"), StableIds.Contains(Id)); }
+    TestEqual(TEXT("Reflection history public index"), ToShaderId(85), 53);
     TestEqual(TEXT("Styled reflections public index"), ToShaderId(83), 51);
     TestEqual(TEXT("Reflection band public index"), ToShaderId(84), 52);
     TestEqual(TEXT("Reflection receiver public index"), ToShaderId(82), 50);

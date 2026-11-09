@@ -61,6 +61,7 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
     bOverrideIndirectSpecular = Component->bOverrideIndirectSpecular;
     bOnlyTaggedReflections = Component->bOnlyTaggedReflections;
     ReflectionStyle = Component->ReflectionStyle == EDeferredToonReflectionStyle::HardBands ? 1u : 0u;
+    bStabilizeReflections = Component->bStabilizeReflections;
     ReflectionDetailRadius = FMath::IsFinite(Component->ReflectionDetailRadius) ? FMath::Clamp(Component->ReflectionDetailRadius, 0.0f, 8.0f) : 2.0f;
     ReflectionBandCount = FMath::Clamp(Component->ReflectionBandCount, 2, 8);
     ReflectionBandRange = FMath::IsFinite(Component->ReflectionBandRange) ? FMath::Clamp(Component->ReflectionBandRange, 0.0001f, 65504.0f) : 1.0f;

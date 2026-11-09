@@ -206,6 +206,11 @@ uint64 FPreviousViewInfo::GetGPUSizeBytes(bool bLogSizes) const
 		GetRenderTargetGPUSizeBytes(VisualizeMotionVectors, bLogSizes);
 
     TotalSize += GetRenderTargetGPUSizeBytes(DeferredToonAOGeometry, bLogSizes);
+    for (const auto& Entry : DeferredToonReflectionHistories)
+    {
+        TotalSize += GetRenderTargetGPUSizeBytes(Entry.Value->State, bLogSizes);
+        TotalSize += GetRenderTargetGPUSizeBytes(Entry.Value->Geometry, bLogSizes);
+    }
     for (const auto& Entry : DeferredToonAOHistories)
     {
         TotalSize += GetRenderTargetGPUSizeBytes(Entry.Value->State, bLogSizes);

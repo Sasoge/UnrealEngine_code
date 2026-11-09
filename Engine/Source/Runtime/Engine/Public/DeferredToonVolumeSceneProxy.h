@@ -72,6 +72,7 @@ public:
     bool bOnlyTaggedReflections = false;
     float IndirectSpecularIntensity = 1.0f;
     uint8 ReflectionStyle = 0;
+    bool bStabilizeReflections = true;
     float ReflectionDetailRadius = 2.0f;
     uint32 ReflectionBandCount = 4;
     float ReflectionBandRange = 1.0f;

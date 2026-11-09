@@ -1,0 +1,127 @@
+#include "Common.ush"
+#include "DeferredShadingCommon.ush"
+#include "PostProcessCommon.ush"
+#include "ScreenPass.ush"
+
+SCREEN_PASS_TEXTURE_VIEWPORT(Input)
+Texture2D IndirectSpecularTexture;
+Texture2D EmissiveTexture;
+Texture2D ReflectionDecalMaskTexture;
+uint bEmissiveAvailable;
+uint bOnlyTaggedReflections;
+float ReflectionDetailRadius;
+uint ReflectionBandCount;
+float ReflectionBandRange;
+Texture2D ReflectionHistoryTexture;
+Texture2D ReflectionHistoryGeometryTexture;
+uint bReflectionHistoryValid;
+float ReflectionTemporalWeight;
+float ReflectionHysteresis;
+
+#define REFLECTION_STABILIZATION_PASS 1
+#include "DeferredToonReflectionStyle.ush"
+
+bool InsideReflectionView(float2 UV)
+{
+    return all(UV >= Input_UVViewportBilinearMin) && all(UV <= Input_UVViewportBilinearMax);
+}
+
+// Receiver reprojection is NOT reflected-hit motion. Accept only nearby, similar
+// reflection colors and clamp scalar history tightly. Big changes use this frame.
+bool ReflectionPrevious(float2 UV, float DeviceZ, float3 Position, FGBufferData Surface,
+    float3 Color, float Current, float Steps, out float OldValue, out float OldBand, out float Confidence, out float Motion)
+{
+    OldValue = Current; OldBand = 0; Confidence = 0; Motion = 0;
+    if (bReflectionHistoryValid == 0 || DeviceZ <= 0) { return false; }
+    const float2 Screen = (UV - View.ScreenPositionScaleBias.wz) / View.ScreenPositionScaleBias.xy;
+    const float4 PrevClip = mul(float4(Screen, DeviceZ, 1), View.ClipToPrevClipWithAA);
+    if (PrevClip.w <= 0) { return false; }
+    const float3 PrevScreen = PrevClip.xyz / PrevClip.w;
+    const float2 NoJitter = Screen - View.TemporalAAJitter.xy;
+    const float2 CameraVelocity = NoJitter - (PrevScreen.xy - View.TemporalAAJitter.zw);
+    const float4 Encoded = SceneTexturesStruct.GBufferVelocityTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    if (Encoded.x > 0)
+    {
+        const float3 Velocity = DecodeVelocityFromTexture(Encoded);
+        const float2 ObjectMotion = (CameraVelocity - Velocity.xy) * Input_ViewportSize * 0.5f;
+        if (dot(ObjectMotion, ObjectMotion) > 0.0625f) { return false; }
+#if VELOCITY_ENCODE_DEPTH
+        if (abs(DeviceZ - Velocity.z - PrevScreen.z) > max(DeviceZ * 0.001f, 1e-7f)) { return false; }
+#endif
+    }
+    Motion = length(CameraVelocity * Input_ViewportSize * 0.5f);
+    if (Motion > 24.0f) { return false; }
+    const float2 HistoryUV = PrevScreen.xy * View.ScreenPositionScaleBias.xy + View.ScreenPositionScaleBias.wz;
+    if (!InsideReflectionView(HistoryUV) || PrevScreen.z <= 0) { return false; }
+    const float3 Expected = Position + DFFastLocalSubtractDemote(PrimaryView.PrevPreViewTranslation, PrimaryView.PreViewTranslation);
+    const float Tolerance = clamp(ConvertFromDeviceZ(DeviceZ) * 0.0005f, 0.25f, 2.0f);
+    const float2 Pixel = HistoryUV * Input_Extent - 0.5f;
+    const float2 Base = floor(Pixel), Fraction = frac(Pixel);
+    const float3 Chroma = Color / max(Color.r + Color.g + Color.b, 1e-6f);
+    float Sum = 0, BestWeight = -1;
+    [unroll] for (int Y = 0; Y < 2; ++Y)
+    {
+        [unroll] for (int X = 0; X < 2; ++X)
+        {
+            const float2 TapUV = (Base + float2(X,Y) + 0.5f) * Input_ExtentInverse;
+            const float Weight = (X == 0 ? 1-Fraction.x : Fraction.x) * (Y == 0 ? 1-Fraction.y : Fraction.y);
+            if (Weight <= 1e-5f || !InsideReflectionView(TapUV)) { continue; }
+            const float4 Old = ReflectionHistoryTexture.SampleLevel(GlobalPointClampedSampler, TapUV, 0);
+            if (Old.a < 0) { continue; }
+            const float4 Geometry = ReflectionHistoryGeometryTexture.SampleLevel(GlobalPointClampedSampler, TapUV, 0);
+            const float NormalLength = length(Geometry.xyz);
+            const float3 Normal = Geometry.xyz / max(NormalLength, 1e-6f);
+            if (dot(Normal, Surface.WorldNormal) < 0.95f || abs(NormalLength - 1.0f - Surface.Roughness) > 0.05f
+                || abs(dot(Expected, Normal) - Geometry.w) > Tolerance) { continue; }
+            const float OldLuminance = dot(Old.rgb, float3(0.2126f,0.7152f,0.0722f));
+            const float Value = sqrt(saturate(OldLuminance / max(ReflectionBandRange, 0.0001f))) * Steps;
+            const float3 OldChroma = Old.rgb / max(Old.r + Old.g + Old.b, 1e-6f);
+            if (abs(Value - Current) > 0.6f || dot(OldChroma - Chroma, OldChroma - Chroma) > 0.04f) { continue; }
+            Sum += Weight * Value;
+            Confidence += Weight;
+            if (Weight > BestWeight) { OldBand = fmod(Old.a, 16.0f); BestWeight = Weight; }
+        }
+    }
+    if (Confidence < 0.5f) { return false; }
+    OldValue = Sum / Confidence;
+    return true;
+}
+
+void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition : SV_POSITION,
+    out float4 OutState : SV_Target0, out float4 OutGeometry : SV_Target1)
+{
+    const float2 UV = SvPosition.xy * Input_ExtentInverse;
+    const float4 Raw = IndirectSpecularTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    const float Z = SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
+    OutState = float4(0,0,0,-1);
+    OutGeometry = 0;
+    if (Raw.a <= 0.5f || Z <= 0) { return; }
+    const FGBufferData Surface = GetGBufferData(UV);
+    const float3 P = SvPositionToTranslatedWorld(float4(SvPosition.xy, Z, 1));
+    OutGeometry = float4(Surface.WorldNormal * (1.0f + Surface.Roughness), dot(P, Surface.WorldNormal));
+    const float3 Color = FilterDeferredToonReflection(UV, max(Raw.rgb, 0.0f) * PrimaryView.OneOverPreExposure, ConvertFromDeviceZ(Z), Surface);
+    const float Luminance = dot(Color, float3(0.2126f,0.7152f,0.0722f));
+    // Never resurrect a missing/zero reflection from history.
+    if (Luminance <= 1e-6f) { OutState = 0; return; }
+    const float Steps = float(max(ReflectionBandCount, 2u) - 1u);
+    const float Range = max(ReflectionBandRange, 0.0001f);
+    const float Current = sqrt(saturate(Luminance / Range)) * Steps;
+    float OldValue, OldBand, Confidence, Motion;
+    const bool Accepted = ReflectionPrevious(UV, Z, P, Surface, Color, Current, Steps, OldValue, OldBand, Confidence, Motion);
+    float Stable = Current;
+    float Band = floor(Current + 0.5f);
+    if (Accepted)
+    {
+        const float Weight = ReflectionTemporalWeight * Confidence / (1.0f + 0.15f * Motion);
+        Stable = lerp(Current, clamp(OldValue, Current - 0.25f, Current + 0.25f), Weight);
+        Band = floor(Stable + 0.5f);
+        const float H = ReflectionHysteresis * saturate(1.0f - Motion / 24.0f);
+        if (abs(Stable - OldBand) <= 0.5f + H && abs(Current - OldBand) <= 0.5f + H * 1.5f)
+        {
+            Band = OldBand;
+        }
+    }
+    const float StableLuminance = Square(Stable / Steps) * Range;
+    // Only brightness is accumulated; hue always comes from the CURRENT reflection.
+    OutState = float4(Color * (StableLuminance / Luminance), clamp(Band, 0.0f, Steps) + (Accepted ? 16.0f : 0.0f));
+}
