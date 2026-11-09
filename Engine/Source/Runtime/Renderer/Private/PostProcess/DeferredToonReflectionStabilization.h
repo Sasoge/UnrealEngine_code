@@ -11,4 +11,4 @@ class FDeferredToonVolumeSceneProxy;
 FRDGTextureRef AddDeferredToonReflectionStabilizationPass(FRDGBuilder& GraphBuilder,
     const FViewInfo& View, const FScreenPassTexture& Input,
     TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures,
-    const FDeferredToonVolumeSceneProxy& Volume);
+    const FDeferredToonVolumeSceneProxy& Volume, FRDGTextureRef& OutFilteredColor);

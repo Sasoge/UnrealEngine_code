@@ -2,6 +2,8 @@
 
 NewMap fixture by default; -reflectioncity uses Level_Day and its saved camera.
 -indirectsplitsm5 uses the stable sky provider and controlled 4% light oscillation.
+-reflectiontwotone tests original lit RGB / authored dark color instead of bands;
+use check_reflection_twotone_images.py on its output directory.
 No map/material saves and no Computer Use capture.
 """
 from pathlib import Path
@@ -11,6 +13,7 @@ import unreal
 
 args = unreal.SystemLibrary.get_command_line().lower()
 city = '-reflectioncity' in args
+two_tone = '-reflectiontwotone' in args
 setup_name = 'verify_reflection_style_city_editor.py' if city else 'verify_reflection_style_editor.py'
 source = Path(__file__).with_name(setup_name).read_text(encoding='utf-8-sig')
 # Automation RunTests ends an active PIE session. Its index test runs separately.
@@ -24,11 +27,14 @@ if not city:
 unreal.log('REFLECTION_TEMPORAL_CAMERA: ' + str(position) + ' ' + str(rotation))
 for volume in volumes:
     volume.set_stabilize_reflections(True)
-    volume.set_reflection_style(unreal.DeferredToonReflectionStyle.HARD_BANDS)
+    volume.set_reflection_style(unreal.DeferredToonReflectionStyle.TWO_TONE if two_tone else unreal.DeferredToonReflectionStyle.HARD_BANDS)
+    if two_tone:
+        volume.set_reflection_two_tone_threshold(.1)
+        volume.set_reflection_dark_color(unreal.LinearColor(.03, .05, .08, 1))
     volume.set_reflection_detail_radius(2)
     volume.set_reflection_band_count(4)
     volume.set_reflection_band_range(.5 if city else .8)
-out = Path(unreal.Paths.project_saved_dir()) / ('Automation/ReflectionTemporal' + ('City' if city else 'Sky' if sm5 else 'Lumen') + '-' + time.strftime('%H%M%S'))
+out = Path(unreal.Paths.project_saved_dir()) / (('Automation/ReflectionTwoTone' if two_tone else 'Automation/ReflectionTemporal') + ('City' if city else 'Sky' if sm5 else 'Lumen') + '-' + time.strftime('%H%M%S'))
 out.mkdir(parents=True, exist_ok=True)
 unreal.log('REFLECTION_TEMPORAL_OUTPUT: ' + str(out))
 capture_actor = unreal.get_editor_subsystem(unreal.EditorActorSubsystem).spawn_actor_from_class(unreal.CameraActor, position, rotation)
@@ -96,6 +102,45 @@ if not city and sm5:
         ('pulse-on', 24, lambda: stable(True), False),
         ('pulse-recovered', 2, lambda: sky_scale(1), False),
     ]
+
+if two_tone:
+    def set_values(**values):
+        for volume in game_volumes:
+            for name, value in values.items():
+                getattr(volume, 'set_' + name)(value)
+
+    dark_a = unreal.LinearColor(.03, .05, .08, 1)
+    dark_b = unreal.LinearColor(.08, .02, .04, 1)
+    # Retain history acceptance/cut/motion checks; threshold changes reset binary
+    # history, whereas changing the obsolete multi-band count must have no effect.
+    phases = [p for p in phases if not p[0].startswith('pulse-') and not p[0].startswith('final-')]
+    phases = [(name, count,
+               (lambda: set_values(reflection_two_tone_threshold=.13)) if name == 'settings-reset'
+               else (lambda: (debug(85), set_values(reflection_style=unreal.DeferredToonReflectionStyle.TWO_TONE))) if name == 'restored'
+               else action, moving) for name, count, action, moving in phases]
+    phases += [
+        ('color-a', 1, lambda: (cmd('r.AntiAliasingMethod 0'), cmd('r.ScreenPercentage 100'), debug(83), stable(False), set_values(reflection_two_tone_threshold=.1, reflection_dark_color=dark_a)), False),
+        ('mask-a', 1, lambda: debug(84), False),
+        ('color-b', 1, lambda: (debug(83), set_values(reflection_dark_color=dark_b)), False),
+        ('mask-b', 1, lambda: debug(84), False),
+        ('reference', 1, lambda: (debug(83), set_values(reflection_two_tone_threshold=.0001)), False),
+        ('raised-threshold', 1, lambda: (debug(84), set_values(reflection_two_tone_threshold=.2)), False),
+        ('color-a-stable', 1, lambda: (debug(83), stable(True), set_values(reflection_two_tone_threshold=.1, reflection_dark_color=dark_a)), False),
+        ('mask-a-stable', 1, lambda: debug(84), False),
+        ('reference-stable', 1, lambda: (debug(83), set_values(reflection_two_tone_threshold=.0001)), False),
+        ('color-exposure', 1, lambda: (cmd('r.EyeAdaptation.PreExposureOverride 4'), stable(False), set_values(reflection_two_tone_threshold=.1)), False),
+        ('mask-exposure', 1, lambda: debug(84), False),
+        ('legacy-bands', 1, lambda: (cmd('r.EyeAdaptation.PreExposureOverride 1'), stable(True), set_values(reflection_style=unreal.DeferredToonReflectionStyle.HARD_BANDS, reflection_band_count=4)), False),
+        ('final-native', 1, lambda: (debug(0), set_values(reflection_style=unreal.DeferredToonReflectionStyle.NATIVE)), False),
+        ('final-stable', 1, lambda: set_values(reflection_style=unreal.DeferredToonReflectionStyle.TWO_TONE), False),
+    ]
+    if not city:
+        phases += [
+            ('composite-zero', 1, lambda: set_values(indirect_specular_intensity=0), False),
+            ('composite-full', 1, lambda: set_values(indirect_specular_intensity=1), False),
+            ('composite-half', 1, lambda: set_values(indirect_specular_intensity=.5), False),
+            ('composite-no-tags', 1, lambda: set_values(indirect_specular_intensity=1, only_tagged_reflections=True), False),
+        ]
 
 
 def finish(ok, reason):

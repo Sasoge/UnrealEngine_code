@@ -312,7 +312,9 @@ namespace
             SHADER_PARAMETER(float, ReflectionDetailRadius)
             SHADER_PARAMETER(uint32, ReflectionBandCount)
             SHADER_PARAMETER(float, ReflectionBandRange)
+            SHADER_PARAMETER(FVector4f, ReflectionDarkColor)
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, ReflectionStateTexture)
+            SHADER_PARAMETER_RDG_TEXTURE(Texture2D, ReflectionFilteredColorTexture)
             SHADER_PARAMETER(uint32, bReflectionStateAvailable)
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, EmissiveTexture)
             SHADER_PARAMETER(uint32, bEmissiveAvailable)
@@ -545,13 +547,16 @@ namespace
         PassParameters->ReflectionDetailRadius = Volume.ReflectionDetailRadius;
         PassParameters->ReflectionBandCount = Volume.ReflectionBandCount;
         PassParameters->ReflectionBandRange = Volume.ReflectionBandRange;
+        PassParameters->ReflectionDarkColor = FVector4f(Volume.ReflectionDarkColor.R, Volume.ReflectionDarkColor.G, Volume.ReflectionDarkColor.B, 1.0f);
         const bool bNeedsStyledReflection = (DebugView >= 51u && DebugView <= 53u)
             || (DebugView == 0u && Volume.IsEnabled() && Volume.BlendWeight > 0.0f
                 && Volume.OutputMode == 4u && Volume.bOverrideIndirectSpecular && Volume.IndirectSpecularIntensity > 0.0f);
+        FRDGTextureRef ReflectionFilteredColor = nullptr;
         const FRDGTextureRef ReflectionState = bNeedsStyledReflection
-            ? AddDeferredToonReflectionStabilizationPass(GraphBuilder, View, OriginalSceneColor, SceneTextures, Volume) : nullptr;
+            ? AddDeferredToonReflectionStabilizationPass(GraphBuilder, View, OriginalSceneColor, SceneTextures, Volume, ReflectionFilteredColor) : nullptr;
         PassParameters->bReflectionStateAvailable = ReflectionState != nullptr;
         PassParameters->ReflectionStateTexture = ReflectionState ? ReflectionState : GSystemTextures.GetBlackDummy(GraphBuilder);
+        PassParameters->ReflectionFilteredColorTexture = ReflectionFilteredColor ? ReflectionFilteredColor : GSystemTextures.GetBlackDummy(GraphBuilder);
         PassParameters->bOverrideIndirectDiffuse = Volume.bOverrideIndirectDiffuse ? 1u : 0u;
         PassParameters->IndirectDiffuseIntensity = Volume.IndirectDiffuseIntensity;
         PassParameters->IndirectDiffuseColor = FVector4f(Volume.IndirectDiffuseColor.R, Volume.IndirectDiffuseColor.G, Volume.IndirectDiffuseColor.B, 1);

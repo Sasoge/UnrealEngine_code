@@ -994,6 +994,7 @@ struct FDeferredToonReflectionHistory
     FVector4f Settings = FVector4f(0,0,0,0);
     FVector4f TemporalSettings = FVector4f(0,0,0,0);
     int32 Source = 0;
+    uint8 Style = 0;
 };
 
 // Structure that hold all information related to previous frame.

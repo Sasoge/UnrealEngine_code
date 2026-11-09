@@ -54,12 +54,18 @@ float3 FilterDeferredToonReflection(float2 UV, float3 Center, float CenterDepth,
 float3 StyleDeferredToonReflection(float2 UV, float3 NativePreExposed, float SceneDepth, FGBufferData Surface, out float Band)
 {
     Band = 0.0f;
-    if (ReflectionStyle != 1u) { return NativePreExposed; }
+    if (ReflectionStyle == 0u) { return NativePreExposed; }
     if (bReflectionStateAvailable != 0u)
     {
         const float4 State = ReflectionStateTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
         if (State.a < 0) { return 0.0f; }
         Band = fmod(State.a, 16.0f) / float(max(ReflectionBandCount, 2u) - 1u);
+        if (ReflectionStyle == 2u)
+        {
+            const float3 Filtered = ReflectionFilteredColorTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rgb;
+            if (dot(Filtered, float3(0.2126f,0.7152f,0.0722f)) <= 1e-6f) { return 0.0f; }
+            return (Band > 0.5f ? Filtered : ReflectionDarkColor.rgb) * PrimaryView.PreExposure;
+        }
         const float Y = dot(State.rgb, float3(0.2126f,0.7152f,0.0722f));
         return State.rgb * (Band * Band * max(ReflectionBandRange, 0.0001f) / max(Y, 1e-6f)) * PrimaryView.PreExposure;
     }
@@ -72,6 +78,11 @@ float3 StyleDeferredToonReflection(float2 UV, float3 NativePreExposed, float Sce
     // More resolution for dark colors than uniform linear-HDR intervals. RGB
     // ratios remain those of Filtered; never quantize the three channels separately.
     Band = floor(sqrt(saturate(Luminance / Range)) * Steps + 0.5f) / Steps;
+    if (ReflectionStyle == 2u)
+    {
+        if (Luminance <= 1e-6f) { return 0.0f; }
+        return (Band > 0.5f ? Filtered : ReflectionDarkColor.rgb) * PrimaryView.PreExposure;
+    }
     const float TargetLuminance = Band * Band * Range;
     return Filtered * (TargetLuminance / max(Luminance, 0.000001f)) * PrimaryView.PreExposure;
 }

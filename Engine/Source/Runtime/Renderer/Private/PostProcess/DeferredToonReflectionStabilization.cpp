@@ -52,10 +52,11 @@ IMPLEMENT_GLOBAL_SHADER(FDeferredToonReflectionStabilizationPS,
 FRDGTextureRef AddDeferredToonReflectionStabilizationPass(FRDGBuilder& GraphBuilder,
     const FViewInfo& View, const FScreenPassTexture& Input,
     TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures,
-    const FDeferredToonVolumeSceneProxy& Volume)
+    const FDeferredToonVolumeSceneProxy& Volume, FRDGTextureRef& OutFilteredColor)
 {
+    OutFilteredColor = nullptr;
     const auto& Textures = View.GetSceneTextures();
-    if (!Volume.bStabilizeReflections || Volume.ReflectionStyle != 1u || !View.ViewState || View.bIsSceneCapture
+    if (!Volume.bStabilizeReflections || Volume.ReflectionStyle == 0u || !View.ViewState || View.bIsSceneCapture
         || !Textures.ToonIndirectSpecular || !HasBeenProduced(Textures.ToonIndirectSpecular)) { return nullptr; }
     const float Weight = FMath::Clamp(CVarReflectionTemporalWeight.GetValueOnRenderThread(), 0.0f, 0.95f);
     const float Hysteresis = FMath::Clamp(CVarReflectionHysteresis.GetValueOnRenderThread(), 0.0f, 0.4f);
@@ -70,7 +71,8 @@ FRDGTextureRef AddDeferredToonReflectionStabilizationPass(FRDGBuilder& GraphBuil
     const FDeferredToonReflectionHistory* History = Previous ? Previous->Get() : nullptr;
     if (View.bCameraCut || View.bPrevTransformsReset || !History || !History->State || !History->Geometry
         || History->ViewRect != Input.ViewRect || History->State->GetDesc().Extent != Input.Texture->Desc.Extent
-        || History->Settings != Settings || History->TemporalSettings != TemporalSettings || History->Source != Source)
+        || History->Settings != Settings || History->TemporalSettings != TemporalSettings || History->Source != Source
+        || History->Style != Volume.ReflectionStyle)
     {
         History = nullptr;
     }
@@ -100,6 +102,14 @@ FRDGTextureRef AddDeferredToonReflectionStabilizationPass(FRDGBuilder& GraphBuil
         PF_A32B32G32R32F, FClearValueBinding::None, TexCreate_ShaderResource | TexCreate_RenderTargetable), TEXT("DeferredToon.ReflectionHistoryGeometry"));
     P->RenderTargets[0] = FRenderTargetBinding(State, ERenderTargetLoadAction::ENoAction);
     P->RenderTargets[1] = FRenderTargetBinding(Geometry, ERenderTargetLoadAction::ENoAction);
+    if (Volume.ReflectionStyle == 2u)
+    {
+        // TwoTone keeps this frame's filtered RGB exactly, independent of the
+        // stabilized luminance used only for classification. Not persisted.
+        OutFilteredColor = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(Input.Texture->Desc.Extent,
+            PF_FloatRGBA, FClearValueBinding::None, TexCreate_ShaderResource | TexCreate_RenderTargetable), TEXT("DeferredToon.ReflectionFilteredColor"));
+        P->RenderTargets[2] = FRenderTargetBinding(OutFilteredColor, ERenderTargetLoadAction::ENoAction);
+    }
     TShaderMapRef<FDeferredToonReflectionStabilizationPS> Shader(View.ShaderMap);
     AddDrawScreenPass(GraphBuilder, RDG_EVENT_NAME("DeferredToon Reflection Stabilization"), View, Viewport, Viewport, Shader, P);
     if (!View.bStatePrevViewInfoIsReadOnly)
@@ -109,6 +119,7 @@ FRDGTextureRef AddDeferredToonReflectionStabilizationPass(FRDGBuilder& GraphBuil
         Next->Settings = Settings;
         Next->TemporalSettings = TemporalSettings;
         Next->Source = Source;
+        Next->Style = Volume.ReflectionStyle;
         View.ViewState->PrevFrameViewInfo.DeferredToonReflectionHistories.Add(Volume.GetStableSortPath(), Next);
         GraphBuilder.QueueTextureExtraction(State, &Next->State);
         GraphBuilder.QueueTextureExtraction(Geometry, &Next->Geometry);

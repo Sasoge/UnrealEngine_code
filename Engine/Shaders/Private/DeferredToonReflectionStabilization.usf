@@ -88,18 +88,20 @@ bool ReflectionPrevious(float2 UV, float DeviceZ, float3 Position, FGBufferData 
 }
 
 void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition : SV_POSITION,
-    out float4 OutState : SV_Target0, out float4 OutGeometry : SV_Target1)
+    out float4 OutState : SV_Target0, out float4 OutGeometry : SV_Target1, out float4 OutFilteredColor : SV_Target2)
 {
     const float2 UV = SvPosition.xy * Input_ExtentInverse;
     const float4 Raw = IndirectSpecularTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
     const float Z = SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
     OutState = float4(0,0,0,-1);
     OutGeometry = 0;
+    OutFilteredColor = 0;
     if (Raw.a <= 0.5f || Z <= 0) { return; }
     const FGBufferData Surface = GetGBufferData(UV);
     const float3 P = SvPositionToTranslatedWorld(float4(SvPosition.xy, Z, 1));
     OutGeometry = float4(Surface.WorldNormal * (1.0f + Surface.Roughness), dot(P, Surface.WorldNormal));
     const float3 Color = FilterDeferredToonReflection(UV, max(Raw.rgb, 0.0f) * PrimaryView.OneOverPreExposure, ConvertFromDeviceZ(Z), Surface);
+    OutFilteredColor = float4(Color, 1.0f);
     const float Luminance = dot(Color, float3(0.2126f,0.7152f,0.0722f));
     // Never resurrect a missing/zero reflection from history.
     if (Luminance <= 1e-6f) { OutState = 0; return; }

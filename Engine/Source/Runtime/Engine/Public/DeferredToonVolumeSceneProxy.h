@@ -76,6 +76,7 @@ public:
     float ReflectionDetailRadius = 2.0f;
     uint32 ReflectionBandCount = 4;
     float ReflectionBandRange = 1.0f;
+    FLinearColor ReflectionDarkColor = FLinearColor(0.015f, 0.025f, 0.04f, 1.0f);
     bool bOverrideIndirectDiffuse = false;
     uint8 IndirectDiffuseStyle = 0;
     float IndirectDiffuseThreshold = 0.1f;

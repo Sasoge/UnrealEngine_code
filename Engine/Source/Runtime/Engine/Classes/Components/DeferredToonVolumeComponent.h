@@ -61,6 +61,7 @@ enum class EDeferredToonReflectionStyle : uint8
 {
     Native = 0 UMETA(DisplayName="Native"),
     HardBands = 1 UMETA(DisplayName="Simplified Hard Bands (Keep Hue)"),
+    TwoTone = 2 UMETA(DisplayName="Two-Tone (Original Lit Color)"),
 };
 
 USTRUCT(BlueprintType)
@@ -282,10 +283,10 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Reflections", meta=(DisplayName="Reflection Style", EditCondition="bOverrideIndirectSpecular && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Native preserves the previous output exactly. Hard Bands simplifies the completed reflection, then quantizes its brightness while preserving the filtered RGB ratios. Applies to screen and offscreen contributions already present in the export. Does not relight reflected objects or change Lumen GI. Views 83/84 preview color/bands before intensity and receiver masking."))
     EDeferredToonReflectionStyle ReflectionStyle = EDeferredToonReflectionStyle::Native;
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Reflections", meta=(DisplayName="Stabilize Reflection Bands", EditCondition="bOverrideIndirectSpecular && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade && ReflectionStyle == EDeferredToonReflectionStyle::HardBands", EditConditionHides, ToolTip="Stabilize continuous reflection brightness before hard bands, with discrete hysteresis. Rejects changed surfaces and large color/motion changes; does not reuse final scene colors or modify Lumen GI. Disable for the stateless comparison. Adds a pass and per-view/per-volume history textures. View 85 shows accepted history."))
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Reflections", meta=(DisplayName="Stabilize Reflection Bands", EditCondition="bOverrideIndirectSpecular && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade && ReflectionStyle != EDeferredToonReflectionStyle::Native", EditConditionHides, ToolTip="Stabilize continuous reflection brightness before hard bands, with discrete hysteresis. Rejects changed surfaces and large color/motion changes; does not reuse final scene colors or modify Lumen GI. Disable for the stateless comparison. Adds a pass and per-view/per-volume history textures. View 85 shows accepted history."))
     bool bStabilizeReflections = true;
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Reflections", meta=(DisplayName="Detail Simplification Radius", ClampMin="0.0", ClampMax="8.0", UIMax="4.0", EditCondition="bOverrideIndirectSpecular && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade && ReflectionStyle == EDeferredToonReflectionStyle::HardBands", EditConditionHides, ToolTip="Filter radius in input-render pixels, before hard bands. 0 disables filtering; start at 2. Protects receiver depth/normal/roughness boundaries, tag coverage and strong color edges. This has no reflected-object geometry and cannot perfectly preserve its silhouettes. Larger radii can erase thin details."))
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Reflections", meta=(DisplayName="Detail Simplification Radius", ClampMin="0.0", ClampMax="8.0", UIMax="4.0", EditCondition="bOverrideIndirectSpecular && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade && ReflectionStyle != EDeferredToonReflectionStyle::Native", EditConditionHides, ToolTip="Filter radius in input-render pixels, before hard bands. 0 disables filtering; start at 2. Protects receiver depth/normal/roughness boundaries, tag coverage and strong color edges. This has no reflected-object geometry and cannot perfectly preserve its silhouettes. Larger radii can erase thin details."))
     float ReflectionDetailRadius = 2.0f;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Reflections", meta=(DisplayName="Brightness Bands", ClampMin="2", ClampMax="8", EditCondition="bOverrideIndirectSpecular && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade && ReflectionStyle == EDeferredToonReflectionStyle::HardBands", EditConditionHides, ToolTip="2 to 8 hard luminance levels including zero. Levels are evenly spaced in square-root brightness to retain dark detail. Hue stays continuous: this is not a fixed RGB palette. Temporal AA and final composition can soften boundaries."))
@@ -293,6 +294,12 @@ public:
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Reflections", meta=(DisplayName="Top Band Luminance", ClampMin="0.0001", ClampMax="65504.0", UIMin="0.01", UIMax="2.0", EditCondition="bOverrideIndirectSpecular && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade && ReflectionStyle == EDeferredToonReflectionStyle::HardBands", EditConditionHides, ToolTip="Scene-linear reflection luminance mapped to the top band, after undoing pre-exposure. Start at 1; lower this if dim reflections all fall into the zero band. Higher values spread thresholds farther apart. Reflection Intensity is applied after band selection; exposure and tonemapping still affect display."))
     float ReflectionBandRange = 1.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Reflections", meta=(DisplayName="Light/Dark Threshold", ClampMin="0.0001", ClampMax="16376.0", UIMin="0.001", UIMax="1.0", EditCondition="bOverrideIndirectSpecular && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade && ReflectionStyle == EDeferredToonReflectionStyle::TwoTone", EditConditionHides, ToolTip="Scene-linear luminance threshold after reflection filtering and undoing pre-exposure. Higher values enlarge the dark region. Lit pixels keep the current filtered reflection RGB; this threshold does not set output brightness. Stabilization adds hysteresis around the boundary."))
+    float ReflectionTwoToneThreshold = 0.1f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Reflections", meta=(DisplayName="Dark Reflection Color", HideAlphaChannel, EditCondition="bOverrideIndirectSpecular && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade && ReflectionStyle == EDeferredToonReflectionStyle::TwoTone", EditConditionHides, ToolTip="Scene-linear replacement color for valid dark reflections. Lit reflections retain their filtered original RGB. Final intensity, receiver mask, exposure and tonemapping still apply. Missing or zero reflection data stays zero."))
+    FLinearColor ReflectionDarkColor = FLinearColor(0.015f, 0.025f, 0.04f, 1.0f);
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Emissive", meta=(DisplayName="Adjust Emissive Separately", EditCondition="OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Keep material emission independently of Other Lighting. Supports opaque/masked traditional GBuffer and Nanite materials, including Unlit. Missing data retains the original behavior. Does not change the light emitted into Lumen GI or reflections."))
     bool bOverrideEmissive = false;
@@ -473,6 +480,8 @@ public:
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetReflectionDetailRadius(float NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetReflectionBandCount(int32 NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetReflectionBandRange(float NewValue);
+    UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetReflectionTwoToneThreshold(float NewValue);
+    UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetReflectionDarkColor(FLinearColor NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetOnlyTaggedReflections(bool NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetOverrideIndirectDiffuse(bool NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetIndirectDiffuseIntensity(float NewValue);
