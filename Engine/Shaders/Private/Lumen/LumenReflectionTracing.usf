@@ -208,8 +208,7 @@ void ReflectionTraceScreenTexturesCS(
 				{
 					float2 HitHistoryScreenUV = HitHistoryScreenPosition.xy * PrevScreenPositionScaleBias.xy + PrevScreenPositionScaleBias.zw;
 					HitHistoryScreenUV = clamp(HitHistoryScreenUV, PrevSceneColorBilinearUVMin, PrevSceneColorBilinearUVMax);
-					float3 Lighting = ResolveToonReflectionScreenColor(HitHistoryScreenPosition,
-                        SampleScreenColor(PrevSceneColorTexture, GlobalPointClampedSampler, HitHistoryScreenUV).xyz * PrevSceneColorPreExposureCorrection);
+					float3 Lighting = SampleScreenColor(PrevSceneColorTexture, GlobalPointClampedSampler, HitHistoryScreenUV).xyz * PrevSceneColorPreExposureCorrection;
 
 					float MaxLighting = max3(Lighting.x, Lighting.y, Lighting.z);
 					if (MaxLighting > MaxRayIntensity)

@@ -22,7 +22,6 @@ RENDERER_API int32 GetDeferredToonVolumeDebugView();
 // Per-view temporary preview can override the CVar without affecting other worlds/captures.
 RENDERER_API bool ShouldPresentDeferredToonDebugView(const FViewInfo& View);
 bool NeedsDeferredToonReflectionReceiverMask(const FViewInfo& View, const FScene& Scene);
-uint64 GetDeferredToonReflectionSourceSignature(const FViewInfo& View, const FScene& Scene);
 
 FScreenPassTextureSlice AddDeferredToonVolumePass(
 	FRDGBuilder& GraphBuilder,

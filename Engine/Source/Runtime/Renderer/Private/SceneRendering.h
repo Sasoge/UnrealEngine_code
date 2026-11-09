@@ -1071,11 +1071,6 @@ struct FPreviousViewInfo
 	FScreenSpaceDenoiserHistory AmbientOcclusionHistory;
 
     TRefCountPtr<IPooledRenderTarget> DeferredToonAOGeometry;
-    // Reflection-only, primary-resolution pre-exposed RGB; A is linear depth (0 invalid).
-    TRefCountPtr<IPooledRenderTarget> DeferredToonReflectionSource;
-    FIntRect DeferredToonReflectionSourceRect;
-    float DeferredToonReflectionSourcePreExposure = 1.0f;
-    uint64 DeferredToonReflectionSourceSignature = 0;
     TMap<FString, TSharedPtr<FDeferredToonAOHistory>> DeferredToonAOHistories;
 
 	// History for GTAO

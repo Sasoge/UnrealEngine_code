@@ -267,7 +267,6 @@ void UDeferredToonVolumeComponent::SetOverrideEmissive(bool NewValue) { DTOON_SE
 void UDeferredToonVolumeComponent::SetEmissiveIntensity(float NewValue) { DTOON_SET(EmissiveIntensity, FMath::IsFinite(NewValue) ? FMath::Max(NewValue, 0.0f) : 1.0f, MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetOverrideIndirectSpecular(bool NewValue) { DTOON_SET(bOverrideIndirectSpecular, NewValue, MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetOnlyTaggedReflections(bool NewValue) { DTOON_SET(bOnlyTaggedReflections, NewValue, MarkRenderStateDirty()); }
-void UDeferredToonVolumeComponent::SetStylizedReflectionSource(bool NewValue) { DTOON_SET(bStylizedReflectionSource, NewValue, MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetIndirectSpecularIntensity(float NewValue) { DTOON_SET(IndirectSpecularIntensity, FMath::IsFinite(NewValue) ? FMath::Max(NewValue, 0.0f) : 1.0f, MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetOverrideIndirectDiffuse(bool NewValue) { DTOON_SET(bOverrideIndirectDiffuse, NewValue, MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetIndirectDiffuseIntensity(float NewValue) { DTOON_SET(IndirectDiffuseIntensity, FMath::Max(NewValue, 0.0f), MarkRenderStateDirty()); }

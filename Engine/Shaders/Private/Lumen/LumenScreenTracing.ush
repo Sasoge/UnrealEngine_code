@@ -56,34 +56,6 @@ float4 PrevScreenPositionScaleBias;
 float4 PrevScreenPositionScaleBiasForDepth;
 float PrevSceneColorPreExposureCorrection;
 
-Texture2D ToonReflectionSourceTexture;
-uint bToonReflectionSource;
-float4 ToonReflectionSourceScaleBias;
-float4 ToonReflectionSourceUVBounds;
-float ToonReflectionSourceExposureCorrection;
-
-// Returns current pre-exposed radiance. Only reflection callers bind an enabled
-// source; native screen/probe GI inputs are unchanged. Each source pixel carries
-// its own depth and viewport/exposure metadata from the same previous frame.
-float3 ResolveToonReflectionScreenColor(float3 HistoryScreenPosition, float3 NativePreExposedColor)
-{
-    if (bToonReflectionSource != 0u)
-    {
-        float2 UV = HistoryScreenPosition.xy * ToonReflectionSourceScaleBias.xy + ToonReflectionSourceScaleBias.zw;
-        if (all(UV >= ToonReflectionSourceUVBounds.xy) && all(UV <= ToonReflectionSourceUVBounds.zw))
-        {
-            float4 Source = ToonReflectionSourceTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
-            float ExpectedDepth = ConvertFromDeviceZ(HistoryScreenPosition.z);
-            // Conservative rejection: never clamp an offscreen hit onto a styled border.
-            if (Source.a > 0.0f && abs(Source.a - ExpectedDepth) < max(0.5f, ExpectedDepth * 0.005f))
-            {
-                return max(Source.rgb, 0.0f) * ToonReflectionSourceExposureCorrection;
-            }
-        }
-    }
-    return NativePreExposedColor;
-}
-
 float SampleSceneColorNormalTreshold;
 
 /**
@@ -140,8 +112,7 @@ bool SampleSceneColorAtHit(float3 HitTranslatedWorldPosition, float3 HitGeometry
 				{
 					float2 HitHistoryScreenUV = HitHistoryScreenPosition.xy * PrevScreenPositionScaleBias.xy + PrevScreenPositionScaleBias.zw;
 					HitHistoryScreenUV = clamp(HitHistoryScreenUV, PrevSceneColorBilinearUVMin, PrevSceneColorBilinearUVMax);
-					Lighting = ResolveToonReflectionScreenColor(HitHistoryScreenPosition,
-                        SampleScreenColor(PrevSceneColorTexture, GlobalPointClampedSampler, HitHistoryScreenUV).xyz * PrevSceneColorPreExposureCorrection) * View.OneOverPreExposure;
+					Lighting = SampleScreenColor(PrevSceneColorTexture, GlobalPointClampedSampler, HitHistoryScreenUV).xyz * PrevSceneColorPreExposureCorrection * View.OneOverPreExposure;
 					return true;
 				}
 			}
@@ -222,8 +193,7 @@ void DistantScreenTrace(
 		{
 			float2 HitHistoryScreenUV = HitHistoryScreenPosition.xy * PrevScreenPositionScaleBias.xy + PrevScreenPositionScaleBias.zw;
 			HitHistoryScreenUV = clamp(HitHistoryScreenUV, PrevSceneColorBilinearUVMin, PrevSceneColorBilinearUVMax);
-			TraceRadiance = ResolveToonReflectionScreenColor(HitHistoryScreenPosition,
-                SampleScreenColor(PrevSceneColorTexture, GlobalPointClampedSampler, HitHistoryScreenUV).xyz * PrevSceneColorPreExposureCorrection) * View.OneOverPreExposure;
+			TraceRadiance = SampleScreenColor(PrevSceneColorTexture, GlobalPointClampedSampler, HitHistoryScreenUV).xyz * (PrevSceneColorPreExposureCorrection * View.OneOverPreExposure);
 		}
 	}
 }

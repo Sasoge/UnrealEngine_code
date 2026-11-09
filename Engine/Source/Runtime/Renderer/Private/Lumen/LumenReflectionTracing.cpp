@@ -14,7 +14,6 @@
 #include "LumenHardwareRayTracingCommon.h"
 #include "LumenTracingUtils.h"
 #include "ShaderPrintParameters.h"
-#include "PostProcess/PostProcessDeferredToonVolumes.h"
 
 int32 GLumenReflectionScreenTraces = 1;
 FAutoConsoleVariableRef CVarLumenReflectionScreenTraces(
@@ -1018,8 +1017,7 @@ void SetupIndirectTracingParametersForReflections(const FViewInfo& View, FLumenI
 FLumenHZBScreenTraceParameters SetupHZBScreenTraceParameters(
 	FRDGBuilder& GraphBuilder, 
 	const FViewInfo& View,
-	const FSceneTextures& SceneTextures,
-    bool bReflectionOnly)
+	const FSceneTextures& SceneTextures)
 {
 	FRDGTextureRef CurrentSceneColor = SceneTextures.Color.Resolve;
 
@@ -1099,33 +1097,6 @@ FLumenHZBScreenTraceParameters SetupHZBScreenTraceParameters(
 		GraphBuilder.CreateSRV(InputColor);
 	Parameters.HistorySceneDepth = View.ViewState && View.ViewState->StochasticLighting.SceneDepthHistory ? GraphBuilder.RegisterExternalTexture(View.ViewState->StochasticLighting.SceneDepthHistory) : SceneTextures.Depth.Target;
 
-    // GI calls this shared setup with the default false. Never replace the common
-    // native screen history or Surface Cache inputs with artistic shading.
-    Parameters.ToonReflectionSourceTexture = GSystemTextures.GetBlackDummy(GraphBuilder);
-    Parameters.bToonReflectionSource = 0;
-    Parameters.ToonReflectionSourceScaleBias = FVector4f(0, 0, 0, 0);
-    Parameters.ToonReflectionSourceUVBounds = FVector4f(0, 0, 0, 0);
-    Parameters.ToonReflectionSourceExposureCorrection = 1.0f;
-    const auto& History = View.PrevViewInfo;
-    const uint64 Signature = bReflectionOnly && View.Family->Scene
-        ? GetDeferredToonReflectionSourceSignature(View, *static_cast<const FScene*>(View.Family->Scene)) : 0;
-    if (Signature && !View.bCameraCut && !View.bPrevTransformsReset && History.DeferredToonReflectionSource
-        && History.DeferredToonReflectionSourceSignature == Signature
-        && History.DeferredToonReflectionSourceRect == History.ViewRect
-        && History.DeferredToonReflectionSourcePreExposure > 0.0f)
-    {
-        FRDGTextureRef Source = GraphBuilder.RegisterExternalTexture(History.DeferredToonReflectionSource);
-        const auto Rect = History.DeferredToonReflectionSourceRect;
-        const FVector2f InvSize(1.0f / Source->Desc.Extent.X, 1.0f / Source->Desc.Extent.Y);
-        Parameters.ToonReflectionSourceTexture = Source;
-        Parameters.bToonReflectionSource = 1;
-        Parameters.ToonReflectionSourceScaleBias = FVector4f(Rect.Width() * .5f * InvSize.X, -Rect.Height() * .5f * InvSize.Y,
-            (Rect.Min.X + Rect.Width() * .5f) * InvSize.X, (Rect.Min.Y + Rect.Height() * .5f) * InvSize.Y);
-        Parameters.ToonReflectionSourceUVBounds = FVector4f((Rect.Min.X + .5f) * InvSize.X, (Rect.Min.Y + .5f) * InvSize.Y,
-            (Rect.Max.X - .5f) * InvSize.X, (Rect.Max.Y - .5f) * InvSize.Y);
-        Parameters.ToonReflectionSourceExposureCorrection = View.PreExposure / History.DeferredToonReflectionSourcePreExposure;
-    }
-
 	return Parameters;
 }
 ////////////////////////custom//////////////////////////////
@@ -1195,7 +1166,7 @@ void TraceReflections(
 	{
 		FReflectionTraceScreenTexturesCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FReflectionTraceScreenTexturesCS::FParameters>();
 
-		PassParameters->HZBScreenTraceParameters = SetupHZBScreenTraceParameters(GraphBuilder, View, SceneTextures, true);
+		PassParameters->HZBScreenTraceParameters = SetupHZBScreenTraceParameters(GraphBuilder, View, SceneTextures);
 		PassParameters->TracingParameters = TracingParameters;
 		
 		PassParameters->SceneTextures = SceneTextureParameters;
@@ -1365,7 +1336,7 @@ void TraceReflections(
 				PassParameters->HairStrandsVoxel = HairStrands::BindHairStrandsVoxelUniformParameters(View);
 			}
 
-			PassParameters->HZBScreenTraceParameters = SetupHZBScreenTraceParameters(GraphBuilder, View, SceneTextures, true);
+			PassParameters->HZBScreenTraceParameters = SetupHZBScreenTraceParameters(GraphBuilder, View, SceneTextures);
 			PassParameters->SceneTextures = SceneTextureParameters;
 
 			if (PassParameters->HZBScreenTraceParameters.PrevSceneColorTexture->GetParent() == SceneTextures.Color.Resolve || !PassParameters->SceneTextures.GBufferVelocityTexture)

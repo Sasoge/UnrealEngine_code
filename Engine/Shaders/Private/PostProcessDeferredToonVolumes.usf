@@ -22,8 +22,6 @@ float3 LocalBoxExtent;
 float EdgeFalloff;
 float ShadowColorVolumeWeight;
 float BlendWeight;
-uint ReflectionSourceMode; // 0 main view, 1 reflection copy, 2 initialize reflection copy.
-uint bPublishReflectionSource;
 uint OutputMode;
 // [DeferredToon] Independent reconstruction uses scene-linear authored colors.
 float BaseColorWeight;
@@ -494,12 +492,6 @@ void MainPS(
 {
 	const float2 UV = clamp(UVAndScreenPos.xy, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax);
 	float4 SceneColor = Texture2DSampleLevel(SceneColorTexture, SceneColorSampler, UV, 0);
-    const float4 SourceEnvironment = IndirectSpecularTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
-    if (ReflectionSourceMode == 2u)
-    {
-        SceneColor = float4(max(SceneColor.rgb - (bIndirectSpecularAvailable != 0u && SourceEnvironment.a > 0.5f
-            ? max(SourceEnvironment.rgb, 0.0f) : 0.0f), 0.0f), 0.0f);
-    }
 	const float DeviceZ = SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
 	// [DeferredToon] The depth texture stores device Z; reconstruct linear depth before inverse projection.
 	const float SceneDepth = ConvertFromDeviceZ(DeviceZ);
@@ -929,14 +921,7 @@ void MainPS(
             const float3 BandReplacementColor = MappedBandColor * AuthoredBase;
             const float3 GradedDirect = (bAdjustEmissive && GBufferData.ShadingModelID == SHADINGMODELID_UNLIT) ? 0.0f
                 : lerp(BandTintedColor, BandReplacementColor, saturate(MappedBandColorWeight)) * PrimaryView.PreExposure;
-            float3 OriginalColor = Texture2DSampleLevel(OriginalSceneColorTexture, SceneColorSampler, UV, 0).rgb;
-            // Remove the native environment BEFORE allocating any residual budget,
-            // even when its independent control is off. It must not enter history
-            // through Other Lighting, feathering, or a highlight interpolation base.
-            if (ReflectionSourceMode != 0u && bIndirectSpecularAvailable != 0u && SourceEnvironment.a > 0.5f)
-            {
-                OriginalColor = max(OriginalColor - max(SourceEnvironment.rgb, 0.0f), 0.0f);
-            }
+            const float3 OriginalColor = Texture2DSampleLevel(OriginalSceneColorTexture, SceneColorSampler, UV, 0).rgb;
             const float3 ResidualWithEmission = max(OriginalColor - EffectiveLight.rgb * PrimaryView.PreExposure, 0.0f);
             const float3 ExtractedEmission = bAdjustEmissive ? min(max(EmissiveSample.rgb, 0.0f), ResidualWithEmission) : 0.0f;
             const float3 EmissionContribution = ExtractedEmission * max(EmissiveIntensity, 0.0f);
@@ -948,7 +933,7 @@ void MainPS(
             // Reserve the independent environment layer before diffuse/AO grading.
             // Both inputs are already pre-exposed; do not apply exposure or F0 again.
             const float4 EnvironmentSample = IndirectSpecularTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
-            const bool bAdjustEnvironment = ReflectionSourceMode == 0u && bOverrideIndirectSpecular != 0u
+            const bool bAdjustEnvironment = bOverrideIndirectSpecular != 0u
                 && bIndirectSpecularAvailable != 0u && EnvironmentSample.a > 0.5f;
             const float3 RemainingAfterDirect = OriginalResidual - ExtractedSpecular;
             const float3 ExtractedEnvironment = bAdjustEnvironment
@@ -1020,15 +1005,6 @@ void MainPS(
                 : WithoutDirectHighlight + AdditiveHighlight * MaterialAOAttenuation;
             OutputColor = lerp(SceneColor.rgb, WithDirectHighlight, Weight);
         }
-        float OutputAlpha = SceneColor.a;
-        if (ReflectionSourceMode != 0u && Weight > 0.0f)
-        {
-            const bool bSourceValid = bPublishReflectionSource != 0u && bValidEmissive && SceneDepth < 65000.0f
-                && (GBufferData.ShadingModelID == SHADINGMODELID_DEFAULT_LIT || GBufferData.ShadingModelID == SHADINGMODELID_TOON
-                    || GBufferData.ShadingModelID == SHADINGMODELID_UNLIT)
-                && ((bIndirectSpecularAvailable != 0u && SourceEnvironment.a > 0.5f) || GBufferData.ShadingModelID == SHADINGMODELID_UNLIT);
-            OutputAlpha = bSourceValid ? SceneDepth : 0.0f;
-        }
-		OutColor = float4(OutputColor, OutputAlpha);
+		OutColor = float4(OutputColor, SceneColor.a);
 	}
 }

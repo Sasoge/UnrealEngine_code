@@ -1,10 +1,10 @@
 # 盒体光照独立输出总览：来源、提取与合成
 
-更新：2026-11-09（独立材质 AO、二分 AO 合成与风格化屏幕反射源）。原始总览基线：`e5bbb06`（材质自发光拆分）；本文调试编号已更新为分组后的公开索引，见[完整索引与旧编号对照](deferred-toon-debug-view-indices.md)。本文记录当前实现，不把规划中的拆分或历史方案当成现有能力。
+更新：2026-11-08（独立材质 AO 与最新二分 AO 合成）。原始总览基线：`e5bbb06`（材质自发光拆分），本次补充独立材质 AO；本文调试编号已更新为分组后的公开索引，见[完整索引与旧编号对照](deferred-toon-debug-view-indices.md)。本文记录当前实现，不把规划中的拆分或历史方案当成现有能力。
 
 本文中的“原生结果”指**当前修改版引擎实际参与渲染的结果**，包含已有的 Toon Shading Model、Shadow Channel 等改动，不等于未经修改的 Epic 引擎。
 
-2026-11-09 更新：用户确认进入反射阶段，新增可选的[风格化屏幕反射源](deferred-toon-reflection-screen-source.md)，继承盒体完成的源表面着色，仅由有效 Lumen 反射屏幕命中使用，GI 输入不替换。开发顺序与范围见[镜面反射风格化计划](deferred-toon-reflection-stylization-plan.md)。
+后续开发顺序（2026-11-05）：先完善主画面各分量的风格化与合成，再接入仅屏幕命中范围的反射风格化。范围、限制与待办见[镜面反射风格化计划](deferred-toon-reflection-stylization-plan.md)。
 
 ## 1. 已经拆出了什么
 
@@ -34,9 +34,8 @@
 | 材质自发光 | `ToonEmissive.rgb/a` | Base Pass，`GetMaterialEmissive(PixelMaterialInputs)` | 附加 MRT，继承原生深度／遮罩覆盖；abs(A)>0.5 为有效，abs(A)-1 为材质 AO | 90/91 |
 | 贴花反射接收覆盖 | `ToonReflectionDecalMask.r` | Base Pass 后、清除接收贴花 stencil 前，`FToonReflectionDecalPS` | 仅重绘带标签投射贴花的 Opacity，R8 / max 合并；与网格标签合并，不改原生反射输入 | 82 |
 | 自动综合遮蔽与二分 AO | 复用上述 AO 输入；另有自定义滤波／历史纹理 | `DeferredToon AO Stage ...`、`DeferredToonVolume` | 选择有效提供方，再滤波、时域处理和二分 | 50～54、42 |
-| 风格化屏幕反射源 | `DeferredToon.ReflectionSource` → `FPreviousViewInfo` | `DeferredToon ReflectionSource`，TAA/TSR 前复用盒体合成 | 排除环境镜面反射，RGB 为预曝光颜色，A 为有效线性深度；下一帧仅反射读取 | 正常画面开关对照；盒体调试期间暂停发布 |
 
-上表的资源均指 `FSceneTextures` 中的自定义资源，自动综合遮蔽历史和屏幕反射源除外。`ShadowBuffer`、`EffectiveLightBuffer` 等名称不是 UE 原本就提供的标准光照分层。
+上表的资源均指 `FSceneTextures` 中的自定义资源，最后一行除外。`ShadowBuffer`、`EffectiveLightBuffer` 等名称不是 UE 原本就提供的标准光照分层。
 
 ## 2. 关键源码入口与时序
 
