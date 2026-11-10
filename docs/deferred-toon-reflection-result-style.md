@@ -2,6 +2,27 @@
 
 日期：2026-11-09，更新于 2026-11-11。最新选择：**保留满意的五档外观，优化跳档与收敛速度**，见记录 05。已有资产不会自动切换模式或修改档数、颜色、模糊半径。二分模式也继续保留，其分类依据是接收表面 BRDF 之前的倒影内容亮度。
 
+## 兼容性修复：记录 06（2026-11-11）
+
+用户在更新后启动编辑器时遇到 `PCD3D_SM5 / FDeferredToonReflectionStabilizationPS` 编译失败：`X3500: array reference cannot be used as an l-value; not natively addressable`，同时报告嵌套循环 `X3511: forced to unroll loop, but unrolling failed`。
+
+原因是记录 05 的历史邻域采样在强制展开的循环中，用动态下标写 `TapWeights[Index]`、`TapBands[Index]`、`TapMetadata[Index]`。SM6 可以通过，FXC / SM5 拒绝这种写法。上一轮运行验证只覆盖 D3D12/SM6，漏掉了 SM5 编译路径；不是用户材质或五档参数错误。
+
+修复位于 `Engine/Shaders/Private/DeferredToonReflectionStabilization.usf`：将历史采样改为固定的 `(0,0)`、`(1,0)`、`(0,1)`、`(1,1)` 四次函数调用，返回独立的采样值、有效权重和整数元数据，再显式投票选择。取消动态向量写入及其强制展开循环。仍使用相同双线性权重、几何/颜色验证、相同票数与平局处理顺序；不改五档公式、三次换档确认、阈值、色相来源和 RT 布局。无需重编译 C++，启动时由 UE 重新编译修改的 Shader。
+
+本轮实测（960×540，普通 PIE 帧，隐藏离屏编辑器）：
+
+| 实际运行平台 | 场景 / 输出目录 | 结果 |
+| --- | --- | --- |
+| D3D11 / `PCD3D_SM5` | 可控天光 / `ReflectionAdaptiveSky-004849` | 全局 Shader 编译、启动、五档离散性、历史重置/恢复、曝光与 TSR、原生旁路均通过；静止变档像素旧算法 30.38～30.40，新算法 25.94。升/降亮度阶跃在第三张观测截图时剩余差异均低于 0.1%。 |
+| D3D12 / `PCD3D_SM6` | 城市 Lumen / `ReflectionAdaptiveCity-005153` | 相同回归通过；静止变档像素旧算法 525.64～557.38，新算法 489.94；停下后 633.52～640.58 → 590.42。保持五档，没有新增大范围颜色偏移。 |
+
+原生旁路截图平均误差分别为 0.008/255 和 0.374/255；均含不同采样时刻的原生变化。标量函数测试再次通过：2～8 档边界、连续升降三次确认、孤立扰动抑制、较大变化立即响应及 FP16 元数据编码。两份引擎日志无 Shader 编译错误、Fatal 或渲染 ensure；启动时仍有此前已记录的两条无定位 `LogAutomationTest: Condition failed`，不将它们算作此次图像回归通过项。
+
+验证脚本增加真实平台核验：`check_reflection_adaptive_images.py <输出目录> --engine-log <日志> --shader-platform PCD3D_SM5 --rhi D3D11`。它核对日志中的实际 Shader 平台、RHI、捕获目录和完成标记，而不是根据测试名字判断平台。SM6 使用 `PCD3D_SM6 / D3D12`。**`-indirectsplitsm5` 只是选择非 Lumen 天光测试场景，不能代替 `-d3d11 -sm5` 启动参数。** 日志分别为 `Project/test/Saved/Logs/ReflectionAdaptiveSM5Fix.log`、`ReflectionAdaptiveSM6Fix.log`，图像检查详情写入上述输出目录的 `adaptive-verification.json`。
+
+没有保存用户关卡或材质，没有启用 Computer Use；测试进程已退出。SM5 验证的是非 Lumen 路径，不意味着增加 Lumen 的 SM5 支持。接收面重投影的既有运动限制仍在，本次修复不宣称消除所有反射闪烁。
+
 ## 当前五档优化：实现记录 05
 
 针对 `HardBands` 的历史稳定算法，保持原有亮度分档公式、五档颜色、顶档亮度及当前帧色相。仍对已经完成的环境反射图像处理，不修改 Lumen 或 Surface Cache。二分模式继续走记录 04 的算法，不改变其明暗判定。

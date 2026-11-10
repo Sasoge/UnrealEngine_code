@@ -4,12 +4,21 @@ Reports both legacy brackets. Movement includes real image changes; only the
 stationary tail is a flicker metric. No claim about reflected-hit reprojection.
 """
 from pathlib import Path
+import argparse
 import json
-import sys
+import re
 import cv2
 import numpy as np
 
-root = Path(sys.argv[1])
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('root', type=Path)
+parser.add_argument('--engine-log', type=Path, help='Verify the actual runtime shader platform, not the fixture name')
+parser.add_argument('--shader-platform', choices=('PCD3D_SM5', 'PCD3D_SM6'))
+parser.add_argument('--rhi', choices=('D3D11', 'D3D12'))
+args = parser.parse_args()
+if bool(args.engine_log) != bool(args.shader_platform) or (args.rhi and not args.engine_log):
+    parser.error('--engine-log and --shader-platform must be supplied together; --rhi requires them')
+root = args.root
 
 
 def load(name, count, color=False):
@@ -28,6 +37,16 @@ def stats(a):
 
 
 report = {}
+if args.engine_log:
+    log = args.engine_log.read_text(encoding='utf-8-sig', errors='replace')
+    assert f'shaderplatform="{args.shader_platform}"' in log, 'Wrong shader platform: fixture flags do not select SM5/SM6'
+    if args.rhi:
+        assert f'rhiname="{args.rhi}"' in log, 'Wrong runtime RHI'
+    assert any(line.rstrip().endswith(root.name) for line in log.splitlines() if 'REFLECTION_TEMPORAL_OUTPUT:' in line), 'Log belongs to another capture'
+    assert 'REFLECTION_TEMPORAL_PASS:' in log, 'Capture did not finish'
+    assert 'REFLECTION_TEMPORAL_FAILED' not in log
+    assert not re.search(r'LogShaderCompilers: Error:|Fatal error:|Assertion failed:|Ensure condition failed:', log), 'Shader or engine failure in runtime log'
+    report['runtime'] = {'shader_platform': args.shader_platform, 'rhi': args.rhi, 'log': str(args.engine_log)}
 for mode in ('legacy', 'adaptive', 'legacy-repeat'):
     still = load(mode + '-static', 48)
     moving = load(mode + '-move-stop', 64)

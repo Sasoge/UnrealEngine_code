@@ -1,8 +1,11 @@
 """Five-band legacy/adaptive A/B, including post-motion and light-step settling.
 
 Run on /Game/CartoonStreet/Levels/Level_Day with -reflectioncity or on /Game/NewMap
-with -indirectsplitsm5 for controlled native sky. Uses ordinary PIE frames, no
-asset saves. Camera movement metrics include real motion, not just flicker.
+with -indirectsplitsm5 for controlled native sky. That flag only selects the
+fixture: use -d3d11 -sm5 for an actual SM5 compiler/runtime regression, or
+-d3d12 -sm6 for SM6. Pass the engine log and expected shader platform to the
+image checker to verify the runtime target. Uses ordinary PIE frames, no asset
+saves. Camera movement metrics include real motion, not just flicker.
 """
 from pathlib import Path
 
