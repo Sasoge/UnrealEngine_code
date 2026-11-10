@@ -20,6 +20,7 @@ Texture2D ReflectionHistoryGeometryTexture;
 uint bReflectionHistoryValid;
 float ReflectionTemporalWeight;
 float ReflectionHysteresis;
+uint bReflectionAdaptiveBands;
 
 #define REFLECTION_STABILIZATION_PASS 1
 #include "DeferredToonReflectionStyle.ush"
@@ -32,9 +33,11 @@ bool InsideReflectionView(float2 UV)
 // Receiver reprojection is NOT reflected-hit motion. Accept only nearby, similar
 // reflection colors and clamp scalar history tightly. Big changes use this frame.
 bool ReflectionPrevious(float2 UV, float DeviceZ, float3 Position, FGBufferData Surface,
-    float3 Color, float Current, float Steps, out float OldValue, out float OldBand, out float Confidence, out float Motion)
+    float3 Color, float Current, float Steps, out float OldValue, out float OldBand, out float Confidence, out float Motion,
+    out uint OldMetadata)
 {
     OldValue = Current; OldBand = 0; Confidence = 0; Motion = 0;
+    OldMetadata = 0u;
     if (bReflectionHistoryValid == 0 || DeviceZ <= 0) { return false; }
     const float2 Screen = (UV - View.ScreenPositionScaleBias.wz) / View.ScreenPositionScaleBias.xy;
     const float4 PrevClip = mul(float4(Screen, DeviceZ, 1), View.ClipToPrevClipWithAA);
@@ -60,8 +63,18 @@ bool ReflectionPrevious(float2 UV, float DeviceZ, float3 Position, FGBufferData 
     const float Tolerance = clamp(ConvertFromDeviceZ(DeviceZ) * 0.0005f, 0.25f, 2.0f);
     const float2 Pixel = HistoryUV * Input_Extent - 0.5f;
     const float2 Base = floor(Pixel), Fraction = frac(Pixel);
-    const float3 Chroma = Color / max(Color.r + Color.g + Color.b, 1e-6f);
+    // Near-black RGB has unreliable hue. Do not turn tiny dark-color changes
+    // into a history rejection solely by dividing by an almost-zero sum.
+    const float ChromaFloor = bReflectionAdaptiveBands != 0u ? 0.02f : 1e-6f;
+    const float3 Chroma = Color / max(Color.r + Color.g + Color.b, ChromaFloor);
+    // With little receiver motion, an isolated one-band excursion should reach
+    // the confirmation logic rather than rejecting history and jumping at once.
+    // Moving views keep the old strict limit: receiver motion is not hit motion.
+    const float ValueTolerance = bReflectionAdaptiveBands != 0u ? lerp(1.25f, 0.6f, saturate(Motion / 2.0f)) : 0.6f;
     float Sum = 0, BestWeight = -1;
+    float4 TapWeights = 0;
+    float4 TapBands = 0;
+    uint4 TapMetadata = 0u;
     [unroll] for (int Y = 0; Y < 2; ++Y)
     {
         [unroll] for (int X = 0; X < 2; ++X)
@@ -78,16 +91,84 @@ bool ReflectionPrevious(float2 UV, float DeviceZ, float3 Position, FGBufferData 
                 || abs(dot(Expected, Normal) - Geometry.w) > Tolerance) { continue; }
             const float OldLuminance = dot(Old.rgb, float3(0.2126f,0.7152f,0.0722f));
             const float Value = sqrt(saturate(OldLuminance / max(ReflectionBandRange, 0.0001f))) * Steps;
-            const float3 OldChroma = Old.rgb / max(Old.r + Old.g + Old.b, 1e-6f);
-            if (abs(Value - Current) > 0.6f || dot(OldChroma - Chroma, OldChroma - Chroma) > 0.04f) { continue; }
+            const float3 OldChroma = Old.rgb / max(Old.r + Old.g + Old.b, ChromaFloor);
+            if (abs(Value - Current) > ValueTolerance || dot(OldChroma - Chroma, OldChroma - Chroma) > 0.04f) { continue; }
             Sum += Weight * Value;
             Confidence += Weight;
-            if (Weight > BestWeight) { OldBand = fmod(Old.a, 16.0f); BestWeight = Weight; }
+            const uint Index = uint(Y * 2 + X);
+            TapWeights[Index] = Weight;
+            TapBands[Index] = float(DeferredToonReflectionBand(Old.a));
+            TapMetadata[Index] = uint(round(Old.a));
+            if (Weight > BestWeight) { OldBand = TapBands[Index]; BestWeight = Weight; OldMetadata = TapMetadata[Index]; }
         }
     }
     if (Confidence < 0.5f) { return false; }
+    if (bReflectionAdaptiveBands != 0u)
+    {
+        // Vote for a BAND rather than letting the largest bilinear tap alone
+        // choose it. Carry confirmation from the strongest tap of that band;
+        // never interpolate discrete counters or borrow them from another band.
+        float BestVote = -1.0f;
+        [unroll] for (uint I = 0u; I < 4u; ++I)
+        {
+            if (TapWeights[I] <= 0.0f) { continue; }
+            const float4 SameBand = 1.0f - step(0.5f, abs(TapBands - TapBands[I]));
+            const float Vote = dot(SameBand, TapWeights) + 0.0001f * TapWeights[I];
+            if (Vote > BestVote)
+            {
+                BestVote = Vote;
+                OldBand = TapBands[I];
+                OldMetadata = TapMetadata[I];
+            }
+        }
+    }
     OldValue = Sum / Confidence;
     return true;
+}
+
+void ResolveAdaptiveReflectionBand(float Current, float OldValue, float OldBand, uint OldMetadata,
+    float Confidence, float Motion, out float Stable, out float Band, out uint PendingMetadata)
+{
+    // Changes well above noise need a short response, not the same long EMA as
+    // a near-static pixel. New / invalid history is initialized by MainPS.
+    const float Delta = abs(Current - OldValue);
+    const float BaseWeight = ReflectionTemporalWeight * Confidence / (1.0f + 0.15f * Motion);
+    const float Fast = saturate((Delta - 0.08f) / 0.27f);
+    const float Weight = lerp(BaseWeight, min(BaseWeight, 0.2f), Fast);
+    Stable = lerp(Current, clamp(OldValue, Current - 0.35f, Current + 0.35f), Weight);
+    Band = OldBand;
+    PendingMetadata = 0u;
+    const float Candidate = floor(Current + 0.5f);
+    const float H = ReflectionHysteresis * saturate(1.0f - Motion / 24.0f);
+    if (H <= 0.0f)
+    {
+        Band = floor(Stable + 0.5f);
+        return;
+    }
+    if (Candidate == OldBand) { return; }
+    // Large, coherent changes settle this frame. Do not walk through every
+    // intermediate band or resurrect an old reflected silhouette.
+    if (abs(Candidate - OldBand) > 1.0f && Delta > 1.25f)
+    {
+        Band = Candidate;
+        Stable = Current;
+        return;
+    }
+    // Small changes must exceed a dead band and agree for three observations.
+    // A single excursion cannot change the output; an actual sustained step
+    // need not wait for the long EMA to cross the outer hysteresis threshold.
+    if (abs(Current - OldBand) > 0.5f + H)
+    {
+        const uint PreviousCandidate = (OldMetadata >> 5u) & 7u;
+        const uint PreviousCount = (OldMetadata >> 8u) & 3u;
+        const uint Count = PreviousCandidate == uint(Candidate) ? PreviousCount + 1u : 1u;
+        if (Count >= 3u)
+        {
+            Band = Candidate;
+            Stable = Current;
+        }
+        else { PendingMetadata = (uint(Candidate) << 5u) | (Count << 8u); }
+    }
 }
 
 void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition : SV_POSITION,
@@ -116,21 +197,31 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
     const float Range = max(ReflectionBandRange, 0.0001f);
     const float Current = sqrt(saturate(Luminance / Range)) * Steps;
     float OldValue, OldBand, Confidence, Motion;
-    const bool Accepted = ReflectionPrevious(UV, Z, P, Surface, Color, Current, Steps, OldValue, OldBand, Confidence, Motion);
+    uint OldMetadata;
+    const bool Accepted = ReflectionPrevious(UV, Z, P, Surface, Color, Current, Steps, OldValue, OldBand, Confidence, Motion, OldMetadata);
     float Stable = Current;
     float Band = floor(Current + 0.5f);
+    uint PendingMetadata = 0u;
     if (Accepted)
     {
-        const float Weight = ReflectionTemporalWeight * Confidence / (1.0f + 0.15f * Motion);
-        Stable = lerp(Current, clamp(OldValue, Current - 0.25f, Current + 0.25f), Weight);
-        Band = floor(Stable + 0.5f);
-        const float H = ReflectionHysteresis * saturate(1.0f - Motion / 24.0f);
-        if (abs(Stable - OldBand) <= 0.5f + H && abs(Current - OldBand) <= 0.5f + H * 1.5f)
+        if (bReflectionAdaptiveBands != 0u)
         {
-            Band = OldBand;
+            ResolveAdaptiveReflectionBand(Current, OldValue, OldBand, OldMetadata, Confidence, Motion, Stable, Band, PendingMetadata);
+        }
+        else
+        {
+            const float Weight = ReflectionTemporalWeight * Confidence / (1.0f + 0.15f * Motion);
+            Stable = lerp(Current, clamp(OldValue, Current - 0.25f, Current + 0.25f), Weight);
+            Band = floor(Stable + 0.5f);
+            const float H = ReflectionHysteresis * saturate(1.0f - Motion / 24.0f);
+            if (abs(Stable - OldBand) <= 0.5f + H && abs(Current - OldBand) <= 0.5f + H * 1.5f)
+            {
+                Band = OldBand;
+            }
         }
     }
     const float StableLuminance = Square(Stable / Steps) * Range;
     // Only brightness is accumulated; hue always comes from the CURRENT reflection.
-    OutState = float4(Color * (StableLuminance / OutputLuminance), clamp(Band, 0.0f, Steps) + (Accepted ? 16.0f : 0.0f));
+    const uint Metadata = uint(clamp(Band, 0.0f, Steps)) | (Accepted ? 16u : 0u) | PendingMetadata;
+    OutState = float4(Color * (StableLuminance / OutputLuminance), float(Metadata));
 }

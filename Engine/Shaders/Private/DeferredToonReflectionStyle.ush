@@ -4,6 +4,19 @@
 #define REFLECTION_STABILIZATION_PASS 0
 #endif
 
+// Integer metadata is exact in the half-float history alpha (maximum 1023).
+// bits 0..2: output band, bit 4: accepted history, bits 5..7: pending band,
+// bits 8..9: consecutive confirmations. Negative alpha remains invalid.
+uint DeferredToonReflectionBand(float Metadata)
+{
+    return uint(max(round(Metadata), 0.0f)) & 7u;
+}
+
+bool DeferredToonReflectionHistoryAccepted(float Metadata)
+{
+    return Metadata >= 0.0f && (uint(round(Metadata)) & 16u) != 0u;
+}
+
 float DeferredToonReflectionReceiverAt(float2 UV)
 {
     if (bOnlyTaggedReflections == 0u || bEmissiveAvailable == 0u) { return 1.0f; }
@@ -74,7 +87,7 @@ float3 StyleDeferredToonReflection(float2 UV, float3 NativePreExposed, float Sce
     {
         const float4 State = ReflectionStateTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
         if (State.a < 0) { return 0.0f; }
-        Band = fmod(State.a, 16.0f) / float(max(ReflectionBandCount, 2u) - 1u);
+        Band = float(DeferredToonReflectionBand(State.a)) / float(max(ReflectionBandCount, 2u) - 1u);
         if (ReflectionStyle == 2u)
         {
             const float3 Filtered = ReflectionFilteredColorTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rgb;

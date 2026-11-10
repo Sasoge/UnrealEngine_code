@@ -15,6 +15,9 @@ TAutoConsoleVariable<float> CVarReflectionTemporalWeight(
 TAutoConsoleVariable<float> CVarReflectionHysteresis(
     TEXT("r.Toon.DeferredVolumes.ReflectionHysteresis"), 0.12f,
     TEXT("Reflection band hysteresis half-width in one-band units (0-0.4). Retains a discrete band only while current observations support it."), ECVF_RenderThreadSafe);
+TAutoConsoleVariable<int32> CVarReflectionAdaptiveBands(
+    TEXT("r.Toon.DeferredVolumes.ReflectionAdaptiveBands"), 1,
+    TEXT("Adaptive Hard Bands stability: neighborhood band voting, short change confirmation and fast response to clear changes. 0 restores the legacy temporal algorithm for comparison. Does not change TwoTone."), ECVF_RenderThreadSafe);
 
 class FDeferredToonReflectionStabilizationPS : public FGlobalShader
 {
@@ -45,6 +48,7 @@ public:
         SHADER_PARAMETER(uint32, bReflectionHistoryValid)
         SHADER_PARAMETER(float, ReflectionTemporalWeight)
         SHADER_PARAMETER(float, ReflectionHysteresis)
+        SHADER_PARAMETER(uint32, bReflectionAdaptiveBands)
         RENDER_TARGET_BINDING_SLOTS()
     END_SHADER_PARAMETER_STRUCT()
 };
@@ -63,10 +67,11 @@ FRDGTextureRef AddDeferredToonReflectionStabilizationPass(FRDGBuilder& GraphBuil
         || !Textures.ToonIndirectSpecular || !HasBeenProduced(Textures.ToonIndirectSpecular)) { return nullptr; }
     const float Weight = FMath::Clamp(CVarReflectionTemporalWeight.GetValueOnRenderThread(), 0.0f, 0.95f);
     const float Hysteresis = FMath::Clamp(CVarReflectionHysteresis.GetValueOnRenderThread(), 0.0f, 0.4f);
+    const bool bAdaptiveBands = Volume.ReflectionStyle == 1u && CVarReflectionAdaptiveBands.GetValueOnRenderThread() != 0;
     if (Weight <= 0 && Hysteresis <= 0) { return nullptr; }
     static const IConsoleVariable* ScreenSource = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Lumen.ScreenTracingSource"));
     const FVector4f Settings(Volume.ReflectionDetailRadius, float(Volume.ReflectionBandCount), Volume.ReflectionBandRange,
-        Volume.bOnlyTaggedReflections ? 1.0f : 0.0f);
+        float((Volume.bOnlyTaggedReflections ? 1u : 0u) | (bAdaptiveBands ? 2u : 0u))); // Both switches invalidate history.
     const FVector4f TemporalSettings(Weight, Hysteresis, float(View.FinalPostProcessSettings.ReflectionMethod),
         float(View.FinalPostProcessSettings.DynamicGlobalIlluminationMethod));
     const int32 Source = ScreenSource ? ScreenSource->GetInt() : 0;
@@ -102,6 +107,7 @@ FRDGTextureRef AddDeferredToonReflectionStabilizationPass(FRDGBuilder& GraphBuil
     P->ReflectionHistoryGeometryTexture = History ? GraphBuilder.RegisterExternalTexture(History->Geometry) : Black;
     P->ReflectionTemporalWeight = Weight;
     P->ReflectionHysteresis = Hysteresis;
+    P->bReflectionAdaptiveBands = bAdaptiveBands;
     const FRDGTextureRef State = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(Input.Texture->Desc.Extent,
         PF_FloatRGBA, FClearValueBinding::None, TexCreate_ShaderResource | TexCreate_RenderTargetable), TEXT("DeferredToon.ReflectionState"));
     const FRDGTextureRef Geometry = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(Input.Texture->Desc.Extent,

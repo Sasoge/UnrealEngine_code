@@ -552,7 +552,7 @@ void MainPS(
     if (DebugView == 53u)
     {
         const bool Accepted = bReflectionStateAvailable != 0u
-            && ReflectionStateTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).a >= 16.0f;
+            && DeferredToonReflectionHistoryAccepted(ReflectionStateTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).a);
         OutColor = float4((Accepted ? 1.0f : 0.0f).xxx * PrimaryView.PreExposure, 1.0f);
         return;
     }
