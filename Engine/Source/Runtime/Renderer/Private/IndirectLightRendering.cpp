@@ -213,6 +213,7 @@ class FDiffuseIndirectCompositePS : public FGlobalShader
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, PassDebugOutput)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, ToonIndirectDiffuseOutput) // [DeferredToon]
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, ToonIndirectSpecularOutput) // [DeferredToon]
+		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, ToonReflectionClassifierOutput)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, ToonLumenDiffuseBeforeShortAOOutput) // [DeferredToon]
 
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float3>, OutOpaqueRoughRefractionSceneColor)
@@ -448,6 +449,7 @@ class FReflectionEnvironmentSkyLightingPS : public FGlobalShader
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, ToonSkyDiffuseOutput) // [DeferredToon]
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, ToonIndirectSpecularOutput) // [DeferredToon]
+		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, ToonReflectionClassifierOutput)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, ToonSkyDiffuseBeforeAOOutput) // [DeferredToon]
 		// Distance field AO parameters.
 		// TODO. FDFAOUpsampleParameters
@@ -1051,6 +1053,11 @@ void FDeferredShadingSceneRenderer::RenderDiffuseIndirectAndAmbientOcclusion(
                 FClearValueBinding::Transparent, TexCreate_ShaderResource | TexCreate_UAV),
             TEXT("DeferredToon.IndirectSpecular"));
         AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(SceneTextures.ToonIndirectSpecular), FVector4f(0, 0, 0, 0));
+        SceneTextures.ToonReflectionClassifier = GraphBuilder.CreateTexture(
+            FRDGTextureDesc::Create2D(SceneColorTexture->Desc.Extent, PF_FloatRGBA,
+                FClearValueBinding::None, TexCreate_ShaderResource | TexCreate_UAV),
+            TEXT("DeferredToon.ReflectionClassifier"));
+        AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(SceneTextures.ToonReflectionClassifier), FVector4f(0, 0, 0, -1));
 		// [DeferredToon] Shared frame storage; invalid sentinel also covers Lumen views.
 		SceneTextures.ToonSkyDiffuseBeforeAO = GraphBuilder.CreateTexture(
 			FRDGTextureDesc::Create2D(SceneColorTexture->Desc.Extent, PF_FloatRGBA,
@@ -1399,6 +1406,8 @@ void FDeferredShadingSceneRenderer::RenderDiffuseIndirectAndAmbientOcclusion(
 				? GraphBuilder.CreateUAV(SceneTextures.ToonIndirectDiffuse) : nullptr;
             PSParameters->ToonIndirectSpecularOutput = bExportToonDiffuse
                 ? GraphBuilder.CreateUAV(SceneTextures.ToonIndirectSpecular) : nullptr;
+            PSParameters->ToonReflectionClassifierOutput = bExportToonDiffuse
+                ? GraphBuilder.CreateUAV(SceneTextures.ToonReflectionClassifier) : nullptr;
 			PSParameters->ToonLumenDiffuseBeforeShortAOOutput = bExportShortAO
 				? GraphBuilder.CreateUAV(SceneTextures.ToonLumenDiffuseBeforeShortAO) : nullptr; // [DeferredToon]
 			PSParameters->Substrate = Substrate::BindSubstrateGlobalUniformParameters(View);
@@ -1991,6 +2000,8 @@ static void AddSkyReflectionPass(
     PermutationVector.Set<FReflectionEnvironmentSkyLightingPS::FToonExportSpecular>(bExportSpecular);
     PassParameters->PS.ToonIndirectSpecularOutput = bExportSpecular
         ? GraphBuilder.CreateUAV(SceneTextures.ToonIndirectSpecular) : nullptr;
+    PassParameters->PS.ToonReflectionClassifierOutput = bExportSpecular
+        ? GraphBuilder.CreateUAV(SceneTextures.ToonReflectionClassifier) : nullptr;
 	PassParameters->PS.ToonSkyDiffuseOutput = bExportSkyDiffuse
 		? GraphBuilder.CreateUAV(SceneTextures.ToonIndirectDiffuse) : nullptr;
 	PassParameters->PS.ToonSkyDiffuseBeforeAOOutput = bExportSkyDiffuse

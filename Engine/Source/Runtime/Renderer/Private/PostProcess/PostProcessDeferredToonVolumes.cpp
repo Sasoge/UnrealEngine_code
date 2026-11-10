@@ -303,6 +303,8 @@ namespace
 			SHADER_PARAMETER_RDG_TEXTURE(Texture2D, IndirectDiffuseTexture)
 			SHADER_PARAMETER(uint32, bIndirectDiffuseAvailable)
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, IndirectSpecularTexture)
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2D, ReflectionClassifierTexture)
+        SHADER_PARAMETER(uint32, bReflectionClassifierAvailable)
             SHADER_PARAMETER(uint32, bIndirectSpecularAvailable)
             SHADER_PARAMETER(uint32, bOverrideIndirectSpecular)
             SHADER_PARAMETER(uint32, bOnlyTaggedReflections)
@@ -519,6 +521,9 @@ namespace
         const FRDGTextureRef IndirectSpecularTexture = View.GetSceneTextures().ToonIndirectSpecular;
         PassParameters->bIndirectSpecularAvailable = IndirectSpecularTexture && HasBeenProduced(IndirectSpecularTexture) ? 1u : 0u;
         PassParameters->IndirectSpecularTexture = PassParameters->bIndirectSpecularAvailable ? IndirectSpecularTexture : GSystemTextures.GetBlackDummy(GraphBuilder);
+        const FRDGTextureRef Classifier = View.GetSceneTextures().ToonReflectionClassifier;
+        PassParameters->bReflectionClassifierAvailable = Classifier && HasBeenProduced(Classifier);
+        PassParameters->ReflectionClassifierTexture = PassParameters->bReflectionClassifierAvailable ? Classifier : GSystemTextures.GetBlackDummy(GraphBuilder);
         // [DeferredToon] Missing exports retain the native residual, never synthesize a band.
         PassParameters->bSpecularAvailable = View.GetSceneTextures().SpecularBuffer && HasBeenProduced(View.GetSceneTextures().SpecularBuffer) ? 1u : 0u;
         PassParameters->DirectSpecularStyle = Volume.DirectSpecularStyle;

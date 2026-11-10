@@ -30,6 +30,7 @@
 | 普通天光 AO 前漫反射＋综合遮蔽 | `ToonSkyDiffuseBeforeAO.rgb/a` | `SkyLightDiffuse` 的可选输出，在 `ReflectionEnvironmentAndSky` 导出 | RGB 保存去局部 AO 的天光，A 保存综合可见度 | 60/61/62 |
 | Lumen 短程 AO 前漫反射＋短程遮蔽 | `ToonLumenDiffuseBeforeShortAO.rgb/a` | `DiffuseIndirectComposite` 的短程 AO 应用位置 | RGB 在乘 AO 前保存，A 解码原生 `ShortRangeAOTexture` | 70/71/72 |
 | 环境镜面反射 | `ToonIndirectSpecular.rgb/a` | Lumen 合成中的 `IndirectLighting.Specular`，或 `ReflectionEnvironmentAndSky` 中的 `ReflectionEnvironment(...)` | 按实际渲染路径导出最终镜面分量，写 UAV | 80/81 |
+| 倒影明暗判定 / 接收表面响应 | `ToonReflectionClassifier.a/rgb` | 上述环境镜面合成中，乘接收表面 EnvBRDF 之前 | A 是预曝光内容亮度，RGB 是无预曝光 EnvBRDF；A=-1 无效。用于二分，防止 Fresnel 误切明暗；非独立光照层 | 84 查看选区 |
 | 材质 AO | `abs(ToonEmissive.a) - 1` | Base Pass，`GetMaterialAmbientOcclusion(PixelMaterialInputs)` | 复用已有 Alpha，不从 GI 亮度反推；原生 GI 中的材质 AO 保留 | 14/15/16 |
 | 材质自发光 | `ToonEmissive.rgb/a` | Base Pass，`GetMaterialEmissive(PixelMaterialInputs)` | 附加 MRT，继承原生深度／遮罩覆盖；abs(A)>0.5 为有效，abs(A)-1 为材质 AO | 90/91 |
 | 贴花反射接收覆盖 | `ToonReflectionDecalMask.r` | Base Pass 后、清除接收贴花 stencil 前，`FToonReflectionDecalPS` | 仅重绘带标签投射贴花的 Opacity，R8 / max 合并；与网格标签合并，不改原生反射输入 | 82 |
@@ -234,6 +235,7 @@ MRT 写入继承实际深度测试、Opacity Mask 和材质求值，支持已验
 | `ShadowBuffer` | R16F | 无曝光 | 遮挡量累积，预览通常饱和 |
 | `SpecularBuffer` | RGBA16F | RGB 有预曝光，A 无 | RGB 加法，A 最大朝向 |
 | `ToonIndirectDiffuse`、`ToonIndirectSpecular` | RGBA16F | RGB 有预曝光，A 无 | A=1 有效，A=0 缺失 |
+| `ToonReflectionClassifier` | RGBA16F | RGB 无预曝光，A 有 | RGB=接收表面 EnvBRDF，A=乘法前亮度；A=-1 无效。清漆二分回退原生 |
 | `ToonEmissive` | RGBA16F | RGB 有预曝光，A 无 | abs(A)=1+材质AO 有效，A<0 接收反射标签，A=0 缺失 |
 | `ToonSkyDiffuseBeforeAO`、`ToonLumenDiffuseBeforeShortAO` | RGBA16F | RGB 有预曝光，A 无 | A 为可见度；-1 缺失，0 仍有效 |
 

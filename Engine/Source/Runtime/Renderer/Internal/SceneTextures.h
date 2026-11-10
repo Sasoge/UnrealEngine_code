@@ -168,6 +168,8 @@ struct FSceneTextures : public FMinimalSceneTextures
 	FRDGTextureRef ToonIndirectDiffuse{};
 	// [DeferredToon] Native indirect specular only; pre-exposed RGB, A coverage.
 	FRDGTextureRef ToonIndirectSpecular{};
+	// RGB: receiver EnvBRDF; A: pre-BRDF pre-exposed luminance, -1 = unsupported.
+	FRDGTextureRef ToonReflectionClassifier{};
     FRDGTextureRef ToonEmissive{}; // Pre-exposed material emission, A=coverage.
 	FRDGTextureRef ToonReflectionDecalMask{}; // Optional R8 tagged-decal coverage; black outside decals.
 	// [DeferredToon] Sky-only split: pre-exposed RGB before AO, A visibility; -1 invalid.

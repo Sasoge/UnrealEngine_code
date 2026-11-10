@@ -123,6 +123,7 @@ if two_tone:
         ('mask-a', 1, lambda: debug(84), False),
         ('color-b', 1, lambda: (debug(83), set_values(reflection_dark_color=dark_b)), False),
         ('mask-b', 1, lambda: debug(84), False),
+        ('dark-response', 1, lambda: (debug(83), set_values(reflection_two_tone_threshold=16376, reflection_dark_color=unreal.LinearColor(1, 1, 1, 1))), False),
         ('reference', 1, lambda: (debug(83), set_values(reflection_two_tone_threshold=.0001)), False),
         ('raised-threshold', 1, lambda: (debug(84), set_values(reflection_two_tone_threshold=.2)), False),
         ('color-a-stable', 1, lambda: (debug(83), stable(True), set_values(reflection_two_tone_threshold=.1, reflection_dark_color=dark_a)), False),

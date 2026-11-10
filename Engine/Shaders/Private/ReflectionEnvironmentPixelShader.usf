@@ -129,8 +129,9 @@ float4 CompositeReflections(float4 ReflectionInput, float2 BufferUV, float InRou
 	return Lighting;
 }
 
-float3 ReflectionEnvironment(FGBufferData GBuffer, float AmbientOcclusion, float2 BufferUV, float2 ScreenPosition, float4 SvPosition, float3 BentNormal, float3 SpecularColor, uint ShadingModelID)
+float3 ReflectionEnvironment(FGBufferData GBuffer, float AmbientOcclusion, float2 BufferUV, float2 ScreenPosition, float4 SvPosition, float3 BentNormal, float3 SpecularColor, uint ShadingModelID, out float4 ToonClassifier)
 {
+	ToonClassifier = float4(0, 0, 0, -1);
 	float4 Color = float4(0, 0, 0, 1);
 
 	float IndirectIrradiance = GBuffer.IndirectIrradiance;
@@ -270,10 +271,12 @@ float3 ReflectionEnvironment(FGBufferData GBuffer, float AmbientOcclusion, float
 	else
 	{
 		#if USE_ENERGY_CONSERVATION
-		Color.rgb *= EnergyTerms.E;
+        const float3 ReceiverBRDF = EnergyTerms.E;
 		#else
-		Color.rgb *= EnvBRDF( SpecularColor, GBuffer.Roughness, NoV );
+        const float3 ReceiverBRDF = EnvBRDF(SpecularColor, GBuffer.Roughness, NoV);
 		#endif
+        ToonClassifier = float4(ReceiverBRDF, dot(-min(-Color.rgb, 0.0f), float3(0.2126f, 0.7152f, 0.0722f)));
+        Color.rgb *= ReceiverBRDF;
 	}
 	//**
     //Customize Path Start
@@ -403,6 +406,7 @@ FLumenReflectionOnlyOutput GetLumenReflectionOnly(
 
 #if TOON_EXPORT_INDIRECT_SPECULAR
 RWTexture2D<float4> ToonIndirectSpecularOutput;
+RWTexture2D<float4> ToonReflectionClassifierOutput;
 #endif
 
 // [DeferredToon] Same texture contract as the Lumen diffuse provider.
@@ -596,6 +600,7 @@ void ReflectionEnvironmentSkyLighting(
         && !UseSubsurfaceProfile(ShadingModelID) && ShadingModelID != SHADINGMODELID_SINGLELAYERWATER;
     // Valid zero includes the custom Toon model's intentional suppression.
     ToonIndirectSpecularOutput[PixelPos] = float4(0, 0, 0, bToonSpecularValid ? 1.0f : 0.0f);
+    ToonReflectionClassifierOutput[PixelPos] = float4(0, 0, 0, -1);
     #endif
 
 	float3 DiffuseColor = GBuffer.DiffuseColor;
@@ -670,10 +675,12 @@ void ReflectionEnvironmentSkyLighting(
 	else if (!bUnlitMaterial && ShadingModelID != SHADINGMODELID_HAIR)
 	//////////////////////end//////////////////////////
 	{
-        const float3 NativeIndirectSpecular = ReflectionEnvironment(GBuffer, AmbientOcclusion, BufferUV, ScreenPosition, SvPosition, BentNormal, SpecularColor, ShadingModelID);
+        float4 ToonClassifier;
+        const float3 NativeIndirectSpecular = ReflectionEnvironment(GBuffer, AmbientOcclusion, BufferUV, ScreenPosition, SvPosition, BentNormal, SpecularColor, ShadingModelID, ToonClassifier);
         OutColor.xyz += NativeIndirectSpecular;
         #if TOON_EXPORT_INDIRECT_SPECULAR
         ToonIndirectSpecularOutput[PixelPos] = bToonSpecularValid ? float4(NativeIndirectSpecular, 1.0f) : 0.0f;
+        ToonReflectionClassifierOutput[PixelPos] = bToonSpecularValid ? ToonClassifier : float4(0, 0, 0, -1);
         #endif
 	}
 

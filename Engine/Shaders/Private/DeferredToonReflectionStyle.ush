@@ -13,8 +13,17 @@ float DeferredToonReflectionReceiverAt(float2 UV)
         saturate(ReflectionDecalMaskTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r));
 }
 
-float3 FilterDeferredToonReflection(float2 UV, float3 Center, float CenterDepth, FGBufferData CenterSurface)
+// Alpha is content luminance before receiver BRDF, not reflection validity.
+float4 GetDeferredToonReflectionClassifier(float2 UV)
 {
+    return ReflectionStyle == 2u && bReflectionClassifierAvailable != 0u
+        ? ReflectionClassifierTexture.SampleLevel(GlobalPointClampedSampler, UV, 0) : float4(0, 0, 0, -1);
+}
+
+float3 FilterDeferredToonReflection(float2 UV, float3 Center, float CenterDepth, FGBufferData CenterSurface, out float ContentLuminance)
+{
+    ContentLuminance = max(GetDeferredToonReflectionClassifier(UV).a, 0.0f) * PrimaryView.OneOverPreExposure;
+    float ContentSum = ContentLuminance;
     if (ReflectionDetailRadius <= 0.0f || max3(Center.r, Center.g, Center.b) <= 0.000001f) { return Center; }
     float3 Sum = Center;
     float WeightSum = 1.0f;
@@ -37,6 +46,8 @@ float3 FilterDeferredToonReflection(float2 UV, float3 Center, float CenterDepth,
             const FGBufferData Surface = GetGBufferData(SampleUV);
             if (dot(Surface.WorldNormal, CenterSurface.WorldNormal) < 0.85f
                 || abs(Surface.Roughness - CenterSurface.Roughness) > 0.15f) { continue; }
+            const float4 Classifier = GetDeferredToonReflectionClassifier(SampleUV);
+            if (ReflectionStyle == 2u && Classifier.a < 0.0f) { continue; }
             const float3 Color = max(Sample.rgb, 0.0f) * PrimaryView.OneOverPreExposure;
             const float3 Largest = max(Center, Color);
             const float Scale = max(max3(Largest.r, Largest.g, Largest.b), 0.02f);
@@ -44,9 +55,11 @@ float3 FilterDeferredToonReflection(float2 UV, float3 Center, float CenterDepth,
             // Color edges are only an image-space approximation of reflected edges.
             const float Weight = exp2(-0.5f * float(X * X + Y * Y) - 8.0f * dot(Difference, Difference)) * ReceiverWeight;
             Sum += Color * Weight;
+            ContentSum += max(Classifier.a, 0.0f) * PrimaryView.OneOverPreExposure * Weight;
             WeightSum += Weight;
         }
     }
+    ContentLuminance = ContentSum / WeightSum;
     return Sum / WeightSum;
 }
 
@@ -55,6 +68,8 @@ float3 StyleDeferredToonReflection(float2 UV, float3 NativePreExposed, float Sce
 {
     Band = 0.0f;
     if (ReflectionStyle == 0u) { return NativePreExposed; }
+    const float4 Classifier = GetDeferredToonReflectionClassifier(UV);
+    if (ReflectionStyle == 2u && Classifier.a < 0.0f) { return NativePreExposed; }
     if (bReflectionStateAvailable != 0u)
     {
         const float4 State = ReflectionStateTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
@@ -64,15 +79,16 @@ float3 StyleDeferredToonReflection(float2 UV, float3 NativePreExposed, float Sce
         {
             const float3 Filtered = ReflectionFilteredColorTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rgb;
             if (dot(Filtered, float3(0.2126f,0.7152f,0.0722f)) <= 1e-6f) { return 0.0f; }
-            return (Band > 0.5f ? Filtered : ReflectionDarkColor.rgb) * PrimaryView.PreExposure;
+            return (Band > 0.5f ? Filtered : ReflectionDarkColor.rgb * max(Classifier.rgb, 0.0f)) * PrimaryView.PreExposure;
         }
         const float Y = dot(State.rgb, float3(0.2126f,0.7152f,0.0722f));
         return State.rgb * (Band * Band * max(ReflectionBandRange, 0.0001f) / max(Y, 1e-6f)) * PrimaryView.PreExposure;
     }
     const float3 Center = max(NativePreExposed, 0.0f) * PrimaryView.OneOverPreExposure;
     if (max3(Center.r, Center.g, Center.b) <= 0.000001f) { return 0.0f; }
-    const float3 Filtered = FilterDeferredToonReflection(UV, Center, SceneDepth, Surface);
-    const float Luminance = dot(Filtered, float3(0.2126f, 0.7152f, 0.0722f));
+    float ContentLuminance;
+    const float3 Filtered = FilterDeferredToonReflection(UV, Center, SceneDepth, Surface, ContentLuminance);
+    const float Luminance = ReflectionStyle == 2u ? ContentLuminance : dot(Filtered, float3(0.2126f, 0.7152f, 0.0722f));
     const float Steps = float(max(ReflectionBandCount, 2u) - 1u);
     const float Range = max(ReflectionBandRange, 0.0001f);
     // More resolution for dark colors than uniform linear-HDR intervals. RGB
@@ -81,7 +97,7 @@ float3 StyleDeferredToonReflection(float2 UV, float3 NativePreExposed, float Sce
     if (ReflectionStyle == 2u)
     {
         if (Luminance <= 1e-6f) { return 0.0f; }
-        return (Band > 0.5f ? Filtered : ReflectionDarkColor.rgb) * PrimaryView.PreExposure;
+        return (Band > 0.5f ? Filtered : ReflectionDarkColor.rgb * max(Classifier.rgb, 0.0f)) * PrimaryView.PreExposure;
     }
     const float TargetLuminance = Band * Band * Range;
     return Filtered * (TargetLuminance / max(Luminance, 0.000001f)) * PrimaryView.PreExposure;

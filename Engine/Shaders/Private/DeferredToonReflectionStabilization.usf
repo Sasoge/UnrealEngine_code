@@ -5,10 +5,13 @@
 
 SCREEN_PASS_TEXTURE_VIEWPORT(Input)
 Texture2D IndirectSpecularTexture;
+Texture2D ReflectionClassifierTexture;
+uint bReflectionClassifierAvailable;
 Texture2D EmissiveTexture;
 Texture2D ReflectionDecalMaskTexture;
 uint bEmissiveAvailable;
 uint bOnlyTaggedReflections;
+uint ReflectionStyle;
 float ReflectionDetailRadius;
 uint ReflectionBandCount;
 float ReflectionBandRange;
@@ -100,11 +103,15 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
     const FGBufferData Surface = GetGBufferData(UV);
     const float3 P = SvPositionToTranslatedWorld(float4(SvPosition.xy, Z, 1));
     OutGeometry = float4(Surface.WorldNormal * (1.0f + Surface.Roughness), dot(P, Surface.WorldNormal));
-    const float3 Color = FilterDeferredToonReflection(UV, max(Raw.rgb, 0.0f) * PrimaryView.OneOverPreExposure, ConvertFromDeviceZ(Z), Surface);
+    const float4 Classifier = GetDeferredToonReflectionClassifier(UV);
+    if (ReflectionStyle == 2u && Classifier.a < 0.0f) { return; }
+    float ContentLuminance;
+    const float3 Color = FilterDeferredToonReflection(UV, max(Raw.rgb, 0.0f) * PrimaryView.OneOverPreExposure, ConvertFromDeviceZ(Z), Surface, ContentLuminance);
     OutFilteredColor = float4(Color, 1.0f);
-    const float Luminance = dot(Color, float3(0.2126f,0.7152f,0.0722f));
+    const float OutputLuminance = dot(Color, float3(0.2126f,0.7152f,0.0722f));
+    const float Luminance = ReflectionStyle == 2u ? ContentLuminance : OutputLuminance;
     // Never resurrect a missing/zero reflection from history.
-    if (Luminance <= 1e-6f) { OutState = 0; return; }
+    if (Luminance <= 1e-6f || OutputLuminance <= 1e-6f) { OutState = 0; return; }
     const float Steps = float(max(ReflectionBandCount, 2u) - 1u);
     const float Range = max(ReflectionBandRange, 0.0001f);
     const float Current = sqrt(saturate(Luminance / Range)) * Steps;
@@ -125,5 +132,5 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
     }
     const float StableLuminance = Square(Stable / Steps) * Range;
     // Only brightness is accumulated; hue always comes from the CURRENT reflection.
-    OutState = float4(Color * (StableLuminance / Luminance), clamp(Band, 0.0f, Steps) + (Accepted ? 16.0f : 0.0f));
+    OutState = float4(Color * (StableLuminance / OutputLuminance), clamp(Band, 0.0f, Steps) + (Accepted ? 16.0f : 0.0f));
 }

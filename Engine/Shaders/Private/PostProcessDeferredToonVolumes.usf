@@ -55,6 +55,8 @@ float DirectSpecularIntensity;
 Texture2D IndirectDiffuseTexture;
 uint bIndirectDiffuseAvailable;
 Texture2D IndirectSpecularTexture;
+Texture2D ReflectionClassifierTexture;
+uint bReflectionClassifierAvailable;
 uint bIndirectSpecularAvailable;
 uint bOverrideIndirectSpecular;
 uint bOnlyTaggedReflections;

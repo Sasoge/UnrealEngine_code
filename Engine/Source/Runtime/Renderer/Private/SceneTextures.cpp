@@ -982,6 +982,7 @@ TArray<FRDGTextureRef> FSceneTextures::EnumerateSceneTextures() const
 	AddTextureIfNonNull(EffectiveLightBuffer, Results); // [DeferredToon]
 	AddTextureIfNonNull(ToonIndirectDiffuse, Results); // [DeferredToon]
 	AddTextureIfNonNull(ToonIndirectSpecular, Results); // [DeferredToon]
+	AddTextureIfNonNull(ToonReflectionClassifier, Results);
     AddTextureIfNonNull(ToonEmissive, Results);
 	AddTextureIfNonNull(ToonReflectionDecalMask, Results);
 	AddTextureIfNonNull(ToonSkyDiffuseBeforeAO, Results); // [DeferredToon]

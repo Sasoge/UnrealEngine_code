@@ -32,6 +32,7 @@ def interior(m):
 
 
 ref = image('reference')
+response = image('dark-response')
 valid = ref.max(2) > .005
 lit, lit_b, lit_stable = mask('mask-a'), mask('mask-b'), mask('mask-a-stable')
 assert lit.sum() > 500 and (valid & ~lit).sum() > 500, 'Both classes must be exercised'
@@ -45,11 +46,11 @@ for suffix, lit_mask, reference in [('', lit, ref), ('-stable', lit_stable, imag
     report['original_lit_rgb_error_255' + suffix] = error
     assert error < 3, (suffix, error)
     selected = interior(valid & ~lit_mask)
-    error = float(np.abs(a[selected] - np.array([.03, .05, .08])).mean() * 255)
+    error = float(np.abs(a[selected] - response[selected] * np.array([.03, .05, .08])).mean() * 255)
     report['authored_dark_rgb_error_255' + suffix] = error
     assert error < 1.5, (suffix, error)
 selected = interior(valid & ~lit_b)
-report['changed_dark_rgb_error_255'] = float(np.abs(image('color-b')[selected] - np.array([.08, .02, .04])).mean() * 255)
+report['changed_dark_rgb_error_255'] = float(np.abs(image('color-b')[selected] - response[selected] * np.array([.08, .02, .04])).mean() * 255)
 assert report['changed_dark_rgb_error_255'] < 1.5, report
 selected = interior(lit & lit_b)
 assert np.abs(image('color-a')[selected] - image('color-b')[selected]).mean() * 255 < 3

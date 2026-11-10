@@ -227,8 +227,9 @@ float3 MixSpecularAndRoughReflections(float InRoughness, bool bHasBackfaceDiffus
 	return AddContrastAndSpecularScale(Lighting);
 }
 
-float3 CombineRoughSpecular(FGBufferData GBuffer, bool bHasBackfaceDiffuse, float NoV, float4 RayTracedReflections, float3 RoughReflections, float3 SpecularColor, float3 EnvBRDF)
+float3 CombineRoughSpecular(FGBufferData GBuffer, bool bHasBackfaceDiffuse, float NoV, float4 RayTracedReflections, float3 RoughReflections, float3 SpecularColor, float3 EnvBRDF, out float3 BeforeReceiverBRDF)
 {
+	BeforeReceiverBRDF = 0;
 	float3 Lighting;
 	
 	if (GBuffer.ShadingModelID == SHADINGMODELID_CLEAR_COAT)
@@ -237,7 +238,8 @@ float3 CombineRoughSpecular(FGBufferData GBuffer, bool bHasBackfaceDiffuse, floa
 	}
 	else
 	{
-		Lighting = MixSpecularAndRoughReflections(GBuffer.Roughness, bHasBackfaceDiffuse, RayTracedReflections, RoughReflections) * EnvBRDF;
+		BeforeReceiverBRDF = MixSpecularAndRoughReflections(GBuffer.Roughness, bHasBackfaceDiffuse, RayTracedReflections, RoughReflections);
+		Lighting = BeforeReceiverBRDF * EnvBRDF;
 	}
 	return Lighting;
 }
@@ -348,6 +350,7 @@ FSubstrateDeferredLighting SubstrateIndirectLighting(
 #if TOON_EXPORT_INDIRECT_DIFFUSE
 RWTexture2D<float4> ToonIndirectDiffuseOutput;
 RWTexture2D<float4> ToonIndirectSpecularOutput;
+RWTexture2D<float4> ToonReflectionClassifierOutput;
 // [DeferredToon] Only the separate Lumen short-range term is removed; GI remains.
 #if DIM_APPLY_DIFFUSE_INDIRECT == DIM_APPLY_DIFFUSE_INDIRECT_SCREEN_PROBE_GATHER && DIM_SCREEN_BENT_NORMAL_MODE > 0
 RWTexture2D<float4> ToonLumenDiffuseBeforeShortAOOutput;
@@ -407,6 +410,7 @@ void MainPS(
 		FDirectLighting IndirectLighting = (FDirectLighting)0;
 		// [DeferredToon] Capture before multiplying native multibounce AO, not by division.
 		float3 ToonDiffuseBeforeShortAO = 0;
+		float4 ToonReflectionClassifier = float4(0, 0, 0, -1);
 
 		if (IsValid(Material))
 		{
@@ -647,12 +651,22 @@ void MainPS(
 				//////////////////////////////////end///////////////////////
 				IndirectLighting.Transmission = 0;
 
+				float3 ReflectionBeforeReceiverBRDF = 0;
 				#if DIM_APPLY_DIFFUSE_INDIRECT == DIM_APPLY_DIFFUSE_INDIRECT_SCREEN_PROBE_GATHER
 					RoughSpecularIndirectLighting *= Occlusion.SpecularOcclusion;
-					IndirectLighting.Specular = CombineRoughSpecular(GBuffer, HasBackfaceDiffuse(Material), NoV, SpecularIndirectLighting, RoughSpecularIndirectLighting, SpecularColor, EnvBRDFValue);
+					IndirectLighting.Specular = CombineRoughSpecular(GBuffer, HasBackfaceDiffuse(Material), NoV, SpecularIndirectLighting, RoughSpecularIndirectLighting, SpecularColor, EnvBRDFValue, ReflectionBeforeReceiverBRDF);
 				#else
-					IndirectLighting.Specular = AddContrastAndSpecularScale(SpecularIndirectLighting.xyz) * EnvBRDFValue;
+					ReflectionBeforeReceiverBRDF = AddContrastAndSpecularScale(SpecularIndirectLighting.xyz);
+					IndirectLighting.Specular = ReflectionBeforeReceiverBRDF * EnvBRDFValue;
 				#endif
+                // Classify the reflected content before receiver Fresnel/F0. Do not
+                // divide the final reflection by a potentially zero material weight.
+                // Clear coat combines two lobes and has no single receiver response.
+                if (GBuffer.ShadingModelID != SHADINGMODELID_CLEAR_COAT)
+                {
+                    ToonReflectionClassifier = float4(EnvBRDFValue,
+                        dot(max(ReflectionBeforeReceiverBRDF, 0.0f), float3(0.2126f, 0.7152f, 0.0722f)));
+                }
 			}
 			}
 			#endif // SUBTRATE_GBUFFER_FORMAT==1
@@ -694,6 +708,8 @@ void MainPS(
             && Material.GBufferData.ShadingModelID != SHADINGMODELID_SINGLELAYERWATER;
         ToonIndirectSpecularOutput[PixelPos] = bToonSpecularValid
             ? float4(IndirectLighting.Specular, 1.0f) : 0.0f;
+        ToonReflectionClassifierOutput[PixelPos] = bToonSpecularValid && Material.GBufferData.ShadingModelID != SHADINGMODELID_TOON
+            ? ToonReflectionClassifier : float4(0, 0, 0, -1);
         #endif
 		FLightAccumulator LightAccumulator = (FLightAccumulator)0;
 		LightAccumulator_Add(

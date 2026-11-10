@@ -30,10 +30,13 @@ public:
         SHADER_PARAMETER_STRUCT(FScreenPassTextureViewportParameters, Input)
         SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneTextureUniformParameters, SceneTextures)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, IndirectSpecularTexture)
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2D, ReflectionClassifierTexture)
+        SHADER_PARAMETER(uint32, bReflectionClassifierAvailable)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, EmissiveTexture)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, ReflectionDecalMaskTexture)
         SHADER_PARAMETER(uint32, bEmissiveAvailable)
         SHADER_PARAMETER(uint32, bOnlyTaggedReflections)
+        SHADER_PARAMETER(uint32, ReflectionStyle)
         SHADER_PARAMETER(float, ReflectionDetailRadius)
         SHADER_PARAMETER(uint32, ReflectionBandCount)
         SHADER_PARAMETER(float, ReflectionBandRange)
@@ -83,6 +86,9 @@ FRDGTextureRef AddDeferredToonReflectionStabilizationPass(FRDGBuilder& GraphBuil
     P->Input = GetScreenPassTextureViewportParameters(Viewport);
     P->SceneTextures = SceneTextures;
     P->IndirectSpecularTexture = Textures.ToonIndirectSpecular;
+    P->bReflectionClassifierAvailable = Textures.ToonReflectionClassifier && HasBeenProduced(Textures.ToonReflectionClassifier);
+    P->ReflectionClassifierTexture = P->bReflectionClassifierAvailable ? Textures.ToonReflectionClassifier : Black;
+    P->ReflectionStyle = Volume.ReflectionStyle;
     P->bEmissiveAvailable = Textures.ToonEmissive && HasBeenProduced(Textures.ToonEmissive);
     P->EmissiveTexture = P->bEmissiveAvailable ? Textures.ToonEmissive : Black;
     P->bOnlyTaggedReflections = Volume.bOnlyTaggedReflections;
