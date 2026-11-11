@@ -1,0 +1,120 @@
+#include "Common.ush"
+#include "DeferredShadingCommon.ush"
+#include "PostProcessCommon.ush"
+#include "ScreenPass.ush"
+
+SCREEN_PASS_TEXTURE_VIEWPORT(Input)
+Texture2D SceneColorTexture;
+Texture2D OutlineFeaturesTexture;
+Texture2D OutlineMaskTexture;
+StructuredBuffer<float4> OutlineStyleBuffer;
+uint OutlineStyleCount;
+uint OutlineDebugView;
+float2 RenderToDisplayScale;
+
+bool Inside(float2 UV)
+{
+    return all(UV >= Input_UVViewportBilinearMin) && all(UV <= Input_UVViewportBilinearMax);
+}
+
+float InverseDepth(float2 UV)
+{
+    float DeviceZ = SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
+    return DeviceZ > 0.0 ? rcp(max(ConvertFromDeviceZ(DeviceZ), 0.001)) : 0.0;
+}
+
+// Reciprocal depth is affine on a perspective-projected plane. Estimate its slope
+// from the less discontinuous side. Same-sign jumps have no plane slope support:
+// this is important for thin foreground poles with background on both sides.
+float DepthDiscontinuity(float Center, float Neighbor, float Opposite, bool HasOpposite)
+{
+    float D = Neighbor - Center;
+    float O = Opposite - Center;
+    float Slope = HasOpposite && D * O < 0.0 ? min(abs(D), abs(O)) : 0.0;
+    return max(abs(D) - 1.5 * Slope, 0.0) / max(Center, 1e-7);
+}
+
+float2 Edges(float2 UV, float4 CenterFeature, float4 Style)
+{
+    float CenterDepth = InverseDepth(UV);
+    if (CenterFeature.a < 0.5 || CenterDepth <= 0.0) { return 0.0; }
+    float2 Result = 0.0;
+    // Point samples on the render grid; fractional coverage handles display-pixel
+    // widths below a render pixel. No final-scene RGB or material normals are used.
+    static const int2 Directions[8] = {
+        int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1),
+        int2(1, 1), int2(-1, -1), int2(1, -1), int2(-1, 1)
+    };
+    [loop] for (int Direction = 0; Direction < 8; ++Direction)
+    {
+        float2 Axis = float2(Directions[Direction]);
+        float DisplayStep = length(Axis / max(RenderToDisplayScale, 0.01));
+        [loop] for (int Radius = 1; Radius <= 3; ++Radius)
+        {
+            float2 Coverage = saturate((float2(Style.x, Style.x * 0.5) / DisplayStep) - float(Radius - 1));
+            if (max(Coverage.x, Coverage.y) <= 0.0) { break; }
+            float2 NeighborUV = UV + Axis * float(Radius) * Input_ExtentInverse;
+            float2 OppositeUV = UV - Axis * float(Radius) * Input_ExtentInverse;
+            if (!Inside(NeighborUV)) { continue; } // Do not frame the viewport.
+            float NeighborDepth = InverseDepth(NeighborUV);
+            bool HasOpposite = Inside(OppositeUV);
+            float OppositeDepth = HasOpposite ? InverseDepth(OppositeUV) : CenterDepth;
+            float Jump = DepthDiscontinuity(CenterDepth, NeighborDepth, OppositeDepth, HasOpposite && OppositeDepth > 0.0);
+            float Boundary = smoothstep(Style.y, Style.y * 1.25, Jump);
+            // Silhouettes live on the foreground side only, including sky edges.
+            if (NeighborDepth < CenterDepth) { Result.x = max(Result.x, Boundary * Coverage.x); }
+            if (Coverage.y > 0.0 && Boundary <= 0.0 && NeighborDepth > 0.0 && CenterFeature.r > 0.0)
+            {
+                float4 NeighborFeature = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0);
+                bool SameOwner = NeighborFeature.g == CenterFeature.g;
+                bool DifferentRegion = NeighborFeature.r > 0.0 && NeighborFeature.r != CenterFeature.r;
+                if (NeighborFeature.a > 0.5 && SameOwner && DifferentRegion)
+                {
+                    Result.y = max(Result.y, Coverage.y);
+                }
+            }
+        }
+    }
+    return Result * Style.zw;
+}
+
+float3 LabelColor(float Label)
+{
+    return 0.2 + 0.8 * frac(float3(0.618034, 0.381966, 0.754878) * Label);
+}
+
+void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition : SV_POSITION,
+    out float4 OutColor : SV_Target0)
+{
+    float2 UV = SvPosition.xy * Input_ExtentInverse;
+    float4 Feature = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    uint Owner = uint(Feature.g + 0.5);
+    bool HasOwner = Owner > 0u && Owner <= OutlineStyleCount && Feature.a > 0.5;
+    float4 Color = 0.0;
+    float4 Style = 0.0;
+    if (HasOwner)
+    {
+        Color = OutlineStyleBuffer[(Owner - 1u) * 2u];
+        Style = OutlineStyleBuffer[(Owner - 1u) * 2u + 1u];
+    }
+#if OUTLINE_STAGE == 0
+    float2 Mask = HasOwner && Color.a > 0.0 ? Edges(UV, Feature, Style) : float2(0.0, 0.0);
+    OutColor = float4(Mask, 0.0, 0.0);
+#else
+    float4 Scene = SceneColorTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    float2 Mask = OutlineMaskTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rg;
+    if (OutlineDebugView >= 54u && OutlineDebugView <= 58u)
+    {
+        float3 Debug = 0.0;
+        if (OutlineDebugView == 54u) { Debug = max(Mask.r, Mask.g); }
+        else if (OutlineDebugView == 55u) { Debug = Mask.r; }
+        else if (OutlineDebugView == 56u) { Debug = Mask.g; }
+        else if (OutlineDebugView == 57u) { Debug = HasOwner && Feature.r > 0.0 ? LabelColor(Feature.r) : 0.0; }
+        else { Debug = HasOwner ? LabelColor(float(Owner)) * saturate(Feature.b) : 0.0; }
+        OutColor = float4(Debug * View.PreExposure, 1.0);
+        return;
+    }
+    float Alpha = saturate(max(Mask.r, Mask.g) * Color.a * Feature.b);
+    OutColor = float4(lerp(Scene.rgb, Color.rgb * View.PreExposure, Alpha), Scene.a);
+#endif
+}

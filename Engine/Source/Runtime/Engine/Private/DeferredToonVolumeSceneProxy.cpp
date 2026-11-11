@@ -162,6 +162,36 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
             bShadowTextureValid = ShadowTextureResource.IsValid();
         }
     }
+    bEnableOutline = Component->bEnableOutline && (OutputMode == 3u || OutputMode == 4u);
+    bOutlineSilhouette = Component->bOutlineSilhouette;
+    bOutlineDiffuseBands = Component->bOutlineDiffuseBands;
+    OutlineWidth = FMath::IsFinite(Component->OutlineWidth) ? FMath::Clamp(Component->OutlineWidth, 1.0f, 3.0f) : 2.0f;
+    OutlineOpacity = FMath::IsFinite(Component->OutlineOpacity) ? FMath::Clamp(Component->OutlineOpacity, 0.0f, 1.0f) : 1.0f;
+    OutlineDepthThreshold = FMath::IsFinite(Component->OutlineDepthThreshold) ? FMath::Clamp(Component->OutlineDepthThreshold, 0.001f, 0.2f) : 0.02f;
+    OutlineColor = Component->OutlineColor;
+    for (int32 Channel = 0; Channel < 3; ++Channel)
+    {
+        OutlineColor.Component(Channel) = FMath::IsFinite(OutlineColor.Component(Channel))
+            ? FMath::Clamp(OutlineColor.Component(Channel), 0.0f, 65504.0f) : 0.0f;
+    }
+    // Region equivalence depends on authored mapping, never on scene luminance.
+    for (int32 Index = 0; Index < MaxLightBands; ++Index) { OutlineRegionLabels[Index] = Index + 1; }
+    if (LightBandCount > 0)
+    {
+        for (uint32 Index = 1; Index < LightBandCount; ++Index)
+        {
+            for (uint32 Other = 0; Other < Index; ++Other)
+            {
+                if (LightBandColors[Index] == LightBandColors[Other]
+                    && LightBandParams[Index].Z == LightBandParams[Other].Z
+                    && LightBandParams[Index].W == LightBandParams[Other].W)
+                { OutlineRegionLabels[Index] = OutlineRegionLabels[Other]; break; }
+            }
+        }
+    }
+    else if (ToonLitColor == ToonDarkColor && LitColorReplaceWeight == ShadowColorReplaceWeight
+        && ShadowTextureWeight <= 0.0f && ShadowColorVolumeWeight <= 0.0f)
+    { OutlineRegionLabels[1] = OutlineRegionLabels[0]; }
     DebugView = static_cast<uint8>(Component->DebugView);
     bUseStyleProfile = Component->StyleSource == EDeferredToonStyleSource::StyleProfile &&
         Component->StyleProfile != nullptr && Component->StyleProfile->Layers.Num() > 0;

@@ -222,6 +222,19 @@ void UDeferredToonVolumeComponent::OnUnregister()
 }
 
 #define DTOON_SET(Member, Value, Changed) do { if (AreDynamicDataChangesAllowed() && Member != (Value)) { Member = (Value); Changed; } } while (false)
+void UDeferredToonVolumeComponent::SetOutlineSettings(bool bNewEnabled, FLinearColor NewColor, float NewWidth, float NewOpacity, bool bNewSilhouette, bool bNewDiffuseBands, float NewDepthThreshold)
+{
+    if (!AreDynamicDataChangesAllowed()) { return; }
+    bEnableOutline = bNewEnabled;
+    OutlineColor = NewColor;
+    OutlineWidth = NewWidth;
+    OutlineOpacity = NewOpacity;
+    bOutlineSilhouette = bNewSilhouette;
+    bOutlineDiffuseBands = bNewDiffuseBands;
+    OutlineDepthThreshold = NewDepthThreshold;
+    MarkRenderStateDirty();
+}
+
 void UDeferredToonVolumeComponent::SetEnabled(bool bNewEnabled) { DTOON_SET(bEnabled, bNewEnabled, MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetEdgeFalloff(float NewValue) { DTOON_SET(EdgeFalloff, FMath::Clamp(NewValue, 0.0f, 1.0f), MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetBoxExtent(FVector NewValue) { DTOON_SET(BoxExtent, NewValue.ComponentMax(FVector(1.0f)), MarkRenderStateDirty()); }

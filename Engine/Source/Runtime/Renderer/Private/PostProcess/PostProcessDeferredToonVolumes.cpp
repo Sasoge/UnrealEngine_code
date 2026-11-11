@@ -1,4 +1,5 @@
 #include "PostProcess/PostProcessDeferredToonVolumes.h"
+#include "PostProcess/DeferredToonOutline.h"
 #include "PostProcess/DeferredToonReflectionStabilization.h"
 
 #include "DeferredToonVolumeSceneProxy.h"
@@ -252,6 +253,8 @@ namespace
 	public:
 		DECLARE_GLOBAL_SHADER(FDeferredToonVolumePS);
 		SHADER_USE_PARAMETER_STRUCT(FDeferredToonVolumePS, FGlobalShader);
+        class FOutlineFeatures : SHADER_PERMUTATION_BOOL("TOON_OUTLINE_FEATURES");
+        using FPermutationDomain = TShaderPermutationDomain<FOutlineFeatures>;
 
 		static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 		{
@@ -278,6 +281,9 @@ namespace
 			SHADER_PARAMETER(FVector3f, LocalBoxExtent)
 			SHADER_PARAMETER(float, EdgeFalloff)
 			SHADER_PARAMETER(float, ShadowColorVolumeWeight)
+            SHADER_PARAMETER_RDG_TEXTURE(Texture2D, PreviousOutlineFeatures)
+            SHADER_PARAMETER(uint32, OutlineOwnerIndex)
+            SHADER_PARAMETER_SCALAR_ARRAY(uint32, OutlineRegionLabels, [8])
 			SHADER_PARAMETER(float, BlendWeight)
 			SHADER_PARAMETER(uint32, OutputMode)
 			// [DeferredToon] Linear authored endpoints for independent output.
@@ -434,7 +440,7 @@ namespace
         const DeferredToonDebugPreview::FState& Preview)
     {
         if (Preview.bActive) { return uint32(Preview.ShaderId); }
-        return Volume.DebugView == 255u ? uint32(GetDeferredToonVolumeDebugView()) : FMath::Min<uint32>(Volume.DebugView, 53u);
+        return Volume.DebugView == 255u ? uint32(GetDeferredToonVolumeDebugView()) : FMath::Min<uint32>(Volume.DebugView, 58u);
     }
 
 	static FScreenPassTextureSlice AddVolumePass(
@@ -445,11 +451,13 @@ namespace
 		const FDeferredToonVolumeSceneProxy& Volume,
         const FDeferredToonAOTextures& SharedAO,
         const DeferredToonDebugPreview::FState& Preview,
-		TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures)
+		TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures,
+        FRDGTextureRef* OutlineFeatures, uint32 OutlineOwnerIndex)
 	{
 		const FScreenPassTexture Input = FScreenPassTexture::CopyFromSlice(GraphBuilder, SceneColor);
 		const FScreenPassTextureViewport InputViewport(Input);
-        const uint32 DebugView = ResolveDebugView(Volume, Preview);
+        const uint32 RequestedDebug = ResolveDebugView(Volume, Preview);
+        const uint32 DebugView = IsDeferredToonOutlineDebug(RequestedDebug) ? 0u : RequestedDebug;
 		// [DeferredToon] A pooled post-process target can retain pixels outside a
 		// partial view rect. Those pixels become visible as rectangular blocks when
 		// the editor viewport or screen percentage changes. Clear every partial
@@ -495,6 +503,10 @@ namespace
 		PassParameters->LocalBoxExtent = FVector3f(Volume.LocalBoxExtent);
 		PassParameters->EdgeFalloff = Volume.EdgeFalloff;
 		PassParameters->ShadowColorVolumeWeight = Volume.ShadowColorVolumeWeight;
+        PassParameters->PreviousOutlineFeatures = OutlineFeatures ? *OutlineFeatures : GSystemTextures.GetBlackDummy(GraphBuilder);
+        PassParameters->OutlineOwnerIndex = OutlineOwnerIndex;
+        for (int32 Index = 0; Index < 8; ++Index)
+        { GET_SCALAR_ARRAY_ELEMENT(PassParameters->OutlineRegionLabels, Index) = Volume.OutlineRegionLabels[Index]; }
 		PassParameters->BlendWeight = Volume.BlendWeight;
 		PassParameters->OutputMode = uint32(Volume.OutputMode);
 		// [DeferredToon] Colors are scene-linear, pre-exposed once in the shader.
@@ -621,7 +633,17 @@ namespace
 		}
 		PassParameters->RenderTargets[0] = Output.GetRenderTargetBinding();
 
-		TShaderMapRef<FDeferredToonVolumePS> PixelShader(View.ShaderMap);
+        if (OutlineFeatures)
+        {
+            FRDGTextureRef Features = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(Input.Texture->Desc.Extent,
+                PF_FloatRGBA, FClearValueBinding::Black, TexCreate_ShaderResource | TexCreate_RenderTargetable), TEXT("DeferredToon.OutlineFeatures"));
+            AddClearRenderTargetPass(GraphBuilder, Features, FLinearColor::Transparent);
+            PassParameters->RenderTargets[1] = FRenderTargetBinding(Features, ERenderTargetLoadAction::ELoad);
+            *OutlineFeatures = Features;
+        }
+        FDeferredToonVolumePS::FPermutationDomain Permutation;
+        Permutation.Set<FDeferredToonVolumePS::FOutlineFeatures>(OutlineFeatures != nullptr);
+		TShaderMapRef<FDeferredToonVolumePS> PixelShader(View.ShaderMap, Permutation);
 		AddDrawScreenPass(GraphBuilder, RDG_EVENT_NAME("DeferredToonVolume"), View, OutputViewport, InputViewport, PixelShader, PassParameters);
 		return FScreenPassTextureSlice::CreateFromScreenPassTexture(GraphBuilder, FScreenPassTexture(Output));
 	}
@@ -684,6 +706,25 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
         // grading it or replacing it with a different saved debug view.
         Volumes.RemoveAll([&Preview](const auto* Volume) { return !Preview.Matches(Volume->DebugPreviewKey); });
     }
+    uint32 OutlineDebug = 0;
+    bool bOtherDebug = false;
+    bool bOutlineNeeded = false;
+    for (const auto* Volume : Volumes)
+    {
+        const uint32 Debug = ResolveDebugView(*Volume, Preview);
+        if (IsDeferredToonOutlineDebug(Debug)) { OutlineDebug = Debug; }
+        else if (Debug != 0u) { bOtherDebug = true; }
+        bOutlineNeeded |= Volume->bEnableOutline && Volume->OutlineOpacity > 0.0f
+            && Volume->BlendWeight > 0.0f && (Volume->bOutlineSilhouette || Volume->bOutlineDiffuseBands);
+    }
+    bOutlineNeeded = !bOtherDebug && (bOutlineNeeded || OutlineDebug != 0u);
+    FRDGTextureRef OutlineFeatures = nullptr;
+    if (bOutlineNeeded)
+    {
+        OutlineFeatures = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(Inputs.SceneColor.TextureSRV->Desc.Texture->Desc.Extent,
+            PF_FloatRGBA, FClearValueBinding::Black, TexCreate_ShaderResource | TexCreate_RenderTargetable), TEXT("DeferredToon.OutlineInitial"));
+        AddClearRenderTargetPass(GraphBuilder, OutlineFeatures, FLinearColor::Transparent);
+    }
 	FScreenPassTextureSlice Current = Inputs.SceneColor;
 	// [DeferredToon] Resolve once, not once per box, to avoid repeated residual subtraction.
 	const FScreenPassTexture OriginalSceneColor = FScreenPassTexture::CopyFromSlice(GraphBuilder, Inputs.SceneColor);
@@ -702,12 +743,18 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
             break;
         }
     }
-	for (const FDeferredToonVolumeSceneProxy* Volume : Volumes)
-	{
-		if (Volume)
-		{
-			Current = AddVolumePass(GraphBuilder, View, Current, OriginalSceneColor, *Volume, SharedAO, Preview, Inputs.SceneTextures);
-		}
-	}
+    for (int32 Index = 0; Index < Volumes.Num(); ++Index)
+    {
+        const auto* Volume = Volumes[Index];
+        if (Volume)
+        {
+            Current = AddVolumePass(GraphBuilder, View, Current, OriginalSceneColor, *Volume, SharedAO, Preview,
+                Inputs.SceneTextures, bOutlineNeeded ? &OutlineFeatures : nullptr, uint32(Index + 1));
+        }
+    }
+    if (bOutlineNeeded)
+    {
+        Current = AddDeferredToonOutlinePasses(GraphBuilder, View, Current, Inputs.SceneTextures, OutlineFeatures, Volumes, OutlineDebug);
+    }
 	return Current;
 }

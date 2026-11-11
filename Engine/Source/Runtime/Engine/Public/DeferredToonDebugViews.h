@@ -84,6 +84,11 @@ inline constexpr FEntry Entries[] =
     // Style layers / 实验分层
     {110, EDeferredToonDebugView::StyleMask, TEXT("StyleMask"), TEXT("Style Mask"), TEXT("分层遮罩"), false},
     {111, EDeferredToonDebugView::StyleColor, TEXT("StyleColor"), TEXT("Style Color"), TEXT("分层颜色"), false},
+    {120, EDeferredToonDebugView::OutlineMask, TEXT("OutlineMask"), TEXT("Outline Mask"), TEXT("合并描边遮罩"), false},
+    {121, EDeferredToonDebugView::OutlineSilhouette, TEXT("OutlineSilhouette"), TEXT("Silhouette Outline"), TEXT("深度轮廓遮罩"), false},
+    {122, EDeferredToonDebugView::OutlineDiffuseBands, TEXT("OutlineDiffuseBands"), TEXT("Diffuse Band Outline"), TEXT("直接漫反射色块描边遮罩"), false},
+    {123, EDeferredToonDebugView::OutlineRegions, TEXT("OutlineRegions"), TEXT("Outline Region Labels"), TEXT("描边区域标签"), false},
+    {124, EDeferredToonDebugView::OutlineOwner, TEXT("OutlineOwner"), TEXT("Outline Owner and Coverage"), TEXT("描边归属和有效范围"), false},
 };
 
 // Gaps, negative values and ConsoleGlobal (255) are not render views; show selected output.
@@ -102,7 +107,7 @@ inline const TCHAR* GetConsoleHelp()
     {
         FString Result(TEXT("Deferred toon grouped debug indices (not serialized enum IDs).\n"
             "0-3 output; 10s surface; 20s direct diffuse; 30s direct specular; 40s indirect diffuse;\n"
-            "50s occlusion; 60s sky; 70s Lumen short AO; 80s reflections; 90s emission; 100s shadow inputs; 110s style layers.\n"
+            "50s occlusion; 60s sky; 70s Lumen short AO; 80s reflections; 90s emission; 100s shadow inputs; 110s style layers; 120s outlines.\n"
             "Unused or invalid indices select output 0. Per-volume selections override this CVar.\n"));
         for (const FEntry& Entry : Entries)
         {

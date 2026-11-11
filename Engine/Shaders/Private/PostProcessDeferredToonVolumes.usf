@@ -22,6 +22,11 @@ float3 LocalBoxExtent;
 float EdgeFalloff;
 float ShadowColorVolumeWeight;
 float BlendWeight;
+#if TOON_OUTLINE_FEATURES
+Texture2D PreviousOutlineFeatures;
+uint OutlineOwnerIndex;
+DECLARE_SCALAR_ARRAY(uint, OutlineRegionLabels, 8);
+#endif
 uint OutputMode;
 // [DeferredToon] Independent reconstruction uses scene-linear authored colors.
 float BaseColorWeight;
@@ -500,9 +505,16 @@ void MainPS(
 	noperspective float4 UVAndScreenPos : TEXCOORD0,
 	FStereoVSOutput StereoOutput,
 	float4 SvPosition : SV_POSITION,
-	out float4 OutColor : SV_Target0)
+	out float4 OutColor : SV_Target0
+#if TOON_OUTLINE_FEATURES
+    , out float4 OutOutlineFeatures : SV_Target1
+#endif
+)
 {
 	const float2 UV = clamp(UVAndScreenPos.xy, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax);
+#if TOON_OUTLINE_FEATURES
+    OutOutlineFeatures = PreviousOutlineFeatures.SampleLevel(GlobalPointClampedSampler, UV, 0);
+#endif
 	float4 SceneColor = Texture2DSampleLevel(SceneColorTexture, SceneColorSampler, UV, 0);
 	const float DeviceZ = SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
 	// [DeferredToon] The depth texture stores device Z; reconstruct linear depth before inverse projection.
@@ -1047,6 +1059,21 @@ void MainPS(
                 : WithoutDirectHighlight + AdditiveHighlight * MaterialAOAttenuation;
             OutputColor = lerp(SceneColor.rgb, WithDirectHighlight, Weight);
         }
+#if TOON_OUTLINE_FEATURES
+        // Match the actual sequential color lerp, including disabled/non-outline owners.
+        OutOutlineFeatures.b *= 1.0f - Weight;
+        if (Weight > 0.0f && Weight >= OutOutlineFeatures.b)
+        {
+            const bool ValidSurface = DeviceZ > 0.0f
+                && dot(GBufferData.WorldNormal, GBufferData.WorldNormal) > 0.5f
+                && GBufferData.ShadingModelID != SHADINGMODELID_UNLIT
+                && GBufferData.ShadingModelID != SHADINGMODELID_SINGLELAYERWATER;
+            const bool ValidBand = ValidSurface && (OutputMode == 3u || OutputMode == 4u) && bEffectiveLightAvailable != 0u;
+            const uint RegionIndex = LightBandCount > 0u ? SelectedLightBand : (ToonBinaryShadowMask > 0.5f ? 0u : 1u);
+            OutOutlineFeatures = float4(ValidBand ? GET_SCALAR_ARRAY_ELEMENT(OutlineRegionLabels, min(RegionIndex, 7u)) : 0u,
+                OutlineOwnerIndex, Weight, ValidSurface ? 1.0f : 0.0f);
+        }
+#endif
 		OutColor = float4(OutputColor, SceneColor.a);
 	}
 }

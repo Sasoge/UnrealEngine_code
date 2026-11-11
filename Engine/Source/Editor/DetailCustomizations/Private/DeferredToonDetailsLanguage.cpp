@@ -85,6 +85,13 @@ void Apply(bool bChinese)
         {TEXT("BlendWeight"), TEXT("效果强度"), TEXT("0 保留原画面；1 在盒体内部完整应用效果。")},
         // [DeferredToon] Keep new authoring controls bilingual.
         // [DeferredToon] Compact direct-highlight controls.
+        {TEXT("bEnableOutline"), TEXT("启用描边"), TEXT("在盒体着色后绘制深度轮廓和直接漫反射色块边界。暂不描绘 AO、倒影和材质纹理细节。")},
+        {TEXT("OutlineColor"), TEXT("描边颜色"), TEXT("线性空间颜色，在 TAA/TSR 之前合成，仍受曝光和色调映射影响。")},
+        {TEXT("OutlineWidth"), TEXT("线宽"), TEXT("目标显示像素宽度 1～3；低渲染比例下保留最小采样覆盖，实际宽度可能增加。")},
+        {TEXT("OutlineOpacity"), TEXT("描边强度"), TEXT("0 关闭描边，1 完整应用；盒体羽化和混合强度仍会影响线条。")},
+        {TEXT("bOutlineSilhouette"), TEXT("物体轮廓"), TEXT("沿深度不连续处的前景内侧绘制。不检测共面 Actor 编号或法线贴图细节。")},
+        {TEXT("bOutlineDiffuseBands"), TEXT("明暗色块交界"), TEXT("比较实际直接漫反射档位标签；同配置档位合并，不描绘盒体边框。")},
+        {TEXT("OutlineDepthThreshold"), TEXT("深度容差"), TEXT("排除连续坡度后检测相对逆深度差；增大以忽略较小的深度变化。")},
         {TEXT("DirectSpecularStyle"), TEXT("高光方式"), TEXT("原生：保留原有路径。硬边档位按原生有效直接高光选区。有高光颜色节点时，从已合成但无直接高光的表面颜色插值到材质目标色；满权重时目标色覆盖整个合成表面。无节点时保留盒体加法高光。")},
         {TEXT("DirectSpecularBands"), TEXT("高光档位"), TEXT("最多 8 档，按阈值排序，相同阈值取后项。低于最低阈值或完全无光时为 0；空数组回退到单档。有材质高光颜色节点时，档位值是从无高光表面到目标色的插值比例；无节点时是加法高光亮度。档位边界保持硬边。")},
         {TEXT("DirectSpecularThreshold"), TEXT("高光范围阈值"), TEXT("对去预曝光后的实际直接光高光亮度做硬阈值判断。越高范围越小；零光照不会产生高光。不是归一化值，粗糙度、法线、视角及光源仍决定形状。视图 31 查看遮罩。")},

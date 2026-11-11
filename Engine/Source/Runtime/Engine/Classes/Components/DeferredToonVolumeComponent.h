@@ -184,6 +184,12 @@ enum class EDeferredToonDebugView : uint8
     // Style layers / 实验分层
     StyleMask = 10 UMETA(DisplayName="110 - Style Mask"),
     StyleColor = 11 UMETA(DisplayName="111 - Style Color"),
+    // Outline: append stable IDs; public indices occupy the 120 group.
+    OutlineMask = 54 UMETA(DisplayName="120 - Outline Mask"),
+    OutlineSilhouette = 55 UMETA(DisplayName="121 - Silhouette Outline"),
+    OutlineDiffuseBands = 56 UMETA(DisplayName="122 - Diffuse Band Outline"),
+    OutlineRegions = 57 UMETA(DisplayName="123 - Outline Region Labels"),
+    OutlineOwner = 58 UMETA(DisplayName="124 - Outline Owner and Coverage"),
     ConsoleGlobal = 255 UMETA(DisplayName="Console / Global"),
 };
 
@@ -199,6 +205,32 @@ class UDeferredToonVolumeComponent : public USceneComponent
 public:
     // [DeferredToon] Fixed GPU capacity; authored intervals do not create shader permutations.
     static constexpr int32 MaxLightBands = 8;
+
+    // Post-lighting outline: all old assets retain the disabled default.
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Enable Outline", EditCondition="OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade || OutputMode == EDeferredToonVolumeOutputMode::ToonRecompose", EditConditionHides, ToolTip="Outline visible geometry and direct diffuse band boundaries after volume shading. Does not outline AO, reflections or material texture detail."))
+    bool bEnableOutline = false;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Outline Color", HideAlphaChannel, EditCondition="bEnableOutline", EditConditionHides, ToolTip="Scene-linear outline color. Applied once before TAA/TSR; exposure and tonemapping still affect it."))
+    FLinearColor OutlineColor = FLinearColor(0.015f, 0.01f, 0.008f, 1.0f);
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Line Width", ClampMin="1.0", ClampMax="3.0", EditCondition="bEnableOutline", EditConditionHides, ToolTip="Target width in display pixels (1-3). Low rendering resolution may require a wider minimum footprint."))
+    float OutlineWidth = 2.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Outline Opacity", ClampMin="0.0", ClampMax="1.0", EditCondition="bEnableOutline", EditConditionHides))
+    float OutlineOpacity = 1.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Silhouette", EditCondition="bEnableOutline", EditConditionHides, ToolTip="Depth discontinuities, on the foreground side. Does not detect coplanar object IDs or normal-map detail."))
+    bool bOutlineSilhouette = true;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Diffuse Band Boundaries", EditCondition="bEnableOutline", EditConditionHides, ToolTip="Compare actual diffuse region labels. Identical mapping configurations share a label. Box boundaries are excluded."))
+    bool bOutlineDiffuseBands = true;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", AdvancedDisplay, meta=(DisplayName="Depth Tolerance", ClampMin="0.001", ClampMax="0.2", EditCondition="bEnableOutline", EditConditionHides, ToolTip="Relative inverse-depth discontinuity after continuous slope compensation. Increase to reject small depth differences."))
+    float OutlineDepthThreshold = 0.02f;
+
+    UFUNCTION(BlueprintCallable, Category="Toon Outline")
+    ENGINE_API void SetOutlineSettings(bool bNewEnabled, FLinearColor NewColor, float NewWidth, float NewOpacity, bool bNewSilhouette, bool bNewDiffuseBands, float NewDepthThreshold);
+
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Output", meta=(DisplayName="Enable Toon Volume", DisplayPriority="0"))
     bool bEnabled;
