@@ -60,6 +60,9 @@ public:
     bool bEnableOutline = false;
     bool bOutlineSilhouette = true;
     bool bOutlineDiffuseBands = true;
+    uint32 AdditionalOutlineSources = 0;
+    bool bStabilizeOutlines = true;
+    float OutlineTextureContrast = 0.15f;
     FLinearColor OutlineColor = FLinearColor(0.015f, 0.01f, 0.008f, 1.0f);
     float OutlineWidth = 2.0f;
     float OutlineOpacity = 1.0f;

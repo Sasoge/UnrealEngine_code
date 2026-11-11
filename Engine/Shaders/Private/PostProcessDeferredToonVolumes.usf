@@ -24,6 +24,10 @@ float ShadowColorVolumeWeight;
 float BlendWeight;
 #if TOON_OUTLINE_FEATURES
 Texture2D PreviousOutlineFeatures;
+#if TOON_OUTLINE_LAYERS
+Texture2D PreviousOutlineLayers;
+Texture2D PreviousOutlineTexture;
+#endif
 uint OutlineOwnerIndex;
 DECLARE_SCALAR_ARRAY(uint, OutlineRegionLabels, 8);
 #endif
@@ -508,12 +512,22 @@ void MainPS(
 	out float4 OutColor : SV_Target0
 #if TOON_OUTLINE_FEATURES
     , out float4 OutOutlineFeatures : SV_Target1
+#if TOON_OUTLINE_LAYERS
+    , out float4 OutOutlineLayers : SV_Target2
+    , out float4 OutOutlineTexture : SV_Target3
+#endif
 #endif
 )
 {
 	const float2 UV = clamp(UVAndScreenPos.xy, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax);
 #if TOON_OUTLINE_FEATURES
     OutOutlineFeatures = PreviousOutlineFeatures.SampleLevel(GlobalPointClampedSampler, UV, 0);
+#if TOON_OUTLINE_LAYERS
+    OutOutlineLayers = PreviousOutlineLayers.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    OutOutlineTexture = PreviousOutlineTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    float OutlineIndirectRegion = -1.0f;
+    float OutlineReflectionRegion = -1.0f;
+#endif
 #endif
 	float4 SceneColor = Texture2DSampleLevel(SceneColorTexture, SceneColorSampler, UV, 0);
 	const float DeviceZ = SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
@@ -993,6 +1007,9 @@ void MainPS(
                 const float AllocatedFraction = saturate(dot(ExtractedEnvironment, Luma) / max(NativeEnergy, 0.000001f));
                 float Band;
                 StyledEnvironment = StyleDeferredToonReflection(UV, max(EnvironmentSample.rgb, 0.0f), SceneDepth, GBufferData, Band) * AllocatedFraction;
+#if TOON_OUTLINE_LAYERS
+                if (AllocatedFraction > 0.001f && NativeEnergy > 1e-6f) { OutlineReflectionRegion = Band; }
+#endif
             }
             const float3 EnvironmentContribution = StyledEnvironment * max(IndirectSpecularIntensity, 0.0f) * ReflectionReceiverMask;
             const float3 Residual = RemainingAfterDirect - ExtractedEnvironment;
@@ -1012,6 +1029,10 @@ void MainPS(
                     saturate(IndirectDiffuseColorReplaceWeight)) * max(IndirectDiffuseIntensity, 0.0f) * PrimaryView.PreExposure;
                 if (IndirectDiffuseStyle == 1u && bOverrideIndirectDiffuse != 0u)
                 {
+#if TOON_OUTLINE_LAYERS
+                    if (IndirectDiffuseIntensity > 0.0f && any(IndirectDiffuseDarkColor.rgb != Tint))
+                    { OutlineIndirectRegion = DeferredToonIndirectBand(NativeIndirect); }
+#endif
                     // [DeferredToon] Fixed endpoints, no native brightness/chroma or material multiplication.
                     GradedIndirect = lerp(max(IndirectDiffuseDarkColor.rgb, 0.0f), Tint,
                         DeferredToonIndirectBand(NativeIndirect)) * max(IndirectDiffuseIntensity, 0.0f) * PrimaryView.PreExposure;
@@ -1072,6 +1093,22 @@ void MainPS(
             const uint RegionIndex = LightBandCount > 0u ? SelectedLightBand : (ToonBinaryShadowMask > 0.5f ? 0u : 1u);
             OutOutlineFeatures = float4(ValidBand ? GET_SCALAR_ARRAY_ELEMENT(OutlineRegionLabels, min(RegionIndex, 7u)) : 0u,
                 OutlineOwnerIndex, Weight, ValidSurface ? 1.0f : 0.0f);
+#if TOON_OUTLINE_LAYERS
+            // Negative is unavailable; zero is a valid unlit/unoccluded band endpoint.
+            const bool Grade = ValidSurface && OutputMode == 4u;
+            const float AOStrength = Occlusion.Source == 1u ? LumenShortRangeAOStrength : SkyOcclusionStrength;
+            const bool AOActive = bHardIndirectOcclusion != 0u && AOStrength > 0.0f && Occlusion.Source != 0u
+                && ((Occlusion.Source == 1u && bOverrideLumenShortRangeAO != 0u) || (Occlusion.Source == 2u && bOverrideSkyOcclusion != 0u));
+            OutOutlineLayers = float4(
+                Grade && bStyleSpecular && DirectSpecularIntensity > 0.0f && MaterialAOAttenuation > 0.0f
+                    ? (bValidHighlight ? MaterialHighlightWeight : SpecularMask) : -1.0f,
+                Grade && bValidMaterialAO && MaterialOcclusionMode == 2u && MaterialOcclusionStrength > 0.0f ? MaterialAOMask : -1.0f,
+                Grade && AOActive ? Occlusion.HardVisibility : -1.0f,
+                Grade ? OutlineIndirectRegion : -1.0f);
+            const float Mapping = LightBandCount > 0u ? saturate(LightBandParams[SelectedLightBand].z) : ToonBinaryShadowMask;
+            const bool TextureActive = ValidBand && bShadowTextureValid != 0u && ShadowTextureWeight > 0.0f && ShadowTexel.a > 0.001f && Mapping > 0.001f;
+            OutOutlineTexture = float4(TextureActive ? max(ShadowTexel.rgb,0.0f) : -1.0f.xxx, Grade ? OutlineReflectionRegion : -1.0f);
+#endif
         }
 #endif
 		OutColor = float4(OutputColor, SceneColor.a);

@@ -205,6 +205,12 @@ uint64 FPreviousViewInfo::GetGPUSizeBytes(bool bLogSizes) const
 		GetRenderTargetGPUSizeBytes(MobileAmbientOcclusion, bLogSizes) +
 		GetRenderTargetGPUSizeBytes(VisualizeMotionVectors, bLogSizes);
 
+    if (DeferredToonOutlineHistory)
+    {
+        TotalSize += GetRenderTargetGPUSizeBytes(DeferredToonOutlineHistory->Mask, bLogSizes);
+        TotalSize += GetRenderTargetGPUSizeBytes(DeferredToonOutlineHistory->Geometry, bLogSizes);
+        TotalSize += GetRenderTargetGPUSizeBytes(DeferredToonOutlineHistory->Features, bLogSizes);
+    }
     TotalSize += GetRenderTargetGPUSizeBytes(DeferredToonAOGeometry, bLogSizes);
     for (const auto& Entry : DeferredToonReflectionHistories)
     {

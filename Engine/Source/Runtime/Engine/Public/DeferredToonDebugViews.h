@@ -89,6 +89,15 @@ inline constexpr FEntry Entries[] =
     {122, EDeferredToonDebugView::OutlineDiffuseBands, TEXT("OutlineDiffuseBands"), TEXT("Diffuse Band Outline"), TEXT("直接漫反射色块描边遮罩"), false},
     {123, EDeferredToonDebugView::OutlineRegions, TEXT("OutlineRegions"), TEXT("Outline Region Labels"), TEXT("描边区域标签"), false},
     {124, EDeferredToonDebugView::OutlineOwner, TEXT("OutlineOwner"), TEXT("Outline Owner and Coverage"), TEXT("描边归属和有效范围"), false},
+    {125, EDeferredToonDebugView::OutlineHighlight, TEXT("OutlineHighlight"), TEXT("Direct Highlight Outline"), TEXT("直接高光描边"), false},
+    {126, EDeferredToonDebugView::OutlineTexture, TEXT("OutlineTexture"), TEXT("Shadow Texture Outline"), TEXT("阴影纹理描边"), false},
+    {127, EDeferredToonDebugView::OutlineMaterialAO, TEXT("OutlineMaterialAO"), TEXT("Material AO Outline"), TEXT("材质 AO 描边"), false},
+    {128, EDeferredToonDebugView::OutlineRealtimeAO, TEXT("OutlineRealtimeAO"), TEXT("Realtime AO Outline"), TEXT("实时 AO 描边"), false},
+    {129, EDeferredToonDebugView::OutlineIndirect, TEXT("OutlineIndirect"), TEXT("Indirect Diffuse Outline"), TEXT("间接漫反射描边"), false},
+    {130, EDeferredToonDebugView::OutlineReflection, TEXT("OutlineReflection"), TEXT("Reflection Band Outline"), TEXT("倒影分档描边"), false},
+    {131, EDeferredToonDebugView::OutlineRaw, TEXT("OutlineRaw"), TEXT("Raw Outline Mask"), TEXT("未稳定描边遮罩"), false},
+    {132, EDeferredToonDebugView::OutlineHistory, TEXT("OutlineHistory"), TEXT("Outline History Acceptance"), TEXT("描边历史接受范围"), false},
+
 };
 
 // Gaps, negative values and ConsoleGlobal (255) are not render views; show selected output.

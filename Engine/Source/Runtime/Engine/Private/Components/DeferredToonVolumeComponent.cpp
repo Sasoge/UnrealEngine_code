@@ -222,6 +222,15 @@ void UDeferredToonVolumeComponent::OnUnregister()
 }
 
 #define DTOON_SET(Member, Value, Changed) do { if (AreDynamicDataChangesAllowed() && Member != (Value)) { Member = (Value); Changed; } } while (false)
+void UDeferredToonVolumeComponent::SetAdditionalOutlineSources(int32 Sources)
+{
+    if (AreDynamicDataChangesAllowed()) { AdditionalOutlineSources = Sources & 63; MarkRenderStateDirty(); }
+}
+void UDeferredToonVolumeComponent::SetStabilizeOutlines(bool bStabilize)
+{
+    if (AreDynamicDataChangesAllowed()) { bStabilizeOutlines = bStabilize; MarkRenderStateDirty(); }
+}
+
 void UDeferredToonVolumeComponent::SetOutlineSettings(bool bNewEnabled, FLinearColor NewColor, float NewWidth, float NewOpacity, bool bNewSilhouette, bool bNewDiffuseBands, float NewDepthThreshold)
 {
     if (!AreDynamicDataChangesAllowed()) { return; }

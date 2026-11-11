@@ -997,6 +997,18 @@ struct FDeferredToonReflectionHistory
     uint8 Style = 0;
 };
 
+// One outline history per view; no radiance is fed back into lighting.
+struct FDeferredToonOutlineHistory
+{
+    TRefCountPtr<IPooledRenderTarget> Mask;
+    TRefCountPtr<IPooledRenderTarget> Geometry;
+    TRefCountPtr<IPooledRenderTarget> Features;
+    FIntRect ViewRect;
+    uint32 SettingsHash = 0;
+    uint32 FrameNumber = 0;
+    float Weight = 0;
+};
+
 // Structure that hold all information related to previous frame.
 struct FPreviousViewInfo
 {
@@ -1085,6 +1097,7 @@ struct FPreviousViewInfo
     TRefCountPtr<IPooledRenderTarget> DeferredToonAOGeometry;
     TMap<FString, TSharedPtr<FDeferredToonAOHistory>> DeferredToonAOHistories;
     TMap<FString, TSharedPtr<FDeferredToonReflectionHistory>> DeferredToonReflectionHistories;
+    TSharedPtr<FDeferredToonOutlineHistory> DeferredToonOutlineHistory;
 
 	// History for GTAO
 	FGTAOTAAHistory				 GTAOHistory;

@@ -108,6 +108,14 @@ r.Toon.DeferredVolumes.DebugView 80
 | 122 | 明暗色块描边 | `OutlineDiffuseBands` | 56 |
 | 123 | 描边区域标签 | `OutlineRegions` | 57 |
 | 124 | 描边盒体归属与覆盖 | `OutlineOwner` | 58 |
+| 125 | 直接高光描边 | `OutlineHighlight` | 59 |
+| 126 | 阴影纹理描边 | `OutlineTexture` | 60 |
+| 127 | 材质 AO 描边 | `OutlineMaterialAO` | 61 |
+| 128 | 实时 AO 描边 | `OutlineRealtimeAO` | 62 |
+| 129 | 间接漫反射描边 | `OutlineIndirect` | 63 |
+| 130 | 倒影分档描边 | `OutlineReflection` | 64 |
+| 131 | 未稳定描边遮罩 | `OutlineRaw` | 65 |
+| 132 | 描边历史接受范围 | `OutlineHistory` | 66 |
 
 ## 保存兼容性与维护规则
 
@@ -139,3 +147,7 @@ r.Toon.DeferredVolumes.DebugView 80
 - 静态比对确认 13 个画面验证脚本只迁移了对应视图选择，原动作与 `AOFilterDebug` 子模式保持一致；本轮没有重新执行全部 GPU 场景测试。45 个标签/表项与新旧对照一致，受影响文档链接已检查。
 
 2026-11-11：描边 120～124 追加后，`Engine.DeferredToon.DebugViewIndices` 通过，覆盖 59 个视图。使用方法、关闭路径及已知限制见[描边架构与实现](deferred-toon-outline-architecture.md)。
+
+2026-11-11 扩展：125～132 追加为内部 59～66。125～130 强制预览对应已风格化来源；131 是当前帧未稳定合并遮罩，132 是历史接受标志。旧索引保持不变；架构文档记录对应的数据来源及限制。
+
+本轮最终 `Engine.DeferredToon.DebugViewIndices` 通过，覆盖 67 个视图；125～132 的 Shader、SM5/SM6 渲染和普通帧历史预览已验证。

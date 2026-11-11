@@ -272,7 +272,7 @@ void SToonLightingDebugger::Build()
         {4,TEXT("40 · 间接漫反射"),TEXT("40 · Indirect diffuse")},{5,TEXT("50 · 综合遮蔽"),TEXT("50 · Occlusion")},
         {6,TEXT("60 · 天光遮蔽"),TEXT("60 · Sky occlusion")},{7,TEXT("70 · Lumen 短程 AO"),TEXT("70 · Lumen short AO")},
         {8,TEXT("80 · 环境反射"),TEXT("80 · Reflections")},{9,TEXT("90 · 自发光"),TEXT("90 · Emission")},
-        {10,TEXT("100 · 阴影输入"),TEXT("100 · Shadow inputs")},{11,TEXT("110 · 实验分层"),TEXT("110 · Style layers")},{12,TEXT("120 · 描边"),TEXT("120 · Outlines")}};
+        {10,TEXT("100 · 阴影输入"),TEXT("100 · Shadow inputs")},{11,TEXT("110 · 实验分层"),TEXT("110 · Style layers")},{12,TEXT("120 · 描边"),TEXT("120 · Outlines")}, {13, TEXT("130 · 描边扩展与稳定"), TEXT("130 · Outline Extras and Stability")}};
     for (const FGroup& G : Groups)
     {
         Categories->AddSlot().AutoHeight().Padding(0,0,0,4)

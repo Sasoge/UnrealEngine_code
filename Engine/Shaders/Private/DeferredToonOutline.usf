@@ -7,6 +7,13 @@ SCREEN_PASS_TEXTURE_VIEWPORT(Input)
 Texture2D SceneColorTexture;
 Texture2D OutlineFeaturesTexture;
 Texture2D OutlineMaskTexture;
+Texture2D OutlineLayersTexture;
+Texture2D OutlineTextureAndReflection;
+Texture2D OutlineHistoryMask;
+Texture2D OutlineHistoryGeometry;
+Texture2D OutlineHistoryFeatures;
+uint bOutlineHistoryValid;
+float OutlineTemporalWeight;
 StructuredBuffer<float4> OutlineStyleBuffer;
 uint OutlineStyleCount;
 uint OutlineDebugView;
@@ -34,11 +41,38 @@ float DepthDiscontinuity(float Center, float Neighbor, float Opposite, bool HasO
     return max(abs(D) - 1.5 * Slope, 0.0) / max(Center, 1e-7);
 }
 
-float2 Edges(float2 UV, float4 CenterFeature, float4 Style)
+float DifferentBand(float A, float B) { return A >= 0.0 && B >= 0.0 && abs(A-B) > 0.005 ? 1.0 : 0.0; }
+
+float ExtraBoundary(float4 A, float4 B, float4 T, float4 U, float4 Sources, float4 Extra)
+{
+    float Highlight = DifferentBand(A.r,B.r) * Sources.x;
+    float Texture = 0.0;
+    if (Sources.y > 0.0 && all(T.rgb >= 0.0) && all(U.rgb >= 0.0))
+    {
+        float Scale = max(max(length(T.rgb),length(U.rgb)),0.01);
+        Texture = step(Extra.z, length(T.rgb-U.rgb)/Scale);
+    }
+    float Material = DifferentBand(A.g,B.g) * Sources.z;
+    float AO = DifferentBand(A.b,B.b) * Sources.w;
+    float Indirect = DifferentBand(A.a,B.a) * Extra.x;
+    float Reflection = DifferentBand(T.a,U.a) * Extra.y;
+    if (OutlineDebugView == 59u) { return Highlight; }
+    if (OutlineDebugView == 60u) { return Texture; }
+    if (OutlineDebugView == 61u) { return Material; }
+    if (OutlineDebugView == 62u) { return AO; }
+    if (OutlineDebugView == 63u) { return Indirect; }
+    if (OutlineDebugView == 64u) { return Reflection; }
+    return max(max(max(Highlight,Texture),max(Material,AO)),max(Indirect,Reflection));
+}
+
+float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, float4 Extra)
 {
     float CenterDepth = InverseDepth(UV);
     if (CenterFeature.a < 0.5 || CenterDepth <= 0.0) { return 0.0; }
-    float2 Result = 0.0;
+    float3 Result = 0.0;
+    const bool HasLayers = any(Sources > 0.0) || any(Extra.xy > 0.0);
+    float4 CenterLayers = HasLayers ? OutlineLayersTexture.SampleLevel(GlobalPointClampedSampler, UV, 0) : -1.0;
+    float4 CenterTexture = HasLayers ? OutlineTextureAndReflection.SampleLevel(GlobalPointClampedSampler, UV, 0) : -1.0;
     // Point samples on the render grid; fractional coverage handles display-pixel
     // widths below a render pixel. No final-scene RGB or material normals are used.
     static const int2 Directions[8] = {
@@ -63,19 +97,25 @@ float2 Edges(float2 UV, float4 CenterFeature, float4 Style)
             float Boundary = smoothstep(Style.y, Style.y * 1.25, Jump);
             // Silhouettes live on the foreground side only, including sky edges.
             if (NeighborDepth < CenterDepth) { Result.x = max(Result.x, Boundary * Coverage.x); }
-            if (Coverage.y > 0.0 && Boundary <= 0.0 && NeighborDepth > 0.0 && CenterFeature.r > 0.0)
+            if (Coverage.y > 0.0 && Boundary <= 0.0 && NeighborDepth > 0.0)
             {
                 float4 NeighborFeature = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0);
                 bool SameOwner = NeighborFeature.g == CenterFeature.g;
-                bool DifferentRegion = NeighborFeature.r > 0.0 && NeighborFeature.r != CenterFeature.r;
+                bool DifferentRegion = CenterFeature.r > 0.0 && NeighborFeature.r > 0.0 && NeighborFeature.r != CenterFeature.r;
                 if (NeighborFeature.a > 0.5 && SameOwner && DifferentRegion)
                 {
                     Result.y = max(Result.y, Coverage.y);
                 }
+                if (NeighborFeature.a > 0.5 && SameOwner && HasLayers)
+                {
+                    float4 NeighborLayers = OutlineLayersTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0);
+                    float4 NeighborTexture = OutlineTextureAndReflection.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0);
+                    Result.z = max(Result.z, Coverage.y * ExtraBoundary(CenterLayers,NeighborLayers,CenterTexture,NeighborTexture,Sources,Extra));
+                }
             }
         }
     }
-    return Result * Style.zw;
+    return Result * float3(Style.zw,1.0);
 }
 
 float3 LabelColor(float Label)
@@ -83,38 +123,129 @@ float3 LabelColor(float Label)
     return 0.2 + 0.8 * frac(float3(0.618034, 0.381966, 0.754878) * Label);
 }
 
+float3 Position(float2 UV)
+{
+    float Z = SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
+    return SvPositionToTranslatedWorld(float4(floor(UV * Input_Extent) + 0.5, Z, 1));
+}
+
+float3 GeometryNormal(float2 UV, float3 P)
+{
+    float2 DX=float2(Input_ExtentInverse.x,0), DY=float2(0,Input_ExtentInverse.y);
+    float3 R=Position(clamp(UV+DX,Input_UVViewportBilinearMin,Input_UVViewportBilinearMax))-P;
+    float3 L=P-Position(clamp(UV-DX,Input_UVViewportBilinearMin,Input_UVViewportBilinearMax));
+    float3 D=Position(clamp(UV+DY,Input_UVViewportBilinearMin,Input_UVViewportBilinearMax))-P;
+    float3 U=P-Position(clamp(UV-DY,Input_UVViewportBilinearMin,Input_UVViewportBilinearMax));
+    float3 N=cross(dot(R,R)<dot(L,L)?R:L, dot(D,D)<dot(U,U)?D:U);
+    return N*rsqrt(max(dot(N,N),1e-20));
+}
+
+float4 Stabilize(float2 UV, float4 Feature, float3 P, float3 N, float Enabled)
+{
+    float3 Current = OutlineMaskTexture.SampleLevel(GlobalPointClampedSampler,UV,0).rgb;
+    float4 Result = float4(Current,0);
+    float Z=SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler,UV,0).r;
+    if (bOutlineHistoryValid == 0u || Enabled < 0.5 || Feature.a < 0.5 || Z <= 0.0) { return Result; }
+    float2 Screen=(UV-View.ScreenPositionScaleBias.wz)/View.ScreenPositionScaleBias.xy;
+    float4 Clip=mul(float4(Screen,Z,1),View.ClipToPrevClipWithAA);
+    if (Clip.w<=0.0) { return Result; }
+    float3 PrevScreen=Clip.xyz/Clip.w;
+    float2 Motion=Screen-View.TemporalAAJitter.xy-(PrevScreen.xy-View.TemporalAAJitter.zw);
+    float4 Encoded=SceneTexturesStruct.GBufferVelocityTexture.SampleLevel(GlobalPointClampedSampler,UV,0);
+    if (Encoded.x>0.0)
+    {
+        float3 Velocity=DecodeVelocityFromTexture(Encoded);
+        if (length((Motion-Velocity.xy)*Input_ViewportSize*0.5)>0.25) { return Result; }
+#if VELOCITY_ENCODE_DEPTH
+        if (abs(Z-Velocity.z-PrevScreen.z)>max(Z*0.001,1e-7)) { return Result; }
+#endif
+    }
+    float MotionPixels=length(Motion*Input_ViewportSize*0.5);
+    if (MotionPixels>24.0 || PrevScreen.z<=0.0) { return Result; }
+    float2 HistoryUV=PrevScreen.xy*View.ScreenPositionScaleBias.xy+View.ScreenPositionScaleBias.wz;
+    if (!Inside(HistoryUV)) { return Result; }
+    float3 Expected=P+DFFastLocalSubtractDemote(PrimaryView.PrevPreViewTranslation,PrimaryView.PreViewTranslation);
+    float Tolerance=clamp(ConvertFromDeviceZ(Z)*0.0005,0.25,2.0);
+    float2 Pixel=HistoryUV*Input_Extent-0.5, Base=floor(Pixel), Fraction=frac(Pixel);
+    float3 History=0; float Total=0;
+    [unroll] for (int Y=0;Y<2;++Y)
+    {
+        [unroll] for (int X=0;X<2;++X)
+        {
+            float2 TapUV=(Base+float2(X,Y)+0.5)*Input_ExtentInverse;
+            if (!Inside(TapUV)) { continue; }
+            float4 OldFeature=OutlineHistoryFeatures.SampleLevel(GlobalPointClampedSampler,TapUV,0);
+            float4 Geometry=OutlineHistoryGeometry.SampleLevel(GlobalPointClampedSampler,TapUV,0);
+            if (OldFeature.a<0.5 || OldFeature.g!=Feature.g || OldFeature.r!=Feature.r
+                || dot(Geometry.xyz,N)<0.8 || abs(dot(Geometry.xyz,Expected)-Geometry.a)>Tolerance) { continue; }
+            float W=(X?Fraction.x:1-Fraction.x)*(Y?Fraction.y:1-Fraction.y);
+            History+=OutlineHistoryMask.SampleLevel(GlobalPointClampedSampler,TapUV,0).rgb*W;
+            Total+=W;
+        }
+    }
+    if (Total<0.2) { return Result; }
+    float3 MinMask=Current, MaxMask=Current;
+    [unroll] for (int Y=-1;Y<=1;++Y)
+    {
+        [unroll] for (int X=-1;X<=1;++X)
+        {
+            float2 TapUV=clamp(UV+float2(X,Y)*Input_ExtentInverse,Input_UVViewportBilinearMin,Input_UVViewportBilinearMax);
+            float3 Tap=OutlineMaskTexture.SampleLevel(GlobalPointClampedSampler,TapUV,0).rgb;
+            MinMask=min(MinMask,Tap); MaxMask=max(MaxMask,Tap);
+        }
+    }
+    History=clamp(History/Total,MinMask,MaxMask);
+    float W=OutlineTemporalWeight*saturate(Total)*saturate(1-MotionPixels/24.0);
+    // Current support limits history to one pixel; strong new lines appear immediately.
+    return float4(max(Current*0.6,lerp(Current,History,W)),1);
+}
+
 void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition : SV_POSITION,
-    out float4 OutColor : SV_Target0)
+    out float4 OutColor : SV_Target0
+#if OUTLINE_STAGE == 1
+    , out float4 OutGeometry : SV_Target1
+#endif
+)
 {
     float2 UV = SvPosition.xy * Input_ExtentInverse;
     float4 Feature = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
     uint Owner = uint(Feature.g + 0.5);
     bool HasOwner = Owner > 0u && Owner <= OutlineStyleCount && Feature.a > 0.5;
     float4 Color = 0.0;
-    float4 Style = 0.0;
+    float4 Style = 0.0, Sources = 0.0, Extra = 0.0;
     if (HasOwner)
     {
-        Color = OutlineStyleBuffer[(Owner - 1u) * 2u];
-        Style = OutlineStyleBuffer[(Owner - 1u) * 2u + 1u];
+        Color = OutlineStyleBuffer[(Owner - 1u) * 4u];
+        Style = OutlineStyleBuffer[(Owner - 1u) * 4u + 1u];
+        Sources = OutlineStyleBuffer[(Owner - 1u) * 4u + 2u];
+        Extra = OutlineStyleBuffer[(Owner - 1u) * 4u + 3u];
     }
 #if OUTLINE_STAGE == 0
-    float2 Mask = HasOwner && Color.a > 0.0 ? Edges(UV, Feature, Style) : float2(0.0, 0.0);
-    OutColor = float4(Mask, 0.0, 0.0);
+    float3 Mask = HasOwner && Color.a > 0.0 ? Edges(UV, Feature, Style, Sources, Extra) : float3(0,0,0);
+    OutColor = float4(Mask,0);
+#elif OUTLINE_STAGE == 1
+    float3 P = Position(UV);
+    float3 N = GeometryNormal(UV,P);
+    OutGeometry = HasOwner ? float4(N,dot(N,P)) : 0.0;
+    OutColor = Stabilize(UV,Feature,P,N,Extra.w);
 #else
     float4 Scene = SceneColorTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
-    float2 Mask = OutlineMaskTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rg;
-    if (OutlineDebugView >= 54u && OutlineDebugView <= 58u)
+    float4 Mask = OutlineMaskTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    if (OutlineDebugView >= 54u && OutlineDebugView <= 66u)
     {
         float3 Debug = 0.0;
-        if (OutlineDebugView == 54u) { Debug = max(Mask.r, Mask.g); }
+        if (OutlineDebugView == 54u) { Debug = max3(Mask.r, Mask.g, Mask.b); }
         else if (OutlineDebugView == 55u) { Debug = Mask.r; }
         else if (OutlineDebugView == 56u) { Debug = Mask.g; }
         else if (OutlineDebugView == 57u) { Debug = HasOwner && Feature.r > 0.0 ? LabelColor(Feature.r) : 0.0; }
-        else { Debug = HasOwner ? LabelColor(float(Owner)) * saturate(Feature.b) : 0.0; }
+        else if (OutlineDebugView == 58u) { Debug = HasOwner ? LabelColor(float(Owner)) * saturate(Feature.b) : 0.0; }
+        else if (OutlineDebugView == 65u) { Debug = max3(Mask.r,Mask.g,Mask.b); }
+        else if (OutlineDebugView == 66u) { Debug = Mask.a; }
+        else { Debug = Mask.b; }
         OutColor = float4(Debug * View.PreExposure, 1.0);
         return;
     }
-    float Alpha = saturate(max(Mask.r, Mask.g) * Color.a * Feature.b);
+    float Alpha = saturate(max3(Mask.r, Mask.g, Mask.b) * Color.a * Feature.b);
     OutColor = float4(lerp(Scene.rgb, Color.rgb * View.PreExposure, Alpha), Scene.a);
 #endif
 }
