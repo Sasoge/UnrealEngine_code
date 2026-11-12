@@ -6,6 +6,19 @@ class FViewInfo;
 class FSceneTextureUniformParameters;
 class FDeferredToonVolumeSceneProxy;
 
+// Frame-local RDG inputs retained across TSR and tonemapping. Labels remain at
+// primary resolution; coverage and history are rebuilt at the output resolution.
+struct FDeferredToonOutlineInputs
+{
+    FScreenPassTexture Features;
+    FRDGTextureRef Layers = nullptr;
+    FRDGTextureRef TextureAndReflection = nullptr;
+    TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures;
+    TArray<FDeferredToonVolumeSceneProxy*> Volumes;
+    uint32 DebugView = 0;
+    bool IsValid() const { return Features.IsValid() && !Volumes.IsEmpty(); }
+};
+
 inline bool IsDeferredToonOutlineDebug(uint32 DebugView)
 {
     return DebugView >= 54u && DebugView <= 66u;
@@ -13,5 +26,4 @@ inline bool IsDeferredToonOutlineDebug(uint32 DebugView)
 
 FScreenPassTextureSlice AddDeferredToonOutlinePasses(
     FRDGBuilder& GraphBuilder, const FViewInfo& View, const FScreenPassTextureSlice& SceneColor,
-    TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures, FRDGTextureRef Features, FRDGTextureRef Layers, FRDGTextureRef TextureAndReflection,
-    const TArray<FDeferredToonVolumeSceneProxy*>& Volumes, uint32 DebugView);
+    const FDeferredToonOutlineInputs& Inputs);

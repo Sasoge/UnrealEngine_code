@@ -507,6 +507,7 @@ void AddPostProcessingPasses(
 	// Assigned before and after the tonemapper.
 	FScreenPassTextureSlice SceneColorBeforeTonemapSlice;
 	FScreenPassTexture SceneColorAfterTonemap;
+    FDeferredToonOutlineInputs DeferredToonOutlineInputs;
 
 	// Unprocessed scene color stores the original input.
 	const FScreenPassTexture OriginalSceneColor = SceneColor;
@@ -1031,7 +1032,7 @@ void AddPostProcessingPasses(
 			DeferredToonInputs.SceneColor = SceneColorSlice;
 			DeferredToonInputs.SceneDepth = SceneDepth;
 			DeferredToonInputs.SceneTextures = Inputs.SceneTextures;
-			SceneColorSlice = AddDeferredToonVolumePass(GraphBuilder, View, Scene, DeferredToonInputs);
+			SceneColorSlice = AddDeferredToonVolumePass(GraphBuilder, View, Scene, DeferredToonInputs, DeferredToonOutlineInputs);
 		}
 		SceneColor = FScreenPassTexture();
 
@@ -2109,6 +2110,16 @@ void AddPostProcessingPasses(
 		}
 	}
 
+    // Display-space ink is composed after all scene AA/upscaling, bloom and color
+    // grading. Copy through a separate RT: SceneColor can already be the backbuffer.
+    if (DeferredToonOutlineInputs.IsValid())
+    {
+        const auto Outlined = AddDeferredToonOutlinePasses(GraphBuilder, View,
+            FScreenPassTextureSlice::CreateFromScreenPassTexture(GraphBuilder, SceneColor), DeferredToonOutlineInputs);
+        AddDrawTexturePass(GraphBuilder, View, Outlined, ViewFamilyOutput);
+        SceneColor = FScreenPassTexture(ViewFamilyOutput);
+    }
+
 	#if WITH_EDITOR || !UE_BUILD_SHIPPING
 	{
 		// Draw debug stuff directly onto the back buffer
@@ -2164,7 +2175,8 @@ void AddPostProcessingPasses(
 	// assigned after the pre-bloom chain, while later stages only generate bloom
 	// side buffers; using it here bypasses TAA/TSR treatment of the intermediate
 	// debug image.
-	if (ShouldPresentDeferredToonDebugView(View) && SceneColorBeforeTonemapSlice.IsValid() && ViewFamilyOutput.IsValid())
+	if (ShouldPresentDeferredToonDebugView(View) && !IsDeferredToonOutlineDebug(DeferredToonOutlineInputs.DebugView)
+        && SceneColorBeforeTonemapSlice.IsValid() && ViewFamilyOutput.IsValid())
 	{
 		AddDrawTexturePass(GraphBuilder, View, SceneColorBeforeTonemapSlice, ViewFamilyOutput);
 		SceneColor = FScreenPassTexture(ViewFamilyOutput);

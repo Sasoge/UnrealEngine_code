@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ScreenPass.h"
+#include "PostProcess/DeferredToonOutline.h"
 
 // [DeferredToon] Pre-tonemap RDG pass interface.
 class FScene;
@@ -27,4 +28,5 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
 	FRDGBuilder& GraphBuilder,
 	const FViewInfo& View,
 	FScene* Scene,
-	const FDeferredToonVolumePassInputs& Inputs);
+	const FDeferredToonVolumePassInputs& Inputs,
+    FDeferredToonOutlineInputs& OutlineInputs);

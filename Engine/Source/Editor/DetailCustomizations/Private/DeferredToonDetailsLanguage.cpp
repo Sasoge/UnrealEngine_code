@@ -86,11 +86,11 @@ void Apply(bool bChinese)
         // [DeferredToon] Keep new authoring controls bilingual.
         // [DeferredToon] Compact direct-highlight controls.
         {TEXT("bEnableOutline"), TEXT("启用描边"), TEXT("在盒体着色后绘制深度轮廓和所选风格化层的边界。附加来源按需勾选，不检测任意材质底色纹理细节。")},
-        {TEXT("OutlineColor"), TEXT("描边颜色"), TEXT("线性空间颜色，在 TAA/TSR 之前合成，仍受曝光和色调映射影响。")},
+        {TEXT("OutlineColor"), TEXT("描边颜色"), TEXT("显示端线性 sRGB 墨线颜色，在场景抗锯齿、泛光和色调映射后编码合成。满覆盖的黑色保持黑色；盒体混合及边缘抗锯齿仍影响覆盖率。")},
         {TEXT("AdditionalOutlineSources"), TEXT("附加描边来源"), TEXT("多选已有风格化层的边界；关闭、无数据或强度为零的层不产生描边。")},
-        {TEXT("bStabilizeOutlines"), TEXT("稳定描边"), TEXT("短历史重投影及当前邻域限制；遮挡变化、动态物体和设置变化时拒绝历史。不会冻结动态光照。")},
+        {TEXT("bStabilizeOutlines"), TEXT("稳定描边"), TEXT("稳定显示分辨率下的描边外缘；当前满覆盖线芯保持不透明。遮挡变化、动态物体和设置变化时拒绝历史，不会冻结动态光照。")},
         {TEXT("OutlineTextureContrast"), TEXT("纹理边缘对比度"), TEXT("阴影纹理相邻 RGB 的相对差异阈值；提高以忽略细碎纹理。")},
-        {TEXT("OutlineWidth"), TEXT("线宽"), TEXT("目标显示像素宽度 1～3；低渲染比例下保留最小采样覆盖，实际宽度可能增加。")},
+        {TEXT("OutlineWidth"), TEXT("线宽"), TEXT("最终输出像素宽度 1～3；根据原始边界重建实心线芯，外侧保留一像素抗锯齿。无法恢复低分辨率中已丢失的细小几何。")},
         {TEXT("OutlineOpacity"), TEXT("描边强度"), TEXT("0 关闭描边，1 完整应用；盒体羽化和混合强度仍会影响线条。")},
         {TEXT("bOutlineSilhouette"), TEXT("物体轮廓"), TEXT("沿深度不连续处的前景内侧绘制。不检测共面 Actor 编号或法线贴图细节。")},
         {TEXT("bOutlineDiffuseBands"), TEXT("明暗色块交界"), TEXT("比较实际直接漫反射档位标签；同配置档位合并，不描绘盒体边框。")},

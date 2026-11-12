@@ -711,7 +711,8 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
 	FRDGBuilder& GraphBuilder,
 	const FViewInfo& View,
 	FScene* Scene,
-	const FDeferredToonVolumePassInputs& Inputs)
+	const FDeferredToonVolumePassInputs& Inputs,
+    FDeferredToonOutlineInputs& OutlineInputs)
 {
 	if (CVarDeferredToonVolumes.GetValueOnRenderThread() <= 0 || !Scene || !Inputs.SceneColor.IsValid() || !Inputs.SceneTextures || !Scene->HasAnyDeferredToonVolume())
 	{
@@ -793,7 +794,12 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
     }
     if (bOutlineNeeded)
     {
-        Current = AddDeferredToonOutlinePasses(GraphBuilder, View, Current, Inputs.SceneTextures, OutlineFeatures, OutlineLayers, OutlineTexture, Volumes, OutlineDebug);
+        OutlineInputs.Features = FScreenPassTexture(OutlineFeatures, Inputs.SceneColor.ViewRect);
+        OutlineInputs.SceneTextures = Inputs.SceneTextures;
+        OutlineInputs.Layers = OutlineLayers;
+        OutlineInputs.TextureAndReflection = OutlineTexture;
+        OutlineInputs.Volumes = MoveTemp(Volumes);
+        OutlineInputs.DebugView = OutlineDebug;
     }
 	return Current;
 }
