@@ -250,7 +250,7 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Additional Boundaries", Bitmask, BitmaskEnum="/Script/Engine.EDeferredToonOutlineSource", EditCondition="bEnableOutline", EditConditionHides, ToolTip="Independently enable boundaries from already styled layers. Inactive, missing or zero-strength layers do not contribute."))
     int32 AdditionalOutlineSources = 0;
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Stabilize Outlines", EditCondition="bEnableOutline", EditConditionHides, ToolTip="Accumulate continuous edge coverage, then restore opaque ink cores and an antialiased fringe. Reject disocclusions, moving objects and changed settings; does not freeze dynamic shading."))
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Stabilize Outlines", EditCondition="bEnableOutline", EditConditionHides, ToolTip="Reconstruct primary-resolution edge coverage with a separate exposure-independent TAA history, then apply ink after scene post processing. Reject disocclusions, moving objects and changed settings. Thin subpixel edges retain partial coverage; dynamic shading can still move."))
     bool bStabilizeOutlines = true;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", AdvancedDisplay, meta=(DisplayName="Texture Edge Contrast", ClampMin="0.01", ClampMax="1.0", EditCondition="bEnableOutline", EditConditionHides, ToolTip="Relative RGB contrast required between mapped shadow-texture samples. Higher values suppress small texture detail."))

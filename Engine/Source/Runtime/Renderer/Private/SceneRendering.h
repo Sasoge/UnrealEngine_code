@@ -1000,7 +1000,7 @@ struct FDeferredToonReflectionHistory
 // One outline history per view; no radiance is fed back into lighting.
 struct FDeferredToonOutlineHistory
 {
-    TRefCountPtr<IPooledRenderTarget> Mask;
+    FTemporalAAHistory Coverage;
     TRefCountPtr<IPooledRenderTarget> Geometry;
     TRefCountPtr<IPooledRenderTarget> Features;
     FIntRect ViewRect;

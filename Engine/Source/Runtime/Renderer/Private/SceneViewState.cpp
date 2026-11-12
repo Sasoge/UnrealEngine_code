@@ -207,7 +207,8 @@ uint64 FPreviousViewInfo::GetGPUSizeBytes(bool bLogSizes) const
 
     if (DeferredToonOutlineHistory)
     {
-        TotalSize += GetRenderTargetGPUSizeBytes(DeferredToonOutlineHistory->Mask, bLogSizes);
+        for (const auto& RT : DeferredToonOutlineHistory->Coverage.RT)
+        { TotalSize += GetRenderTargetGPUSizeBytes(RT, bLogSizes); }
         TotalSize += GetRenderTargetGPUSizeBytes(DeferredToonOutlineHistory->Geometry, bLogSizes);
         TotalSize += GetRenderTargetGPUSizeBytes(DeferredToonOutlineHistory->Features, bLogSizes);
     }

@@ -6,6 +6,8 @@
 
 SCREEN_PASS_TEXTURE_VIEWPORT(Input)
 SCREEN_PASS_TEXTURE_VIEWPORT(Primary)
+SCREEN_PASS_TEXTURE_VIEWPORT(Coverage)
+uint bOutlineMaskIsPrimary;
 uint OutputDevice;
 uint OutputGamut;
 float OutputMaxLuminance;
@@ -14,11 +16,11 @@ Texture2D OutlineFeaturesTexture;
 Texture2D OutlineMaskTexture;
 Texture2D OutlineLayersTexture;
 Texture2D OutlineTextureAndReflection;
-Texture2D OutlineHistoryMask;
+Texture2D OutlineValidationTexture;
 Texture2D OutlineHistoryGeometry;
 Texture2D OutlineHistoryFeatures;
 uint bOutlineHistoryValid;
-float OutlineTemporalWeight;
+
 StructuredBuffer<float4> OutlineStyleBuffer;
 uint OutlineStyleCount;
 uint OutlineDebugView;
@@ -128,7 +130,10 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
             float2 BoundaryOffset = (CenterPosition + Axis * (float(Radius) - 0.5) - SamplePosition)
                 / max(RenderToDisplayScale, 0.01);
             float Distance = abs(dot(BoundaryOffset, DisplayAxis / DisplayStep));
-            float2 Coverage = saturate(float2(Style.x, Style.x * 0.5) + 0.5 - Distance);
+            // Rasterize the line at the jittered sample position. The dedicated
+            // reconstruction integrates its subpixel coverage; pre-blurring
+            // here as well would attenuate every sample of a narrow line.
+            float2 Coverage = step(Distance, float2(Style.x, Style.x * 0.5));
             if (max(Coverage.x, Coverage.y) <= 0.0) { break; }
             float2 NeighborUV = UV + Axis * float(Radius) * Primary_ExtentInverse;
             float2 OppositeUV = UV - Axis * float(Radius) * Primary_ExtentInverse;
@@ -183,15 +188,16 @@ float3 GeometryNormal(float2 UV, float3 P)
     return N*rsqrt(max(dot(N,N),1e-20));
 }
 
-void SurfaceGeometry(float2 UV, out float3 P, out float3 N)
+void SurfaceGeometry(float2 UV, float2 PlaneUV, out float3 P, out float3 N)
 {
     // Depth is point sampled: its position belongs to the PRIMARY pixel center,
     // not the fractional display coordinate. Mixing these locations made the
     // reconstructed plane move with jitter, rejecting otherwise valid history.
-    float2 CenterUV = (floor(UV * Primary_Extent) + 0.5) * Primary_ExtentInverse;
+    float2 CenterUV = (floor(PlaneUV * Primary_Extent) + 0.5) * Primary_ExtentInverse;
     float3 CenterP = Position(CenterUV);
     N = GeometryNormal(CenterUV,CenterP);
-    P = Position(UV);
+    float Z = SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler,CenterUV,0).r;
+    P = SvPositionToTranslatedWorld(float4(UV * Primary_Extent,Z,1));
     // Intersect the display-pixel ray with that local plane. Reprojecting the
     // snapped primary center instead would quantize motion into whole samples.
     float3 Ray = GetCameraVectorFromTranslatedWorldPosition(P);
@@ -202,19 +208,9 @@ void SurfaceGeometry(float2 UV, out float3 P, out float3 N)
     }
 }
 
-float3 ResolveInkCoverage(float3 Coverage)
+float ValidateHistory(float2 UV, float2 SourceUV, float4 Feature, float3 P, float3 N, float Enabled)
 {
-    // Stabilize continuous coverage, then recover an opaque core. Never feed
-    // this contrast restoration back into history, or each frame reinforces
-    // its own black spikes. Keep the 0.5 contour and a continuous AA fringe.
-    return saturate((Coverage - 0.2) / 0.6);
-}
-
-float4 Stabilize(float2 UV, float4 Feature, float3 P, float3 N, float Enabled)
-{
-    float3 Current = OutlineMaskTexture.SampleLevel(GlobalPointClampedSampler,UV,0).rgb;
-    float4 Result = float4(Current,0);
-    float2 SourceUV = PrimaryUV(UV);
+    const float Result = 0.0;
     float Z=SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler,SourceUV,0).r;
     if (bOutlineHistoryValid == 0u || Enabled < 0.5 || Feature.a < 0.5 || Z <= 0.0 || dot(N,N)<0.5) { return Result; }
     float4 CurrentClip=mul(float4(P,1),View.TranslatedWorldToClip);
@@ -242,7 +238,7 @@ float4 Stabilize(float2 UV, float4 Feature, float3 P, float3 N, float Enabled)
     float3 Expected=P+DFFastLocalSubtractDemote(PrimaryView.PrevPreViewTranslation,PrimaryView.PreViewTranslation);
     float Tolerance=clamp(ConvertFromDeviceZ(Z)*0.0005,0.25,2.0);
     float2 Pixel=HistoryUV*Input_Extent-0.5, Base=floor(Pixel), Fraction=frac(Pixel);
-    float3 History=0; float Total=0, HistoryAge=0;
+    float Total=0;
     [unroll] for (int Y=0;Y<2;++Y)
     {
         [unroll] for (int X=0;X<2;++X)
@@ -257,27 +253,10 @@ float4 Stabilize(float2 UV, float4 Feature, float3 P, float3 N, float Enabled)
             if (OldFeature.a<0.5 || OldFeature.g!=Feature.g
                 || dot(Geometry.xyz,N)<0.8 || abs(dot(Geometry.xyz,Expected)-Geometry.a)>Tolerance) { continue; }
             float W=(X?Fraction.x:1-Fraction.x)*(Y?Fraction.y:1-Fraction.y);
-            float4 Previous=OutlineHistoryMask.SampleLevel(GlobalPointClampedSampler,TapUV,0);
-            History+=Previous.rgb*W;
-            HistoryAge+=Previous.a*W;
             Total+=W;
         }
     }
-    if (Total<0.2) { return Result; }
-    float3 MinMask=Current, MaxMask=Current;
-    [unroll] for (int Y=-1;Y<=1;++Y)
-    {
-        [unroll] for (int X=-1;X<=1;++X)
-        {
-            float2 TapUV=clamp(UV+float2(X,Y)*Input_ExtentInverse,Input_UVViewportBilinearMin,Input_UVViewportBilinearMax);
-            float3 Tap=OutlineMaskTexture.SampleLevel(GlobalPointClampedSampler,TapUV,0).rgb;
-            MinMask=min(MinMask,Tap); MaxMask=max(MaxMask,Tap);
-        }
-    }
-    History=clamp(History/Total,MinMask,MaxMask);
-    float Age=min(HistoryAge/Total+1.0,32.0);
-    float W=min(OutlineTemporalWeight,Age/(Age+1.0))*saturate(Total)*saturate(1-MotionPixels/24.0);
-    return float4(lerp(Current,History,W),Age);
+    return step(0.2,Total);
 }
 
 void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition : SV_POSITION,
@@ -289,8 +268,39 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
 )
 {
     float2 UV = SvPosition.xy * Input_ExtentInverse;
+#if OUTLINE_STAGE == 0
+    // Feature labels and coverage use the same jittered primary sample grid.
+    float2 SourceUV = UV;
+#else
     float2 SourceUV = PrimaryUV(UV);
+#endif
     float4 Feature = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, SourceUV, 0);
+#if OUTLINE_STAGE != 0
+    // A reconstructed silhouette covers fractions of background pixels too.
+    // Do not clip it back to today's jittered point-sampled owner. Use the
+    // nearest contributing surface in the reconstruction footprint, only on
+    // empty background (never bleed over an unrelated foreground surface).
+    if (Feature.a < 0.5 && InverseDepth(SourceUV) <= 0.0)
+    {
+        float2 Pixel = SourceUV * Primary_Extent;
+        float2 Base = floor(Pixel - 0.5) + 0.5;
+        float Best = 1e10;
+        [unroll] for (int Y=0; Y<2; ++Y)
+        {
+            [unroll] for (int X=0; X<2; ++X)
+            {
+                float2 TapPosition = Base + float2(X,Y);
+                float2 TapUV = TapPosition * Primary_ExtentInverse;
+                float4 Tap = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler,TapUV,0);
+                float Distance = dot(TapPosition-Pixel,TapPosition-Pixel);
+                if (InsidePrimary(TapUV) && Tap.a > 0.5 && Tap.g > 0.0 && Distance < Best)
+                {
+                    Feature = Tap; SourceUV = TapUV; Best = Distance;
+                }
+            }
+        }
+    }
+#endif
     uint Owner = uint(Feature.g + 0.5);
     bool HasOwner = Owner > 0u && Owner <= OutlineStyleCount && Feature.a > 0.5;
     float4 Color = 0.0;
@@ -307,16 +317,19 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
     OutColor = float4(Mask,0);
 #elif OUTLINE_STAGE == 1
     float3 P, N;
-    SurfaceGeometry(SourceUV,P,N);
+    SurfaceGeometry(PrimaryUV(UV),SourceUV,P,N);
     OutGeometry = HasOwner ? float4(N,dot(N,P)) : 0.0;
     OutFeatures = Feature;
-    OutColor = Stabilize(UV,Feature,P,N,Extra.w);
+    OutColor = ValidateHistory(UV,SourceUV,Feature,P,N,Extra.w);
 #else
     float4 Scene = SceneColorTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
-    float4 Mask = OutlineMaskTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
-    // Apply the same display transfer with stabilization on or off. View 131
-    // intentionally remains raw continuous coverage for diagnosing the source.
-    if (OutlineDebugView != 65u) { Mask.rgb=ResolveInkCoverage(Mask.rgb); }
+    float2 ViewUV = (UV * Input_Extent - Input_ViewportMin) * Input_ViewportSizeInverse;
+    float2 MaskUV = bOutlineMaskIsPrimary != 0u ? PrimaryUV(UV)
+        : (ViewUV * Coverage_ViewportSize + Coverage_ViewportMin) * Coverage_ExtentInverse;
+    MaskUV = clamp(MaskUV, Coverage_UVViewportBilinearMin, Coverage_UVViewportBilinearMax);
+    float4 Mask = saturate(OutlineMaskTexture.SampleLevel(GlobalBilinearClampedSampler, MaskUV, 0));
+    // Coverage stays continuous through reconstruction AND composition. No final
+    // threshold/contrast curve that would turn subpixel changes back into steps.
     if (OutlineDebugView >= 54u && OutlineDebugView <= 66u)
     {
         float3 Debug = 0.0;
@@ -326,7 +339,7 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
         else if (OutlineDebugView == 57u) { Debug = HasOwner && Feature.r > 0.0 ? LabelColor(Feature.r) : 0.0; }
         else if (OutlineDebugView == 58u) { Debug = HasOwner ? LabelColor(float(Owner)) * saturate(Feature.b) : 0.0; }
         else if (OutlineDebugView == 65u) { Debug = max3(Mask.r,Mask.g,Mask.b); }
-        else if (OutlineDebugView == 66u) { Debug = step(0.5,Mask.a); }
+        else if (OutlineDebugView == 66u) { Debug = OutlineValidationTexture.SampleLevel(GlobalPointClampedSampler,UV,0).r; }
         else { Debug = Mask.b; }
         OutColor = float4(Debug, 1.0);
         return;

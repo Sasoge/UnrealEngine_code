@@ -49,12 +49,15 @@ enum class ETAAPassConfig
 	// Permutation for hair.
 	Hair,
 
+	// Independent linear coverage channels, without scene exposure or color weighting.
+	ToonOutlineUpsampling,
+
 	MAX
 };
 
 static FORCEINLINE bool IsTAAUpsamplingConfig(ETAAPassConfig Pass)
 {
-	return Pass == ETAAPassConfig::MainUpsampling || Pass == ETAAPassConfig::DiaphragmDOFUpsampling || Pass == ETAAPassConfig::MainSuperSampling;
+	return Pass == ETAAPassConfig::MainUpsampling || Pass == ETAAPassConfig::DiaphragmDOFUpsampling || Pass == ETAAPassConfig::MainSuperSampling || Pass == ETAAPassConfig::ToonOutlineUpsampling;
 }
 
 static FORCEINLINE bool IsMainTAAConfig(ETAAPassConfig Pass)
@@ -128,6 +131,11 @@ struct FTAAPassParameters
 	// If 1, a bilateral filter based on the circle-of-confusion for depth-of-field is used to reject history.
 	// If 0, this is disabled.
 	float CoCBilateralFilterStrength = 1.0;
+
+	// Only consumed by ToonOutlineUpsampling; other TAA configurations are unchanged.
+	FRDGTexture* CoverageHistoryValidity = nullptr;
+	FVector4f CoverageHistoryUVTransform = FVector4f(1, 1, 0, 0);
+	float CoverageCurrentFrameWeight = 0.1f;
 
 
 	FTAAPassParameters(const FViewInfo& View)
