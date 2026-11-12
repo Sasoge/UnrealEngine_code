@@ -873,6 +873,9 @@ struct FTemporalAAHistory
 // Structure in charge of storing all information about TSR's history.
 struct FTSRHistory
 {
+	// Optional previous-frame ink only. It shares TSR reprojection, not radiance/exposure.
+	TRefCountPtr<IPooledRenderTarget> ToonOutlineInk;
+	uint32 ToonOutlineSettingsHash = 0;
 	// Output resolution.
 	TRefCountPtr<IPooledRenderTarget> ColorArray;
 	TRefCountPtr<IPooledRenderTarget> MetadataArray;

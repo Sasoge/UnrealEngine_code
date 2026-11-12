@@ -161,6 +161,13 @@ uint HistoryArrayIndices_HighFrequency;
 Texture2DArray<tsr_halfC> PrevHistoryColorTexture;
 Texture2DArray<tsr_halfM> PrevHistoryMetadataTexture;
 
+#if DIM_TOON_OUTLINE
+Texture2D<float4> InputToonOutlineInk;
+Texture2D<float4> PrevToonOutlineInk;
+RWTexture2D<float4> ToonOutlineInkOutput;
+uint bToonOutlineHistoryValid;
+#endif
+
 RWTexture2DArray<tsr_halfC> HistoryColorOutput;
 RWTexture2DArray<tsr_halfM> HistoryMetadataOutput;
 
@@ -935,6 +942,21 @@ void MainCS(
 	// Reproject history
 	tsr_halfCx2 PrevHighFrequencyColor;
 	tsr_half2 PrevHistoryValidity;
+	#if DIM_TOON_OUTLINE
+		float4 PrevInk[DPV_PIXEL_PER_LANE];
+		float4 FilteredInk[DPV_PIXEL_PER_LANE];
+		float4 MinInk[DPV_PIXEL_PER_LANE];
+		float4 MaxInk[DPV_PIXEL_PER_LANE];
+		float InkWeight[DPV_PIXEL_PER_LANE];
+		float4 FinalInk[DPV_PIXEL_PER_LANE];
+		UNROLL for (uint InkId = 0; InkId < DPV_PIXEL_PER_LANE; ++InkId)
+		{
+			PrevInk[InkId] = FilteredInk[InkId] = 0;
+			MinInk[InkId] = 1e20;
+			MaxInk[InkId] = 0;
+			InkWeight[InkId] = 0;
+		}
+	#endif
 
 	#if CONFIG_SELECTIVE_REPROJECTION
 	BRANCH
@@ -987,6 +1009,11 @@ void MainCS(
 
 					RawHighFrequency[i][PixelId] = BilinearSampleColorHistory(PrevHistoryColorTexture, float3(SampleUV, FrameIndex));
 					RawMetadata[i][PixelId]      = PrevHistoryMetadataTexture.SampleLevel(GlobalBilinearClampedSampler, float3(SampleUV, FrameIndex), 0);
+					#if DIM_TOON_OUTLINE
+						// Same jitter-free reprojection and bicubic locations as main TSR.
+						// Unlike radiance, coverage/ink must never be pre-exposure corrected.
+						PrevInk[PixelId] += PrevToonOutlineInk.SampleLevel(GlobalBilinearClampedSampler, SampleUV, 0) * float(KernelWeight[PixelId]);
+					#endif
 				}
 
 			} // for (uint i = 0; i < BICUBIC_CATMULL_ROM_SAMPLES; i++)
@@ -1195,6 +1222,17 @@ void MainCS(
 				for (uint PixelId = 0; PixelId < DPV_PIXEL_PER_LANE; PixelId++)
 				{
 					RawInputColorArray[SampleId][PixelId] = InputSceneColorTexture[dpv_access_pixel(InputSamplePixelPos, PixelId)];
+					#if DIM_TOON_OUTLINE
+						float4 InkSample = InputToonOutlineInk[dpv_access_pixel(InputSamplePixelPos, PixelId)];
+						float W = float(SampleSpatialWeight[PixelId]);
+						FilteredInk[PixelId] += InkSample * W;
+						InkWeight[PixelId] += W;
+						if (SampleId == 0 || !bIsDisabledSample[PixelId])
+						{
+							MinInk[PixelId] = min(MinInk[PixelId], InkSample);
+							MaxInk[PixelId] = max(MaxInk[PixelId], InkSample);
+						}
+					#endif
 				}
 			} // for (uint SampleId = 0; SampleId < CONFIG_SAMPLES_COUNT; SampleId++)
 		}
@@ -1280,6 +1318,20 @@ void MainCS(
 		#endif
 
 		tsr_half2 OutputValidity = CurrentWeight + PrevWeight;
+		#if DIM_TOON_OUTLINE
+			UNROLL for (uint InkId = 0; InkId < DPV_PIXEL_PER_LANE; ++InkId)
+			{
+				float4 CurrentInk = FilteredInk[InkId] / max(InkWeight[InkId], 1e-6);
+				bool ValidInk = bToonOutlineHistoryValid != 0 && !bIsHistoryResurrection[InkId] && !bIsOffScreen[InkId];
+				float W = ValidInk ? saturate(float(PrevWeight[InkId]) / max(float(OutputValidity[InkId]), 1e-6)) : 0;
+				float4 ClampedInk = clamp(PrevInk[InkId], MinInk[InkId], MaxInk[InkId]);
+				// TSR relaxes its clamp on stable surfaces so a subpixel line survives
+				// jitter phases with no current sample. Always clamping here erases it.
+				float4 HistoryInk = lerp(ClampedInk, PrevInk[InkId], float(DisableHistoryClamp[InkId]));
+				FinalInk[InkId] = max(lerp(CurrentInk, HistoryInk, W), 0);
+				FinalInk[InkId].a = saturate(FinalInk[InkId].a);
+			}
+		#endif
 
 		tsr_half2 PrevHistoryToneWeight = HdrWeightY(Luma4(BlendedPrevHighFrequencyColor));
 		tsr_half2 FilteredInputToneWeight = HdrWeight4(FilteredInputColor);
@@ -1358,6 +1410,9 @@ void MainCS(
 			{
 				HistoryColorOutput[tsr_short3(dpv_lo(LocalHistoryPixelPos), HistoryArrayIndices_HighFrequency)] = dpv_lo(FinalHighFrequencyColor);
 				HistoryMetadataOutput[tsr_short3(dpv_lo(LocalHistoryPixelPos), 0)]  = dpv_lo(FinalMetadata);
+				#if DIM_TOON_OUTLINE
+					ToonOutlineInkOutput[dpv_lo(LocalHistoryPixelPos)] = FinalInk[0];
+				#endif
 			}
 		
 			// Output final history hi pixel.
@@ -1365,6 +1420,9 @@ void MainCS(
 			{
 				HistoryColorOutput[tsr_short3(dpv_hi(LocalHistoryPixelPos), HistoryArrayIndices_HighFrequency)] = dpv_hi(FinalHighFrequencyColor);
 				HistoryMetadataOutput[tsr_short3(dpv_hi(LocalHistoryPixelPos), 0)] = dpv_hi(FinalMetadata);
+				#if DIM_TOON_OUTLINE
+					ToonOutlineInkOutput[dpv_hi(LocalHistoryPixelPos)] = FinalInk[1];
+				#endif
 			}
 			#endif // !CONFIG_ENABLE_DUAL_PIXEL_VECTORIZATION
 		}

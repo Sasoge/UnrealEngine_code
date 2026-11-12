@@ -232,7 +232,7 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Enable Outline", EditCondition="OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade || OutputMode == EDeferredToonVolumeOutputMode::ToonRecompose", EditConditionHides, ToolTip="Outline visible geometry and selected stylized layer boundaries after volume shading. Additional sources are optional; arbitrary base-color texture detail is not detected."))
     bool bEnableOutline = false;
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Outline Color", HideAlphaChannel, EditCondition="bEnableOutline", EditConditionHides, ToolTip="Scene-linear outline color. Applied once before TAA/TSR; exposure and tonemapping still affect it."))
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Outline Color", HideAlphaChannel, EditCondition="bEnableOutline", EditConditionHides, ToolTip="With TSR, display-linear ink is composed after post processing using temporally reconstructed coverage. Black stays black at full coverage. Other AA methods retain the pre-tonemap path."))
     FLinearColor OutlineColor = FLinearColor(0.015f, 0.01f, 0.008f, 1.0f);
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Line Width", ClampMin="1.0", ClampMax="3.0", EditCondition="bEnableOutline", EditConditionHides, ToolTip="Target width in display pixels (1-3). Low rendering resolution may require a wider minimum footprint."))
@@ -250,7 +250,7 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Additional Boundaries", Bitmask, BitmaskEnum="/Script/Engine.EDeferredToonOutlineSource", EditCondition="bEnableOutline", EditConditionHides, ToolTip="Independently enable boundaries from already styled layers. Inactive, missing or zero-strength layers do not contribute."))
     int32 AdditionalOutlineSources = 0;
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Stabilize Outlines", EditCondition="bEnableOutline", EditConditionHides, ToolTip="Reproject and clamp short outline coverage history. Reject disocclusions, moving objects and changed settings; does not freeze dynamic shading."))
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Stabilize Outlines", EditCondition="bEnableOutline", EditConditionHides, ToolTip="Reproject and clamp short outline coverage history before the main temporal upscaler. Disabling this does not disable TSR reconstruction. Does not freeze changing AO or reflections."))
     bool bStabilizeOutlines = true;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", AdvancedDisplay, meta=(DisplayName="Texture Edge Contrast", ClampMin="0.01", ClampMax="1.0", EditCondition="bEnableOutline", EditConditionHides, ToolTip="Relative RGB contrast required between mapped shadow-texture samples. Higher values suppress small texture detail."))

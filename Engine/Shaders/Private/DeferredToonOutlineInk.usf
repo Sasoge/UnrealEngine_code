@@ -1,0 +1,57 @@
+#include "Common.ush"
+#include "ScreenPass.ush"
+#include "TonemapCommon.ush"
+
+SCREEN_PASS_TEXTURE_VIEWPORT(Scene)
+SCREEN_PASS_TEXTURE_VIEWPORT(Ink)
+Texture2D SceneTexture;
+Texture2D InkTexture;
+uint bPreviewCoverage;
+uint OutputDevice;
+uint OutputGamut;
+float OutputMaxLuminance;
+
+// Display-referred linear sRGB, independent of exposure, bloom and film curve.
+float3 EncodeInk(float3 Color)
+{
+    Color = max(Color, 0.0);
+    float3 GammaColor = pow(Color, InverseGamma.y);
+    if (OutputDevice == 0u) { return LinearToSrgb(GammaColor); }
+    if (OutputDevice == 1u) { return LinearTo709Branchless(GammaColor); }
+    if (OutputDevice == 2u) { return pow(Color, InverseGamma.z); }
+    if (OutputDevice == 3u || OutputDevice == 4u)
+    {
+        const float3x3 SRGBToAP1 = mul(XYZ_2_AP1_MAT, mul(D65_2_D60_CAT, sRGB_2_XYZ_MAT));
+        float3 GamutColor = mul(OuputGamutMappingMatrix(OutputGamut), mul(SRGBToAP1, Color));
+        return LinearToST2084(max(GamutColor, 0.0) * 80.0);
+    }
+    return Color;
+}
+
+float4 SampleInk(float2 UV)
+{
+    return InkTexture.SampleLevel(GlobalBilinearClampedSampler,
+        clamp(UV, Ink_UVViewportBilinearMin, Ink_UVViewportBilinearMax), 0);
+}
+
+void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition : SV_POSITION,
+    out float4 OutColor : SV_Target0)
+{
+    float2 ViewUV = (SvPosition.xy - Scene_ViewportMin) * Scene_ViewportSizeInverse;
+    float2 UV = (Ink_ViewportMin + ViewUV * Ink_ViewportSize) * Ink_ExtentInverse;
+    float2 Footprint = Ink_ViewportSize * Scene_ViewportSizeInverse;
+    float4 Payload;
+    if (max(Footprint.x, Footprint.y) > 1.1)
+    {
+        // Positive area filter for the usual 200% TSR history. No HDR weighting or sharpening.
+        float2 D = 0.25 * Footprint * Ink_ExtentInverse;
+        Payload = (SampleInk(UV-D) + SampleInk(UV+D)
+            + SampleInk(UV+float2(D.x,-D.y)) + SampleInk(UV+float2(-D.x,D.y))) * 0.25;
+    }
+    else { Payload = SampleInk(UV); }
+    float Coverage = saturate(Payload.a);
+    if (bPreviewCoverage != 0u) { OutColor = float4(Coverage.xxx, 1.0); return; }
+    float4 SceneColor = SceneTexture.Load(int3(SvPosition.xy, 0));
+    float3 Color = Payload.rgb / max(Payload.a, 1e-5);
+    OutColor = float4(lerp(SceneColor.rgb, EncodeInk(Color), Coverage), SceneColor.a);
+}

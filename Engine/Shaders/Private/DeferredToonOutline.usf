@@ -17,6 +17,7 @@ float OutlineTemporalWeight;
 StructuredBuffer<float4> OutlineStyleBuffer;
 uint OutlineStyleCount;
 uint OutlineDebugView;
+uint bExportOutlineInk;
 float2 RenderToDisplayScale;
 
 bool Inside(float2 UV)
@@ -231,6 +232,12 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
 #else
     float4 Scene = SceneColorTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
     float4 Mask = OutlineMaskTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    if (bExportOutlineInk != 0u)
+    {
+        float Coverage = saturate(max3(Mask.r, Mask.g, Mask.b) * Color.a * Feature.b);
+        OutColor = float4(max(Color.rgb, 0.0) * Coverage, Coverage);
+        return;
+    }
     if (OutlineDebugView >= 54u && OutlineDebugView <= 66u)
     {
         float3 Debug = 0.0;

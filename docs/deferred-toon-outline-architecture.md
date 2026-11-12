@@ -1,6 +1,6 @@
 # 盒体描边架构与使用
 
-更新：2026-11-11。首版基线 `8eb8e14`；本轮扩展高光、阴影纹理及其他已分档层，并加入短历史稳定。以下描述当前实现；各阶段验证记录见文末。
+更新：2026-11-13。提边与短历史沿用稳定基线 `1bc982c`（由 `7f59d63` 恢复）；TSR 模式新增随主重建的墨色覆盖通道和末尾合成。以下描述当前实现；各阶段验证记录见文末。
 
 ## 使用
 
@@ -11,7 +11,7 @@
 | 物体轮廓 | 外轮廓、前后遮挡边界，画在前景内侧 |
 | 明暗色块交界 | 直接漫反射分档的交界 |
 | 附加描边来源 | 多选：直接高光、阴影纹理、材质 AO、实时 AO、间接漫反射、倒影分档；默认全不选 |
-| 描边颜色 / 强度 | 线性空间颜色和覆盖强度；仍经过曝光和色调映射 |
+| 描边颜色 / 强度 | TSR 下为显示线性墨色与覆盖强度，末尾合成；其他 AA 方式保留旧的曝光/色调映射前合成 |
 | 线宽 | 1～3 个显示像素，默认 2；按渲染/显示尺寸换算 |
 | 稳定描边 | 默认开启；校验并复用短历史覆盖率，不累积最终画面颜色 |
 | 深度容差（高级） | 默认 0.02，排除连续斜面之后检测相对逆深度断层 |
@@ -28,9 +28,14 @@
   → 盒体风格化与颜色合成，同时导出描边特征
   → 同一归属、连续深度内比较色块；独立提取几何轮廓
   → 可选：重投影上一帧覆盖率，几何校验、邻域限制
-  → 所有来源取最大覆盖率，统一合成一次
-  → UE TAA/TSR → 后续后处理与色调映射
+  → 所有来源取最大覆盖率 × 描边强度 × 盒体归属贡献
+  → 导出预乘墨色 RGB + 连续覆盖率 A（场景颜色此时不含描边）
+  → 主 TSR UpdateHistory 同时重建场景颜色和独立墨色覆盖
+  → 场景继续泛光、曝光、色调映射及其他后处理
+  → 使用重建后的覆盖率在最终输出叠加墨色
 ```
+
+上述为当前默认 TSR 路径。TAA、第三方上采样和无 AA 沿用 `1bc982c` 的提前合成；`r.Toon.DeferredVolumes.OutlineLateInk 0` 可在 TSR 下恢复旧路径对照。没有描边或描边预览时不创建新通道。
 
 不重新渲染场景、不增加 Lumen 射线，也不修改 Surface Cache、Base Pass 或逐灯光 MRT。附加 MRT 仅位于现有盒体后处理 Pass。此实现不是对最终 SceneColor 做一次 Sobel；它区分几何深度边界与各层已分档的语义边界。
 
@@ -45,6 +50,8 @@
 | `OutlineTexture` | FloatRGBA：RGB 已映射阴影纹理，A 倒影档位 |
 | `OutlineMask` / `OutlineStableMask` | FloatRGBA：RGB 分别是轮廓、直接漫反射、附加来源的覆盖率，A 历史接受标志 |
 | `OutlineGeometry` | RGBA32F：深度重建几何法线 XYZ、平面偏移 W，用于历史几何校验 |
+| `DeferredToon.InkInput` | FloatRGBA：RGB 为显示线性墨色乘覆盖率，A 为连续覆盖率；主渲染分辨率 |
+| `TSR.ToonOutlineInk` | FloatRGBA：主 TSR 历史分辨率的重建墨色覆盖；只保存相邻一帧，不加入场景颜色历史 |
 
 前两类离散数据使用点采样。`OutlineFeatures.R=0` 表示无直接漫反射分档；附加特征使用 **-1 无效，0 有效档位**，避免将“没有该层”误判为最暗档。只有需要附加来源或预览附加来源时才分配 `OutlineLayers/Texture`。
 
@@ -83,11 +90,17 @@
 
 ## 合成与成本
 
-`Coverage = max(轮廓, 直接漫反射, 附加来源)`，`Alpha = saturate(Coverage * 描边强度 * 归属贡献)`。最终颜色 `lerp(盒体颜色, 描边颜色 * PreExposure, Alpha)`，保留 SceneColor alpha，交叠来源不重复加深。
+`Coverage = max(轮廓, 直接漫反射, 附加来源)`，`Alpha = saturate(Coverage * 描边强度 * 归属贡献)`。TSR 输入保存 `(InkRGB * Alpha, Alpha)`；末尾解预乘、转换到输出颜色编码，然后 `lerp(最终场景颜色, 墨色, Alpha)`。保留 SceneColor alpha，交叠来源不重复加深。完整覆盖时纯黑为 0；抗锯齿边缘的部分覆盖仍与背景混色，不再次二分。
+
+主 TSR 的可选 `DIM_TOON_OUTLINE` permutation 复用其采样坐标、空间核、重投影、历史拒绝/权重和稳定区域限幅放宽。覆盖率不经过预曝光校正、HDR 亮度权重或随机颜色量化。独立纹理没有改变 SceneColor 的 alpha，也不进入 Lumen/SSR 的场景颜色历史，不增加另一整套 TSR Pass。启用额外历史复活（`r.TSR.Resurrection`）时，复活帧没有对应墨色历史，相关像素使用当前覆盖；不能把另一帧的投影用于上一帧墨色。
+
+墨色历史在镜头切换、尺寸不兼容、样式签名变化或通道关闭后失效。常见 200% 历史以正权重面积采样归到输出像素；不锐化或阈值化遮罩。原有 `Edges` 和 `Stabilize` 的提边算法、分数线宽覆盖与几何校验保持不变。
 
 关闭且无描边预览：无附加特征 MRT、无描边 Pass。只开基础线：增加特征导出、边缘提取、合成；稳定开启再增加一次 Pass 与历史资源；选附加来源则增加两张 FloatRGBA 特征链及邻域读取。成本随分辨率、盒体数量和来源增加，不保证免费。
 
 以 1920×1080 为例，一张 FloatRGBA 约 15.8 MiB，一张 RGBA32F 约 31.6 MiB；专用历史保存稳定遮罩、几何、基础特征，共约 63.3 MiB，不含当帧资源和新增 SceneColor。附加两张特征每套约 31.6 MiB。RDG 可以复用临时资源，但不应把单张大小当成总峰值。4K 同格式约为四倍；本轮未提供可靠的目标场景毫秒开销结论。
+
+本轮额外保存一张主 TSR 历史分辨率 FloatRGBA：1080p 输出、100% 历史约 15.8 MiB，200% 历史约 63.3 MiB。还需当帧写入纹理、主分辨率墨色输入和最后合成输出；峰值不等于持久历史大小。UpdateHistory 增加纹理读取/写入，末尾增加合成，未开启时使用原 permutation。没有宣称性能免费。
 
 ## 调试索引
 
@@ -105,12 +118,15 @@
 
 调试面板、组件和全局控制台共用索引。125～130 临时强制预览所选来源，不修改来源勾选，也不会把原生光照自动变成分档模式。其他光照调试图保持独立，不叠加描边。公开编号 125～132 对应追加内部 ID 59～66，全部旧保存值保持。
 
+TSR 新路径中的 **120 合并遮罩** 显示最终落笔实际使用的覆盖率，包括描边强度及盒体权重。其余来源/原始/历史诊断保留原路径，因此单源预览与 120 不保证逐像素相加相等。132 仍表示提边阶段的短历史接受，不表示主 TSR 的接受率。旧的最终调试显示本来就经过主 TSR，原代码所谓“绕过 TSR”的注释有误，本轮已修正。
+
 ## 代码与验证入口
 
 - `Engine/Shaders/Private/PostProcessDeferredToonVolumes.usf`：特征导出，与当前分层合成共用结果。
 - `Engine/Source/Runtime/Renderer/Private/PostProcess/PostProcessDeferredToonVolumes.cpp`：可选 MRT、数据提供者、所有盒体后调用描边。
 - `Engine/Shaders/Private/DeferredToonOutline.usf`：提边、历史校验与统一合成三个 permutation。
 - `Engine/Source/Runtime/Renderer/Private/PostProcess/DeferredToonOutline.cpp`：RDG、来源表、历史签名及生命周期。
+- `TemporalSuperResolution.cpp` / `TSRUpdateHistory.usf`：可选墨色覆盖同步重建；`DeferredToonOutlineInk.usf` / `PostProcessing.cpp`：最终覆盖采样与墨色合成。
 - `DeferredToonVolumeComponent`、`DeferredToonVolumeSceneProxy`：双语属性与渲染快照；`SceneRendering.h`、`SceneViewState.cpp`：历史与显存统计。
 - `DeferredToonDebugViews.h`、`DeferredToonDebugViewsTest.cpp`、调试面板：索引与兼容性。
 
@@ -149,3 +165,35 @@ SM6 城市场景 `/Game/CartoonStreet/Levels/Level_Day` 输出 `ToonOutlineMotio
 ## 后续边界
 
 首版线宽仍是有限屏幕邻域覆盖。更细的次像素描边、长距离线宽一致性、曲率/法线折线、独立发光色块、共面不同物体和任意材质底色的颜色分界仍需单独设计；本轮没有借最终 SceneColor 一次边缘检测将它们混入。AO 与反射的源噪声优化仍应在对应分层完成，描边历史只负责短时覆盖稳定。
+
+## 2026-11-13：保留稳定提边，随主 TSR 重建后落墨
+
+用户确认恢复到 `1bc982c` 后稳定性可接受，但墨色发灰。本轮保留其全部提边/短历史函数，避免恢复后来显示分辨率提边和独立 Gen4 TAA 的实现。源代码逐函数比对确认 `DeferredToonOutline.usf` 从 `Inside` 到 `MainPS` 前的全部辅助函数与 `1bc982c` 一致，包括分数线宽覆盖。
+
+第一轮把墨色历史始终限制在当前输入采样的 min/max 内，夹具静止边缘局部平均变化约为旧版的 5 倍。原因是亚像素线在某些 jitter 帧缺少当前样本，强制限幅将其历史清掉。修正为复用 TSR 的 `DisableHistoryClamp`，在其判断稳定的区域保留历史覆盖；最终不再单独锐化/二值化 alpha。
+
+测试也修正了配对截图的历史年龄：启动时 240 帧用于预热，之后每张配对图统一在 camera cut 后 40 帧截取，固定 jitter 索引只用于黑度/合成公式检查。运动与稳定性部分恢复真实 jitter，用连续 24 张普通 PIE 截图；没有用 HighResShot 或 Computer Use，也没有保存用户关卡、材质。
+
+新增 `verify_outline_tsr_ink_editor.py` / `check_outline_tsr_ink.py`。最终 SM6 夹具输出 `ToonOutlineTSRInk-061358`：
+
+- 100%、67%、50% 主渲染比例，线宽 1/2/3 均保留内部线，覆盖总量随线宽增加。
+- 遮罩与最终纯黑合成公式一致，99.9% 分位 RGB 误差约 2/255（跨普通帧的场景量化差异）；完整覆盖核心的 RGB 通过小于 0.02 检查。
+- 零强度预览为全零；预曝光 0.25、1、4 不改变覆盖率；停止移动后未检测到夹具的持续旧位置拖影。
+- 1 像素线没有全覆盖核心，这是亚像素覆盖结果，不能为强行变黑而再次阈值化，否则会恢复闪烁/丢线。
+
+静止比较只统计 24 帧内曾有覆盖的像素（覆盖 >0.025），不使用被大量黑背景稀释的全帧均值。下表是归一化到 0～1 的相邻帧绝对差均值：
+
+| 样本 | 线宽 | 旧路径 | 新路径 |
+|---|---:|---:|---:|
+| 夹具 67% | 1 | 0.001592 | 0.001755 |
+| 夹具 67% | 2 | 0.002733 | 0.002834 |
+| 城市 67% | 1 | 0.003067 | 0.002672 |
+| 城市 67% | 2 | 0.005719 | 0.004561 |
+
+城市场景 `/Game/CartoonStreet/Levels/Level_Day` 输出 `ToonOutlineTSRInk-061954`；临时打开各个附加来源，在既有着色配置下比较静止、移动、停止及正常输出，局部时域回归通过。截图已目视核对，不能将这一个视角的结果当成所有相机位置或用户最终艺术验收。
+
+`UnrealEditor Win64 Development` 构建通过。日志仍有此前已存在的启动 AutomationTest `Condition failed`，不能将启动日志称作零错误；本轮渲染脚本正常完成，新增 Shader 没有编译错误。
+
+SM5 基础回归发现最终墨色 Shader 缺少 `View` uniform 绑定，已补齐并重新构建、重新运行。最终 `outline-fallback-sm5-final.log` 无该绑定 ensure；`check_outline_images.py` 通过（轮廓 5148、漫反射线 3641、关闭描边最大 RGB 差 0），覆盖旧路径、零强度、重叠归属、原有调试和 TSR 冒烟验证。
+
+当前限制：专门的线条覆盖重建只接在内置 TSR；非 TSR 使用旧路径。只保存相邻一帧墨色，不恢复多帧旧墨色；对之后任意用户后处理材质造成的空间扭曲未提供额外跟踪。显示编码实现涵盖 SDR/线性/PQ 分支，但本轮实际验证的是 SDR。新增历史显存和最后合成成本已列于上文，尚无可靠的目标显卡 GPU 毫秒对照结论。

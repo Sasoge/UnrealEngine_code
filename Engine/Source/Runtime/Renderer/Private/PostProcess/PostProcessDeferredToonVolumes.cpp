@@ -793,7 +793,7 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
     }
     if (bOutlineNeeded)
     {
-        Current = AddDeferredToonOutlinePasses(GraphBuilder, View, Current, Inputs.SceneTextures, OutlineFeatures, OutlineLayers, OutlineTexture, Volumes, OutlineDebug);
+        Current = AddDeferredToonOutlinePasses(GraphBuilder, View, Current, Inputs.SceneTextures, OutlineFeatures, OutlineLayers, OutlineTexture, Volumes, OutlineDebug, Inputs.OutlineInk);
     }
 	return Current;
 }

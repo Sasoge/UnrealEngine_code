@@ -6,6 +6,18 @@ class FViewInfo;
 class FSceneTextureUniformParameters;
 class FDeferredToonVolumeSceneProxy;
 
+// Display-linear premultiplied ink and continuous coverage. This never enters GI/SSR radiance.
+struct FDeferredToonOutlineInk
+{
+    FScreenPassTexture Texture;
+    uint32 SettingsHash = 0;
+    bool bPreviewCoverage = false;
+};
+
+bool IsDeferredToonLateOutlineEnabled();
+FScreenPassTexture AddDeferredToonOutlineInkPass(FRDGBuilder& GraphBuilder, const FViewInfo& View,
+    FScreenPassTexture SceneColor, const FDeferredToonOutlineInk& Ink);
+
 inline bool IsDeferredToonOutlineDebug(uint32 DebugView)
 {
     return DebugView >= 54u && DebugView <= 66u;
@@ -14,4 +26,4 @@ inline bool IsDeferredToonOutlineDebug(uint32 DebugView)
 FScreenPassTextureSlice AddDeferredToonOutlinePasses(
     FRDGBuilder& GraphBuilder, const FViewInfo& View, const FScreenPassTextureSlice& SceneColor,
     TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures, FRDGTextureRef Features, FRDGTextureRef Layers, FRDGTextureRef TextureAndReflection,
-    const TArray<FDeferredToonVolumeSceneProxy*>& Volumes, uint32 DebugView);
+    const TArray<FDeferredToonVolumeSceneProxy*>& Volumes, uint32 DebugView, FDeferredToonOutlineInk* OutInk = nullptr);

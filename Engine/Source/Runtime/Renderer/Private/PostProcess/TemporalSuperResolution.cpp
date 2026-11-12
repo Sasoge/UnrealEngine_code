@@ -1167,12 +1167,17 @@ class FTSRUpdateHistoryCS : public FTSRShader
 	};
 
 	class FQualityDim : SHADER_PERMUTATION_ENUM_CLASS("DIM_UPDATE_QUALITY", EQuality);
+	class FToonOutlineDim : SHADER_PERMUTATION_BOOL("DIM_TOON_OUTLINE");
 
-	using FPermutationDomain = TShaderPermutationDomain<FQualityDim, FTSRShader::F16BitVALUDim, FTSRShader::FAlphaChannelDim>;
+	using FPermutationDomain = TShaderPermutationDomain<FQualityDim, FTSRShader::F16BitVALUDim, FTSRShader::FAlphaChannelDim, FToonOutlineDim>;
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT_INCLUDE(FTSRCommonParameters, CommonParameters)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, InputSceneColorTexture)
+		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, InputToonOutlineInk)
+		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, PrevToonOutlineInk)
+		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D, ToonOutlineInkOutput)
+		SHADER_PARAMETER(uint32, bToonOutlineHistoryValid)
 
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, HistoryRejectionTexture)
 		SHADER_PARAMETER_RDG_TEXTURE_SRV(Texture2D, ReprojectionBoundaryTexture)
@@ -3033,6 +3038,22 @@ FDefaultTemporalUpscaler::FOutputs AddTemporalSuperResolutionPasses(
 	}
 
 	// Update temporal history.
+	// Only the immediately preceding ink frame is stored. Resurrected scene histories
+	// have no matching ink payload and explicitly use current coverage instead.
+	const bool bToonOutline = PassInputs.ToonOutlineInk.IsValid();
+	FRDGTextureRef ToonOutlineHistory = nullptr;
+	const bool bToonOutlineHistoryValid = bToonOutline && !bCameraCut
+		&& InputHistory.ToonOutlineInk.IsValid()
+		&& InputHistory.ToonOutlineSettingsHash == PassInputs.ToonOutlineSettingsHash
+		&& InputHistory.OutputViewportRect == FIntRect(FIntPoint::ZeroValue, HistorySize)
+		&& InputHistory.ToonOutlineInk->GetDesc().Extent == HistoryExtent;
+	if (bToonOutline)
+	{
+		check(PassInputs.ToonOutlineInk.ViewRect == InputRect);
+		ToonOutlineHistory = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(HistoryExtent, PF_FloatRGBA,
+			FClearValueBinding::Transparent, TexCreate_ShaderResource | TexCreate_UAV), TEXT("TSR.ToonOutlineInk"));
+		AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(ToonOutlineHistory), FVector4f(0, 0, 0, 0));
+	}
 	FRDGTextureSRVRef UpdateHistoryTextureSRV = nullptr;
 	FRDGTextureSRVRef SceneColorOutputHalfResTextureSRV = nullptr;
 	FRDGTextureSRVRef SceneColorOutputQuarterResTextureSRV = nullptr;
@@ -3050,6 +3071,11 @@ FDefaultTemporalUpscaler::FOutputs AddTemporalSuperResolutionPasses(
 		PassParameters->CommonParameters = CommonParameters;
 		PassParameters->InputSceneColorTexture = InputSceneColorTexture;
 		PassParameters->HistoryRejectionTexture = HistoryRejectionTexture;
+		PassParameters->InputToonOutlineInk = bToonOutline ? PassInputs.ToonOutlineInk.Texture : nullptr;
+		PassParameters->PrevToonOutlineInk = bToonOutlineHistoryValid
+			? GraphBuilder.RegisterExternalTexture(InputHistory.ToonOutlineInk) : BlackDummy;
+		PassParameters->ToonOutlineInkOutput = bToonOutline ? GraphBuilder.CreateUAV(ToonOutlineHistory) : nullptr;
+		PassParameters->bToonOutlineHistoryValid = bToonOutlineHistoryValid;
 
 		PassParameters->ReprojectionBoundaryTexture = ReprojectionBoundaryTexture ? ReprojectionBoundaryTexture : GraphBuilder.CreateSRV(FRDGTextureSRVDesc(BlackUintDummy));
 		PassParameters->ReprojectionJacobianTexture = ReprojectionJacobianTexture ? ReprojectionJacobianTexture : GraphBuilder.CreateSRV(FRDGTextureSRVDesc(BlackUintDummy));
@@ -3209,6 +3235,7 @@ FDefaultTemporalUpscaler::FOutputs AddTemporalSuperResolutionPasses(
 
 		FTSRUpdateHistoryCS::FPermutationDomain PermutationVector;
 		PermutationVector.Set<FTSRUpdateHistoryCS::FQualityDim>(UpdateHistoryQuality);
+		PermutationVector.Set<FTSRUpdateHistoryCS::FToonOutlineDim>(bToonOutline);
 		PermutationVector.Set<FTSRShader::F16BitVALUDim>(bUse16BitVALU);
 		PermutationVector.Set<FTSRShader::FAlphaChannelDim>(bSupportsAlpha);
 
@@ -3323,6 +3350,12 @@ FDefaultTemporalUpscaler::FOutputs AddTemporalSuperResolutionPasses(
 	if (!View.bStatePrevViewInfoIsReadOnly)
 	{
 		OutputHistory.InputViewportRect = InputRect;
+		OutputHistory.ToonOutlineInk.SafeRelease();
+		OutputHistory.ToonOutlineSettingsHash = PassInputs.ToonOutlineSettingsHash;
+		if (ToonOutlineHistory)
+		{
+			GraphBuilder.QueueTextureExtraction(ToonOutlineHistory, &OutputHistory.ToonOutlineInk);
+		}
 		OutputHistory.OutputViewportRect = FIntRect(FIntPoint(0, 0), HistorySize);
 		OutputHistory.FormatBit = uint32(HistoryFormatBits);
 		OutputHistory.FrameStorageCount     = HistorySliceSequence.FrameStorageCount;
@@ -3603,6 +3636,10 @@ FDefaultTemporalUpscaler::FOutputs AddTemporalSuperResolutionPasses(
 
 	FDefaultTemporalUpscaler::FOutputs Outputs;
 	Outputs.FullRes = FScreenPassTextureSlice(SceneColorOutputTextureSRV, OutputRect);
+	if (ToonOutlineHistory)
+	{
+		Outputs.ToonOutlineInk = FScreenPassTexture(ToonOutlineHistory, FIntRect(FIntPoint::ZeroValue, HistorySize));
+	}
 	if (SceneColorOutputHalfResTextureSRV)
 	{
 		Outputs.HalfRes.TextureSRV = SceneColorOutputHalfResTextureSRV;

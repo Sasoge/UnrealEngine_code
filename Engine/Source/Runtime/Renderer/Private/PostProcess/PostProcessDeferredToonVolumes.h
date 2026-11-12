@@ -7,12 +7,14 @@ class FScene;
 class FDeferredToonVolumeSceneProxy;
 class FSceneTextureUniformParameters;
 class FViewInfo;
+struct FDeferredToonOutlineInk;
 
 struct FDeferredToonVolumePassInputs
 {
 	FScreenPassTextureSlice SceneColor;
 	FScreenPassTexture SceneDepth;
 	TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures;
+	FDeferredToonOutlineInk* OutlineInk = nullptr;
 };
 
 // [DeferredToon] Translates the grouped console index to the stable shader ID used by the

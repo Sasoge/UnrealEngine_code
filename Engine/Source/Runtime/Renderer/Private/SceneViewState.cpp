@@ -139,6 +139,10 @@ uint64 FTSRHistory::GetGPUSizeBytes(bool bLogSizes) const
 		GetRenderTargetGPUSizeBytes(MetadataArray, bLogSizes) +
 		GetRenderTargetGPUSizeBytes(GuideArray, bLogSizes) +
 		GetRenderTargetGPUSizeBytes(MoireArray, bLogSizes);
+	if (ToonOutlineInk.IsValid())
+	{
+		TotalSize += GetRenderTargetGPUSizeBytes(ToonOutlineInk, bLogSizes);
+	}
 
 	if (CoverageArray.IsValid())
 	{

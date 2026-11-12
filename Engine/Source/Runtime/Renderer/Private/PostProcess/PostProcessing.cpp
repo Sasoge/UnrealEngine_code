@@ -31,6 +31,7 @@
 #include "PostProcess/PostProcessMotionBlur.h"
 // [DeferredToon] Volume pass is inserted before the pre-bloom material chain.
 #include "PostProcess/PostProcessDeferredToonVolumes.h"
+#include "PostProcess/DeferredToonOutline.h"
 #include "PostProcess/PostProcessDOF.h"
 #include "PostProcess/PostProcessUpscale.h"
 #include "PostProcess/PostProcessHMD.h"
@@ -507,6 +508,7 @@ void AddPostProcessingPasses(
 	// Assigned before and after the tonemapper.
 	FScreenPassTextureSlice SceneColorBeforeTonemapSlice;
 	FScreenPassTexture SceneColorAfterTonemap;
+	FDeferredToonOutlineInk ToonOutlineInk;
 
 	// Unprocessed scene color stores the original input.
 	const FScreenPassTexture OriginalSceneColor = SceneColor;
@@ -1031,6 +1033,10 @@ void AddPostProcessingPasses(
 			DeferredToonInputs.SceneColor = SceneColorSlice;
 			DeferredToonInputs.SceneDepth = SceneDepth;
 			DeferredToonInputs.SceneTextures = Inputs.SceneTextures;
+			if (TAAConfig == EMainTAAPassConfig::TSR && IsDeferredToonLateOutlineEnabled())
+			{
+				DeferredToonInputs.OutlineInk = &ToonOutlineInk;
+			}
 			SceneColorSlice = AddDeferredToonVolumePass(GraphBuilder, View, Scene, DeferredToonInputs);
 		}
 		SceneColor = FScreenPassTexture();
@@ -1043,6 +1049,8 @@ void AddPostProcessingPasses(
 		{
 			FDefaultTemporalUpscaler::FInputs UpscalerPassInputs;
 			UpscalerPassInputs.SceneColor = FScreenPassTexture(SceneColorSlice);
+			UpscalerPassInputs.ToonOutlineInk = ToonOutlineInk.Texture;
+			UpscalerPassInputs.ToonOutlineSettingsHash = ToonOutlineInk.SettingsHash;
 			UpscalerPassInputs.SceneDepth = FScreenPassTexture(SceneDepth.Texture, View.ViewRect);
 			UpscalerPassInputs.SceneVelocity = FScreenPassTexture(Velocity.Texture, View.ViewRect);
 			if (PassSequence.IsEnabled(EPass::MotionBlur))
@@ -1113,6 +1121,7 @@ void AddPostProcessingPasses(
 			}
 
 			SceneColorSlice = Outputs.FullRes;
+			ToonOutlineInk.Texture = Outputs.ToonOutlineInk;
 			HalfResSceneColor = Outputs.HalfRes;
 			QuarterResSceneColor = Outputs.QuarterRes;
 			EighthResSceneColor = Outputs.EighthRes;
@@ -2162,11 +2171,18 @@ void AddPostProcessingPasses(
 	// result once at the end of desktop post processing and map its primary view
 	// rect to the final view-family output. SceneColorBeforeTonemapSlice is
 	// assigned after the pre-bloom chain, while later stages only generate bloom
-	// side buffers; using it here bypasses TAA/TSR treatment of the intermediate
-	// debug image.
-	if (ShouldPresentDeferredToonDebugView(View) && SceneColorBeforeTonemapSlice.IsValid() && ViewFamilyOutput.IsValid())
+	// side buffers. This image already passed through the main temporal upscaler.
+	// The merged outline preview instead displays the exact final ink coverage below.
+	if (!ToonOutlineInk.Texture.IsValid() && ShouldPresentDeferredToonDebugView(View) && SceneColorBeforeTonemapSlice.IsValid() && ViewFamilyOutput.IsValid())
 	{
 		AddDrawTexturePass(GraphBuilder, View, SceneColorBeforeTonemapSlice, ViewFamilyOutput);
+		SceneColor = FScreenPassTexture(ViewFamilyOutput);
+	}
+
+	if (ToonOutlineInk.Texture.IsValid() && ViewFamilyOutput.IsValid())
+	{
+		SceneColor = AddDeferredToonOutlineInkPass(GraphBuilder, View, SceneColor, ToonOutlineInk);
+		AddDrawTexturePass(GraphBuilder, View, SceneColor, ViewFamilyOutput);
 		SceneColor = FScreenPassTexture(ViewFamilyOutput);
 	}
 

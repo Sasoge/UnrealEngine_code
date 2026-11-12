@@ -1,4 +1,5 @@
 #include "PostProcess/DeferredToonOutline.h"
+#include "PostProcess/PostProcessTonemap.h"
 
 #include "DeferredToonVolumeSceneProxy.h"
 #include "DataDrivenShaderPlatformInfo.h"
@@ -11,6 +12,8 @@
 
 namespace
 {
+TAutoConsoleVariable<int32> CVarOutlineLateInk(TEXT("r.Toon.DeferredVolumes.OutlineLateInk"), 1,
+    TEXT("TSR: reconstruct outline coverage with the main history update and apply ink after post processing. 0 restores early composition for comparison."), ECVF_RenderThreadSafe);
 TAutoConsoleVariable<float> CVarOutlineHistoryWeight(TEXT("r.Toon.DeferredVolumes.OutlineTemporalWeight"), 0.65f,
     TEXT("Outline coverage history weight (0-0.85). Zero bypasses dedicated stabilization. History is geometrically validated and clamped to current edge support."), ECVF_RenderThreadSafe);
 class FDeferredToonOutlinePS : public FGlobalShader
@@ -44,21 +47,69 @@ public:
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, OutlineStyleBuffer)
         SHADER_PARAMETER(uint32, OutlineStyleCount)
         SHADER_PARAMETER(uint32, OutlineDebugView)
+        SHADER_PARAMETER(uint32, bExportOutlineInk)
         SHADER_PARAMETER(FVector2f, RenderToDisplayScale)
         RENDER_TARGET_BINDING_SLOTS()
     END_SHADER_PARAMETER_STRUCT()
 };
 IMPLEMENT_GLOBAL_SHADER(FDeferredToonOutlinePS, "/Engine/Private/DeferredToonOutline.usf", "MainPS", SF_Pixel);
+
+class FDeferredToonOutlineInkPS : public FGlobalShader
+{
+public:
+    DECLARE_GLOBAL_SHADER(FDeferredToonOutlineInkPS);
+    SHADER_USE_PARAMETER_STRUCT(FDeferredToonOutlineInkPS, FGlobalShader);
+    BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+        SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
+        SHADER_PARAMETER_STRUCT(FScreenPassTextureViewportParameters, Scene)
+        SHADER_PARAMETER_STRUCT(FScreenPassTextureViewportParameters, Ink)
+        SHADER_PARAMETER_STRUCT_INCLUDE(FTonemapperOutputDeviceParameters, OutputDevice)
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2D, SceneTexture)
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2D, InkTexture)
+        SHADER_PARAMETER(uint32, bPreviewCoverage)
+        RENDER_TARGET_BINDING_SLOTS()
+    END_SHADER_PARAMETER_STRUCT()
+    static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+    {
+        return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5);
+    }
+};
+IMPLEMENT_GLOBAL_SHADER(FDeferredToonOutlineInkPS, "/Engine/Private/DeferredToonOutlineInk.usf", "MainPS", SF_Pixel);
+}
+
+bool IsDeferredToonLateOutlineEnabled() { return CVarOutlineLateInk.GetValueOnRenderThread() != 0; }
+
+FScreenPassTexture AddDeferredToonOutlineInkPass(FRDGBuilder& GraphBuilder, const FViewInfo& View,
+    FScreenPassTexture SceneColor, const FDeferredToonOutlineInk& Ink)
+{
+    check(Ink.Texture.IsValid());
+    const auto Output = FScreenPassRenderTarget::CreateFromInput(GraphBuilder, SceneColor,
+        ERenderTargetLoadAction::ENoAction, TEXT("DeferredToon.FinalInk"));
+    auto* P = GraphBuilder.AllocParameters<FDeferredToonOutlineInkPS::FParameters>();
+    P->View = View.ViewUniformBuffer;
+    P->Scene = GetScreenPassTextureViewportParameters(FScreenPassTextureViewport(SceneColor));
+    P->Ink = GetScreenPassTextureViewportParameters(FScreenPassTextureViewport(Ink.Texture));
+    P->OutputDevice = GetTonemapperOutputDeviceParameters(*View.Family);
+    P->SceneTexture = SceneColor.Texture;
+    P->InkTexture = Ink.Texture.Texture;
+    P->bPreviewCoverage = Ink.bPreviewCoverage;
+    P->RenderTargets[0] = Output.GetRenderTargetBinding();
+    TShaderMapRef<FDeferredToonOutlineInkPS> Shader(View.ShaderMap);
+    AddDrawScreenPass(GraphBuilder, RDG_EVENT_NAME("DeferredToon FinalInk"), View,
+        FScreenPassTextureViewport(Output), FScreenPassTextureViewport(SceneColor), Shader, P);
+    return FScreenPassTexture(Output);
 }
 
 FScreenPassTextureSlice AddDeferredToonOutlinePasses(
     FRDGBuilder& GraphBuilder, const FViewInfo& View, const FScreenPassTextureSlice& SceneColor,
     TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures, FRDGTextureRef Features, FRDGTextureRef Layers, FRDGTextureRef TextureAndReflection,
-    const TArray<FDeferredToonVolumeSceneProxy*>& Volumes, uint32 DebugView)
+    const TArray<FDeferredToonVolumeSceneProxy*>& Volumes, uint32 DebugView, FDeferredToonOutlineInk* OutInk)
 {
     check(Features && !Volumes.IsEmpty());
     const FScreenPassTexture Input = FScreenPassTexture::CopyFromSlice(GraphBuilder, SceneColor);
     const FScreenPassTextureViewport Viewport(Input);
+    // Other diagnostic views retain their original pre-tonemap presentation.
+    const bool bExportInk = OutInk && (DebugView == 0u || DebugView == 54u);
     const FIntPoint DisplaySize = View.UnscaledViewRect.Size();
     const FVector2f Scale(float(Input.ViewRect.Width()) / FMath::Max(DisplaySize.X, 1),
         float(Input.ViewRect.Height()) / FMath::Max(DisplaySize.Y, 1));
@@ -125,6 +176,12 @@ FScreenPassTextureSlice AddDeferredToonOutlinePasses(
     FScreenPassRenderTarget Output = FScreenPassRenderTarget::CreateFromInput(GraphBuilder, Input,
         ERenderTargetLoadAction::ELoad, TEXT("DeferredToon.OutlineComposite"));
     AddClearRenderTargetPass(GraphBuilder, Output.Texture, FLinearColor::Black);
+    if (bExportInk)
+    {
+        Output = FScreenPassRenderTarget(GraphBuilder.CreateTexture(Mask->Desc, TEXT("DeferredToon.InkInput")),
+            Input.ViewRect, ERenderTargetLoadAction::ELoad);
+        AddClearRenderTargetPass(GraphBuilder, Output.Texture, FLinearColor::Transparent);
+    }
     FRDGTextureRef StableMask = Mask, Geometry = nullptr;
     if (bTemporal)
     {
@@ -156,6 +213,7 @@ FScreenPassTextureSlice AddDeferredToonOutlinePasses(
         P->OutlineStyleBuffer = GraphBuilder.CreateSRV(StyleBuffer);
         P->OutlineStyleCount = Volumes.Num();
         P->OutlineDebugView = DebugView;
+        P->bExportOutlineInk = bExportInk;
         P->RenderToDisplayScale = Scale;
         P->RenderTargets[0] = Stage < 2 ? FRenderTargetBinding(Stage == 0 ? Mask : StableMask, ERenderTargetLoadAction::ELoad) : Output.GetRenderTargetBinding();
         if (Stage == 1) { P->RenderTargets[1] = FRenderTargetBinding(Geometry, ERenderTargetLoadAction::ELoad); }
@@ -176,5 +234,12 @@ FScreenPassTextureSlice AddDeferredToonOutlinePasses(
         GraphBuilder.QueueTextureExtraction(Features, &Next->Features);
     }
     else if (View.ViewState && !View.bStatePrevViewInfoIsReadOnly) { View.ViewState->PrevFrameViewInfo.DeferredToonOutlineHistory.Reset(); }
+    if (bExportInk)
+    {
+        OutInk->Texture = FScreenPassTexture(Output);
+        OutInk->SettingsHash = HashCombineFast(SettingsHash, GetTypeHash(TemporalWeight));
+        OutInk->bPreviewCoverage = DebugView == 54u;
+        return SceneColor;
+    }
     return FScreenPassTextureSlice::CreateFromScreenPassTexture(GraphBuilder, FScreenPassTexture(Output));
 }

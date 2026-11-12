@@ -204,6 +204,8 @@ struct FDefaultTemporalUpscaler
 		bool bGenerateVelocityFlattenTextures = false;
 		EPixelFormat DownsampleOverrideFormat;
 		FScreenPassTexture SceneColor;
+		FScreenPassTexture ToonOutlineInk;
+		uint32 ToonOutlineSettingsHash = 0;
 		FScreenPassTexture SceneDepth;
 		FScreenPassTexture SceneVelocity;
 		FTranslucencyPassResources PostDOFTranslucencyResources;
@@ -214,6 +216,8 @@ struct FDefaultTemporalUpscaler
 	struct FOutputs
 	{
 		FScreenPassTextureSlice FullRes;
+		// Native history resolution; the final ink pass resolves coverage to display pixels.
+		FScreenPassTexture ToonOutlineInk;
 		FScreenPassTextureSlice HalfRes;
 		FScreenPassTextureSlice QuarterRes;
 		FScreenPassTextureSlice EighthRes;
