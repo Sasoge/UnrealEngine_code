@@ -107,22 +107,6 @@
 			#define AA_SAMPLE_CACHE_METHOD (AA_SAMPLE_CACHE_METHOD_LDS)
 		#endif
 	#endif
-#elif TAA_PASS_CONFIG == 8 // Toon outline coverage (independent of scene TSR).
-	#define AA_HISTORY_PAYLOAD (HISTORY_PAYLOAD_RGB)
-	#define AA_BICUBIC 1
-	#define AA_CROSS 1
-	#define AA_DYNAMIC 1
-	#define AA_MANUALLY_CLAMP_HISTORY_UV 1
-	#define AA_TONE 0
-	#define AA_YCOCG 0
-	#define AA_UPSAMPLE 1
-	#define AA_UPSAMPLE_ADAPTIVE_FILTERING 1
-	#define AA_FILTERED 1
-	#define AA_SAMPLES 9
-	#define AA_HISTORY_CLAMPING_BOX (HISTORY_CLAMPING_BOX_SAMPLE_DISTANCE)
-	#define AA_ENABLE_STOCASTIC_QUANTIZATION 0
-	#undef AA_SINGLE_PASS_RESPONSIVE
-	#define AA_SINGLE_PASS_RESPONSIVE 0
 #elif TAA_PASS_CONFIG == 7 // Used for Hair
 	#define AA_HISTORY_PAYLOAD (HISTORY_PAYLOAD_RGB_OPACITY)
 	#define AA_DYNAMIC 1
@@ -514,8 +498,6 @@ static const uint kNeighborsCount = 9;
 
 float HistoryPreExposureCorrection;
 float CurrentFrameWeight;
-Texture2D CoverageHistoryValidity;
-float4 CoverageHistoryUVTransform;
 int bCameraCut;
 
 DECLARE_SCALAR_ARRAY(float, SampleWeights, 9);
@@ -922,9 +904,7 @@ float GetSceneColorHdrWeight(
 	in FTAAInputParameters InputParams,
 	float4 SceneColor)
 {
-	#if TAA_PASS_CONFIG == 8
-		return 1.0; // Coverage channels are independent scalar masks, not HDR color.
-	#elif AA_YCOCG
+	#if AA_YCOCG
 		return HdrWeightY(SceneColor.x, InputParams.FrameExposureScale);
 	#else
 		return HdrWeight4(SceneColor.rgb, InputParams.FrameExposureScale);
@@ -1992,9 +1972,6 @@ FTAAHistoryPayload TemporalAASample(uint2 GroupId, uint2 GroupThreadId, uint Gro
 
 	// Per frame setup.
 	InputParams.FrameExposureScale = ToScalarMemory(FrameExposureScale * View.OneOverPreExposure);
-#if TAA_PASS_CONFIG == 8
-	InputParams.FrameExposureScale = 1.0;
-#endif
 
 
 	// Per pixel setup.
@@ -2168,12 +2145,6 @@ FTAAHistoryPayload TemporalAASample(uint2 GroupId, uint2 GroupThreadId, uint Gro
 
 	// Whether the feedback needs to be reset.
 	bool IgnoreHistory = OffScreen || bCameraCut;
-#if TAA_PASS_CONFIG == 8
-	// Geometry/box ownership rejection is provided by the outline pass. Region
-	// labels themselves are never interpolated or compared to reject coverage.
-	float2 ValidityUV = ViewportUV * CoverageHistoryUVTransform.xy + CoverageHistoryUVTransform.zw;
-	IgnoreHistory = IgnoreHistory || CoverageHistoryValidity.SampleLevel(InputSceneColorSampler, ValidityUV, 0).r < 0.5;
-#endif
 
 	// DYNAMIC ANTI GHOSTING
 	// ---------------------
@@ -2272,9 +2243,7 @@ FTAAHistoryPayload TemporalAASample(uint2 GroupId, uint2 GroupThreadId, uint Gro
 		#endif
 
 		// Make sure to have at least some small contribution
-#if TAA_PASS_CONFIG != 8
 		BlendFinal = max( BlendFinal, saturate( 0.01 * LumaHistory / abs( LumaFiltered - LumaHistory ) ) );
-#endif
 
 		#if AA_NAN && (COMPILER_GLSL || COMPILER_METAL)
 			// The current Metal & GLSL compilers don't handle saturate(NaN) -> 0, instead they return NaN/INF.
@@ -2331,9 +2300,6 @@ FTAAHistoryPayload TemporalAASample(uint2 GroupId, uint2 GroupThreadId, uint Gro
 	}
 
 	OutputPayload.Color = TransformBackToRawLinearSceneColor(OutputPayload.Color);
-#if TAA_PASS_CONFIG == 8
-	OutputPayload.Color = saturate(OutputPayload.Color);
-#endif
 	
 	#if AA_NAN
 		// Transform NaNs to black, transform negative colors to black.

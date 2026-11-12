@@ -110,8 +110,6 @@ public:
 		SHADER_PARAMETER(FVector2f, ScreenPosAbsMax)
 		SHADER_PARAMETER(float, HistoryPreExposureCorrection)
 		SHADER_PARAMETER(float, CurrentFrameWeight)
-		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, CoverageHistoryValidity)
-		SHADER_PARAMETER(FVector4f, CoverageHistoryUVTransform)
 		SHADER_PARAMETER(int32, bCameraCut)
 
 		SHADER_PARAMETER_SCALAR_ARRAY(float, SampleWeights, [9])
@@ -492,7 +490,6 @@ const TCHAR* const kTAAOutputNames[] = {
 	TEXT("DOF.TemporalAA"),
 	TEXT("DOF.TemporalAA"),
 	TEXT("Hair.TemporalAA"),
-	TEXT("DeferredToon.OutlineTAA"),
 };
 
 const TCHAR* const kTAAPassNames[] = {
@@ -504,7 +501,6 @@ const TCHAR* const kTAAPassNames[] = {
 	TEXT("DOF"),
 	TEXT("DOFUpsampling"),
 	TEXT("Hair"),
-	TEXT("ToonOutlineUpsampling"),
 };
 
 const TCHAR* const kTAAQualityNames[] = {
@@ -733,13 +729,6 @@ FTAAOutputs AddTemporalAAPass(
 
 		PassParameters->ViewUniformBuffer = View.ViewUniformBuffer;
 		PassParameters->CurrentFrameWeight = CVarTemporalAACurrentFrameWeight.GetValueOnRenderThread();
-		if (Inputs.Pass == ETAAPassConfig::ToonOutlineUpsampling)
-		{
-			check(Inputs.CoverageHistoryValidity);
-			PassParameters->CurrentFrameWeight = Inputs.CoverageCurrentFrameWeight;
-			PassParameters->CoverageHistoryValidity = Inputs.CoverageHistoryValidity;
-			PassParameters->CoverageHistoryUVTransform = Inputs.CoverageHistoryUVTransform;
-		}
 		PassParameters->bCameraCut = bCameraCut;
 
 		PassParameters->SceneDepthTexture = Inputs.SceneDepthTexture;
@@ -869,8 +858,7 @@ FTAAOutputs AddTemporalAAPass(
 			ResDivisor / float(DestRect.Width()),
 			ResDivisor / float(DestRect.Height()));
 
-		PassParameters->HistoryPreExposureCorrection = Inputs.Pass == ETAAPassConfig::ToonOutlineUpsampling
-			? 1.0f : View.PreExposure / View.PrevViewInfo.SceneColorPreExposure;
+		PassParameters->HistoryPreExposureCorrection = View.PreExposure / View.PrevViewInfo.SceneColorPreExposure;
 
 		{
 			float InvSizeX = 1.0f / float(InputExtent.X);
