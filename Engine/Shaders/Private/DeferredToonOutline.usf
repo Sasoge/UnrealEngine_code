@@ -183,14 +183,44 @@ float3 GeometryNormal(float2 UV, float3 P)
     return N*rsqrt(max(dot(N,N),1e-20));
 }
 
+void SurfaceGeometry(float2 UV, out float3 P, out float3 N)
+{
+    // Depth is point sampled: its position belongs to the PRIMARY pixel center,
+    // not the fractional display coordinate. Mixing these locations made the
+    // reconstructed plane move with jitter, rejecting otherwise valid history.
+    float2 CenterUV = (floor(UV * Primary_Extent) + 0.5) * Primary_ExtentInverse;
+    float3 CenterP = Position(CenterUV);
+    N = GeometryNormal(CenterUV,CenterP);
+    P = Position(UV);
+    // Intersect the display-pixel ray with that local plane. Reprojecting the
+    // snapped primary center instead would quantize motion into whole samples.
+    float3 Ray = GetCameraVectorFromTranslatedWorldPosition(P);
+    float Denominator = dot(N,Ray);
+    if (abs(Denominator) > 0.05)
+    {
+        P += Ray * (dot(N,CenterP-P) / Denominator);
+    }
+}
+
+float3 ResolveInkCoverage(float3 Coverage)
+{
+    // Stabilize continuous coverage, then recover an opaque core. Never feed
+    // this contrast restoration back into history, or each frame reinforces
+    // its own black spikes. Keep the 0.5 contour and a continuous AA fringe.
+    return saturate((Coverage - 0.2) / 0.6);
+}
+
 float4 Stabilize(float2 UV, float4 Feature, float3 P, float3 N, float Enabled)
 {
     float3 Current = OutlineMaskTexture.SampleLevel(GlobalPointClampedSampler,UV,0).rgb;
     float4 Result = float4(Current,0);
     float2 SourceUV = PrimaryUV(UV);
     float Z=SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler,SourceUV,0).r;
-    if (bOutlineHistoryValid == 0u || Enabled < 0.5 || Feature.a < 0.5 || Z <= 0.0) { return Result; }
-    float2 Screen=(SourceUV-View.ScreenPositionScaleBias.wz)/View.ScreenPositionScaleBias.xy;
+    if (bOutlineHistoryValid == 0u || Enabled < 0.5 || Feature.a < 0.5 || Z <= 0.0 || dot(N,N)<0.5) { return Result; }
+    float4 CurrentClip=mul(float4(P,1),View.TranslatedWorldToClip);
+    if (CurrentClip.w<=0.0) { return Result; }
+    float2 Screen=CurrentClip.xy/CurrentClip.w;
+    Z=CurrentClip.z/CurrentClip.w;
     float4 Clip=mul(float4(Screen,Z,1),View.ClipToPrevClipWithAA);
     if (Clip.w<=0.0) { return Result; }
     float3 PrevScreen=Clip.xyz/Clip.w;
@@ -212,7 +242,7 @@ float4 Stabilize(float2 UV, float4 Feature, float3 P, float3 N, float Enabled)
     float3 Expected=P+DFFastLocalSubtractDemote(PrimaryView.PrevPreViewTranslation,PrimaryView.PreViewTranslation);
     float Tolerance=clamp(ConvertFromDeviceZ(Z)*0.0005,0.25,2.0);
     float2 Pixel=HistoryUV*Input_Extent-0.5, Base=floor(Pixel), Fraction=frac(Pixel);
-    float3 History=0; float Total=0;
+    float3 History=0; float Total=0, HistoryAge=0;
     [unroll] for (int Y=0;Y<2;++Y)
     {
         [unroll] for (int X=0;X<2;++X)
@@ -221,10 +251,15 @@ float4 Stabilize(float2 UV, float4 Feature, float3 P, float3 N, float Enabled)
             if (!Inside(TapUV)) { continue; }
             float4 OldFeature=OutlineHistoryFeatures.SampleLevel(GlobalPointClampedSampler,TapUV,0);
             float4 Geometry=OutlineHistoryGeometry.SampleLevel(GlobalPointClampedSampler,TapUV,0);
-            if (OldFeature.a<0.5 || OldFeature.g!=Feature.g || OldFeature.r!=Feature.r
+            // A band label can change as the same surface crosses a subpixel
+            // boundary. Validate ownership/geometry here; current neighborhood
+            // support below rejects vanished or displaced lighting edges.
+            if (OldFeature.a<0.5 || OldFeature.g!=Feature.g
                 || dot(Geometry.xyz,N)<0.8 || abs(dot(Geometry.xyz,Expected)-Geometry.a)>Tolerance) { continue; }
             float W=(X?Fraction.x:1-Fraction.x)*(Y?Fraction.y:1-Fraction.y);
-            History+=OutlineHistoryMask.SampleLevel(GlobalPointClampedSampler,TapUV,0).rgb*W;
+            float4 Previous=OutlineHistoryMask.SampleLevel(GlobalPointClampedSampler,TapUV,0);
+            History+=Previous.rgb*W;
+            HistoryAge+=Previous.a*W;
             Total+=W;
         }
     }
@@ -240,11 +275,9 @@ float4 Stabilize(float2 UV, float4 Feature, float3 P, float3 N, float Enabled)
         }
     }
     History=clamp(History/Total,MinMask,MaxMask);
-    float W=OutlineTemporalWeight*saturate(Total)*saturate(1-MotionPixels/24.0);
-    // History softens only fractional edge coverage. A confirmed current core
-    // remains opaque; history cannot turn solid black ink into translucent gray.
-    float3 Stable = max(Current*0.6,lerp(Current,History,W));
-    return float4(lerp(Stable,1.0,step(0.999,Current)),1);
+    float Age=min(HistoryAge/Total+1.0,32.0);
+    float W=min(OutlineTemporalWeight,Age/(Age+1.0))*saturate(Total)*saturate(1-MotionPixels/24.0);
+    return float4(lerp(Current,History,W),Age);
 }
 
 void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition : SV_POSITION,
@@ -273,14 +306,17 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
     float3 Mask = HasOwner && Color.a > 0.0 ? Edges(SourceUV, Feature, Style, Sources, Extra) : float3(0,0,0);
     OutColor = float4(Mask,0);
 #elif OUTLINE_STAGE == 1
-    float3 P = Position(SourceUV);
-    float3 N = GeometryNormal(SourceUV,P);
+    float3 P, N;
+    SurfaceGeometry(SourceUV,P,N);
     OutGeometry = HasOwner ? float4(N,dot(N,P)) : 0.0;
     OutFeatures = Feature;
     OutColor = Stabilize(UV,Feature,P,N,Extra.w);
 #else
     float4 Scene = SceneColorTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
     float4 Mask = OutlineMaskTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    // Apply the same display transfer with stabilization on or off. View 131
+    // intentionally remains raw continuous coverage for diagnosing the source.
+    if (OutlineDebugView != 65u) { Mask.rgb=ResolveInkCoverage(Mask.rgb); }
     if (OutlineDebugView >= 54u && OutlineDebugView <= 66u)
     {
         float3 Debug = 0.0;
@@ -290,7 +326,7 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
         else if (OutlineDebugView == 57u) { Debug = HasOwner && Feature.r > 0.0 ? LabelColor(Feature.r) : 0.0; }
         else if (OutlineDebugView == 58u) { Debug = HasOwner ? LabelColor(float(Owner)) * saturate(Feature.b) : 0.0; }
         else if (OutlineDebugView == 65u) { Debug = max3(Mask.r,Mask.g,Mask.b); }
-        else if (OutlineDebugView == 66u) { Debug = Mask.a; }
+        else if (OutlineDebugView == 66u) { Debug = step(0.5,Mask.a); }
         else { Debug = Mask.b; }
         OutColor = float4(Debug, 1.0);
         return;

@@ -12,8 +12,8 @@
 
 namespace
 {
-TAutoConsoleVariable<float> CVarOutlineHistoryWeight(TEXT("r.Toon.DeferredVolumes.OutlineTemporalWeight"), 0.65f,
-    TEXT("Outline coverage history weight (0-0.85). Zero bypasses dedicated stabilization. History is geometrically validated and clamped to current edge support."), ECVF_RenderThreadSafe);
+TAutoConsoleVariable<float> CVarOutlineHistoryWeight(TEXT("r.Toon.DeferredVolumes.OutlineTemporalWeight"), 0.9f,
+    TEXT("Maximum continuous outline coverage history weight (0-0.95). Warm-up and motion reduce it. Zero bypasses stabilization. Opaque ink is resolved only after accumulation."), ECVF_RenderThreadSafe);
 class FDeferredToonOutlinePS : public FGlobalShader
 {
 public:
@@ -114,7 +114,7 @@ FScreenPassTextureSlice AddDeferredToonOutlinePasses(
     SettingsHash = FCrc::MemCrc32(&Scale, sizeof(Scale), SettingsHash);
     SettingsHash = FCrc::MemCrc32(&Inputs.Features.ViewRect, sizeof(FIntRect), SettingsHash);
     SettingsHash = FCrc::MemCrc32(Styles.GetData(), Styles.Num() * sizeof(FVector4f), SettingsHash);
-    const float TemporalWeight = FMath::Clamp(CVarOutlineHistoryWeight.GetValueOnRenderThread(), 0.0f, 0.85f);
+    const float TemporalWeight = FMath::Clamp(CVarOutlineHistoryWeight.GetValueOnRenderThread(), 0.0f, 0.95f);
     bTemporal &= TemporalWeight > 0 && View.ViewState && !View.bIsSceneCapture && !View.bStatePrevViewInfoIsReadOnly;
     const auto* History = bTemporal ? View.PrevViewInfo.DeferredToonOutlineHistory.Get() : nullptr;
     if (!History || View.bCameraCut || View.bPrevTransformsReset || History->FrameNumber + 1 != View.Family->FrameNumber
