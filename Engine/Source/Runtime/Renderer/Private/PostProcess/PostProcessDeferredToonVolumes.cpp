@@ -13,9 +13,18 @@
 #include "ScenePrivate.h"
 #include "SceneTextureParameters.h"
 
-// [DeferredToon] One fullscreen ping-pong pass is emitted per volume.
+// [DeferredToon] Consecutive volumes share a draw while retaining ordered compositing.
 namespace
 {
+    static constexpr int32 MaxBatchVolumes = 4;
+    TAutoConsoleVariable<int32> CVarToonBatchVolumes(TEXT("r.Toon.DeferredVolumes.BatchVolumes"), 1,
+        TEXT("Combine consecutive volumes in one ordered SM6 shading pass. SM5 keeps legacy draws. 0 disables batching for comparison."), ECVF_RenderThreadSafe);
+    TAutoConsoleVariable<int32> CVarToonBatchSize(TEXT("r.Toon.DeferredVolumes.BatchSize"), 4,
+        TEXT("Maximum volumes per shading draw (2-4, default 4). Larger batches reduce draws but can increase shader register pressure."), ECVF_RenderThreadSafe);
+    TAutoConsoleVariable<int32> CVarToonShareAO(TEXT("r.Toon.DeferredVolumes.ShareAO"), 1,
+        TEXT("Reuse hard AO for equal settings AND compatible temporal history. 0 keeps separate evaluation."), ECVF_RenderThreadSafe);
+    TAutoConsoleVariable<int32> CVarToonCullVolumes(TEXT("r.Toon.DeferredVolumes.CullVolumes"), 1,
+        TEXT("Skip zero-weight and off-frustum volumes during normal output. Fullscreen diagnostics are not culled."), ECVF_RenderThreadSafe);
 	static constexpr int32 CurveSampleCount = FDeferredToonVolumeSceneProxy::CurveSampleCount;
 	static constexpr int32 InputLayerCount = FDeferredToonInputStack::MaxInputLayers;
 
@@ -179,10 +188,19 @@ namespace
         return AO;
     }
 
+    struct FSharedHardAO
+    {
+        float Threshold;
+        const FDeferredToonAOHistory* Previous;
+        FRDGTextureRef Mask;
+        FRDGTextureRef Moments;
+        TSharedPtr<FDeferredToonAOHistory> Next;
+    };
+
     // Continuous history must be resolved BEFORE thresholding and morphology.
     static FRDGTextureRef AddAOHardMask(FRDGBuilder& GraphBuilder, const FViewInfo& View,
         const FScreenPassTexture& Input, TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures,
-        const FDeferredToonVolumeSceneProxy& Volume, FDeferredToonAOTextures& AO)
+        const FDeferredToonVolumeSceneProxy& Volume, FDeferredToonAOTextures& AO, TArray<FSharedHardAO>& Cache)
     {
         const float Hysteresis = FMath::Clamp(CVarDeferredToonAOHysteresis.GetValueOnRenderThread(), 0.0f, 0.2f);
         const float TemporalWeight = FMath::Clamp(CVarDeferredToonAOTemporalWeight.GetValueOnRenderThread(), 0.0f, 0.95f);
@@ -204,6 +222,21 @@ namespace
         {
             History = nullptr;
         }
+        if (CVarToonShareAO.GetValueOnRenderThread() != 0)
+        {
+            for (const FSharedHardAO& Entry : Cache)
+            {
+                if (Entry.Threshold == Volume.IndirectOcclusionThreshold && Entry.Previous == History)
+                {
+                    AO.Moments = Entry.Moments;
+                    if (Entry.Next && View.ViewState && !View.bStatePrevViewInfoIsReadOnly)
+                    {
+                        View.ViewState->PrevFrameViewInfo.DeferredToonAOHistories.Add(Volume.GetStableSortPath(), Entry.Next);
+                    }
+                    return Entry.Mask;
+                }
+            }
+        }
         FRDGTextureRef Visibility = nullptr;
         if (bTemporal)
         {
@@ -221,15 +254,20 @@ namespace
             Mask = AddAOStage(GraphBuilder, View, Input, SceneTextures, 4, AO, Mask,
                 FIntPoint::ZeroValue, Volume.IndirectOcclusionThreshold);
         }
-        if (!bTemporal) { return Mask; }
+        if (!bTemporal)
+        {
+            Cache.Add({Volume.IndirectOcclusionThreshold, History, Mask, AO.Moments, nullptr});
+            return Mask;
+        }
         const FRDGTextureRef ConfirmedVisibility = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(
             Input.Texture->Desc.Extent, PF_FloatRGBA, FClearValueBinding::None,
             TexCreate_ShaderResource | TexCreate_RenderTargetable), TEXT("DeferredToon.AOConfirmedVisibilityHistory"));
         const FRDGTextureRef State = AddAOStage(GraphBuilder, View, Input, SceneTextures, 5, AO, Mask,
             FIntPoint::ZeroValue, Volume.IndirectOcclusionThreshold, ConfirmedVisibility, History, Visibility);
+        TSharedPtr<FDeferredToonAOHistory> Next;
         if (!View.bStatePrevViewInfoIsReadOnly)
         {
-            auto Next = MakeShared<FDeferredToonAOHistory>();
+            Next = MakeShared<FDeferredToonAOHistory>();
             Next->ViewRect = Input.ViewRect;
             Next->FilterSettings = Settings;
             Next->Threshold = Volume.IndirectOcclusionThreshold;
@@ -239,13 +277,16 @@ namespace
             GraphBuilder.QueueTextureExtraction(State, &Next->State);
             GraphBuilder.QueueTextureExtraction(ConfirmedVisibility, &Next->Visibility);
         }
+        Cache.Add({Volume.IndirectOcclusionThreshold, History, State, AO.Moments, Next});
         return State;
     }
 
     static bool NeedsHardAO(const FDeferredToonVolumeSceneProxy& Volume, uint32 DebugView)
     {
+        const bool Active = (Volume.bOverrideSkyOcclusion && Volume.SkyOcclusionStrength > 0.0f)
+            || (Volume.bOverrideLumenShortRangeAO && Volume.LumenShortRangeAOStrength > 0.0f);
         return DebugView == 38u || (Volume.bHardIndirectOcclusion
-            && (DebugView == 37u || (DebugView == 0u && uint32(Volume.OutputMode) == 4u)));
+            && (DebugView == 37u || (DebugView == 0u && uint32(Volume.OutputMode) == 4u && Active && Volume.BlendWeight > 0.0f)));
     }
 
 	class FDeferredToonVolumePS : public FGlobalShader
@@ -255,12 +296,15 @@ namespace
 		SHADER_USE_PARAMETER_STRUCT(FDeferredToonVolumePS, FGlobalShader);
         class FOutlineFeatures : SHADER_PERMUTATION_BOOL("TOON_OUTLINE_FEATURES");
         class FOutlineLayers : SHADER_PERMUTATION_BOOL("TOON_OUTLINE_LAYERS");
-        using FPermutationDomain = TShaderPermutationDomain<FOutlineFeatures, FOutlineLayers>;
+        class FBatched : SHADER_PERMUTATION_BOOL("TOON_BATCHED_VOLUMES");
+        using FPermutationDomain = TShaderPermutationDomain<FOutlineFeatures, FOutlineLayers, FBatched>;
 
 		static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 		{
 			const FPermutationDomain Permutation(Parameters.PermutationId);
             if (Permutation.Get<FOutlineLayers>() && !Permutation.Get<FOutlineFeatures>()) { return false; }
+            // The FXC batch incurs excessive compile time and runtime spilling.
+            if (Permutation.Get<FBatched>() && !IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM6)) { return false; }
             return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5)
 				&& !IsForwardShadingEnabled(Parameters.Platform);
 		}
@@ -269,6 +313,14 @@ namespace
 			SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
 			SHADER_PARAMETER_STRUCT(FScreenPassTextureViewportParameters, Input)
 			SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneTextureUniformParameters, SceneTextures)
+            SHADER_PARAMETER_ARRAY(FVector4f, ToonVolumeData, [MaxBatchVolumes * 150])
+            SHADER_PARAMETER(uint32, ToonVolumeCount)
+            SHADER_PARAMETER_RDG_TEXTURE_ARRAY(Texture2D, BatchShadowTexture, [MaxBatchVolumes])
+            SHADER_PARAMETER_RDG_TEXTURE_ARRAY(Texture3D, BatchShadowColorVolume, [MaxBatchVolumes])
+            SHADER_PARAMETER_RDG_TEXTURE_ARRAY(Texture2D, BatchReflectionStateTexture, [MaxBatchVolumes])
+            SHADER_PARAMETER_RDG_TEXTURE_ARRAY(Texture2D, BatchReflectionFilteredColorTexture, [MaxBatchVolumes])
+            SHADER_PARAMETER_RDG_TEXTURE_ARRAY(Texture2D, BatchAOMaskTexture, [MaxBatchVolumes])
+            SHADER_PARAMETER_RDG_TEXTURE_ARRAY(Texture2D, BatchAOMomentsTexture, [MaxBatchVolumes])
 			SHADER_PARAMETER_RDG_TEXTURE(Texture2D, SceneColorTexture)
 			// [DeferredToon] Preserve the original residual across overlapping volumes.
 			SHADER_PARAMETER_RDG_TEXTURE(Texture2D, OriginalSceneColorTexture)
@@ -448,42 +500,17 @@ namespace
         return Volume.DebugView == 255u ? uint32(GetDeferredToonVolumeDebugView()) : FMath::Min<uint32>(Volume.DebugView, 66u);
     }
 
-	static FScreenPassTextureSlice AddVolumePass(
-		FRDGBuilder& GraphBuilder,
-		const FViewInfo& View,
-		const FScreenPassTextureSlice& SceneColor,
-		const FScreenPassTexture& OriginalSceneColor,
-		const FDeferredToonVolumeSceneProxy& Volume,
-        const FDeferredToonAOTextures& SharedAO,
+    static FDeferredToonVolumePS::FParameters* PrepareVolume(
+        FRDGBuilder& GraphBuilder, const FViewInfo& View, const FScreenPassTexture& Input,
+        const FScreenPassTexture& OriginalSceneColor, const FDeferredToonVolumeSceneProxy& Volume,
+        const FDeferredToonAOTextures& SharedAO, TArray<FSharedHardAO>& AOCache,
         const DeferredToonDebugPreview::FState& Preview,
-		TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures,
+        TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures,
         FRDGTextureRef* OutlineFeatures, uint32 OutlineOwnerIndex, FRDGTextureRef* OutlineLayers, FRDGTextureRef* OutlineTexture)
-	{
-		const FScreenPassTexture Input = FScreenPassTexture::CopyFromSlice(GraphBuilder, SceneColor);
-		const FScreenPassTextureViewport InputViewport(Input);
+    {
+        const FScreenPassTextureViewport InputViewport(Input);
         const uint32 RequestedDebug = ResolveDebugView(Volume, Preview);
         const uint32 DebugView = IsDeferredToonOutlineDebug(RequestedDebug) ? 0u : RequestedDebug;
-		// [DeferredToon] A pooled post-process target can retain pixels outside a
-		// partial view rect. Those pixels become visible as rectangular blocks when
-		// the editor viewport or screen percentage changes. Clear every partial
-		// output, not only DebugView output, and also replace EClear because
-		// CreateFromInput intentionally removes the descriptor clear binding.
-		const bool bPartialViewRect =
-			Input.ViewRect.Min != FIntPoint::ZeroValue || Input.ViewRect.Max != Input.Texture->Desc.Extent;
-		const bool bNeedsExplicitClear = bPartialViewRect || View.GetOverwriteLoadAction() == ERenderTargetLoadAction::EClear;
-		// [DeferredToon] Do not use EClear for this temporary target. CreateFromInput
-		// resets the descriptor's clear binding, so D3D12 cannot perform a fast clear
-		// and asserts when the render pass begins. Clear explicitly with a quad, then
-		// load that initialized texture while the fullscreen volume pass overwrites
-		// the current view rect.
-		FScreenPassRenderTarget Output = FScreenPassRenderTarget::CreateFromInput(
-			GraphBuilder, Input, bNeedsExplicitClear ? ERenderTargetLoadAction::ELoad : View.GetOverwriteLoadAction(), TEXT("DeferredToonVolume"));
-		if (bNeedsExplicitClear)
-		{
-			AddClearRenderTargetPass(GraphBuilder, Output.Texture, FLinearColor::Black);
-		}
-		const FScreenPassTextureViewport OutputViewport(Output);
-
 		FDeferredToonVolumePS::FParameters* PassParameters = GraphBuilder.AllocParameters<FDeferredToonVolumePS::FParameters>();
 		PassParameters->View = View.ViewUniformBuffer;
 		PassParameters->Input = GetScreenPassTextureViewportParameters(InputViewport);
@@ -608,7 +635,7 @@ namespace
         FDeferredToonAOTextures VolumeAO = SharedAO;
         if (SharedAO.Moments && NeedsHardAO(Volume, DebugView))
         {
-            HardMask = AddAOHardMask(GraphBuilder, View, Input, SceneTextures, Volume, VolumeAO);
+            HardMask = AddAOHardMask(GraphBuilder, View, Input, SceneTextures, Volume, VolumeAO, AOCache);
         }
         PassParameters->bFilteredAOAvailable = HardMask ? 1u : 0u;
         PassParameters->AOMaskTexture = HardMask ? HardMask : GSystemTextures.GetBlackDummy(GraphBuilder);
@@ -638,6 +665,82 @@ namespace
 			const FLinearColor Lighting = Volume.LightingColorSamples[Index];
 			PassParameters->LightingColorSamples[Index] = FVector4f(Lighting.R, Lighting.G, Lighting.B, Lighting.A);
 		}
+        return PassParameters;
+    }
+
+    // Zero padding and copy only the field's bytes, including UE's packed scalar arrays.
+    // The explicit row offsets are paired with DeferredToonVolumeBatch.ush.
+    struct FToonVolumeBatchData
+    {
+#define TOON_PACK_FLOAT(Name, Offset, Count)
+#define TOON_PACK_UINT(Name, Offset, Count)
+#define TOON_PACK_MATRIX(Name, Offset, Count)
+#define TOON_PACK_END(Count) FVector4f Rows[Count];
+#include "PostProcess/DeferredToonVolumeBatch.inl"
+#undef TOON_PACK_FLOAT
+#undef TOON_PACK_UINT
+#undef TOON_PACK_MATRIX
+#undef TOON_PACK_END
+    };
+
+    static FScreenPassTextureSlice DrawVolumes(
+        FRDGBuilder& GraphBuilder, const FViewInfo& View, const FScreenPassTexture& Input,
+        TConstArrayView<FDeferredToonVolumePS::FParameters*> Volumes, bool bBatched,
+        FRDGTextureRef* OutlineFeatures, FRDGTextureRef* OutlineLayers, FRDGTextureRef* OutlineTexture)
+    {
+        check(!Volumes.IsEmpty() && Volumes.Num() <= MaxBatchVolumes);
+        const FScreenPassTextureViewport InputViewport(Input);
+        auto* PassParameters = Volumes[0];
+        if (bBatched)
+        {
+            auto* Data = reinterpret_cast<FToonVolumeBatchData*>(PassParameters->ToonVolumeData.GetData());
+            FMemory::Memzero(Data, sizeof(PassParameters->ToonVolumeData));
+            for (int32 Index = 0; Index < Volumes.Num(); ++Index)
+            {
+                const auto& P = *Volumes[Index];
+#define TOON_PACK_FLOAT(Name, Offset, Count) static_assert(sizeof(P.Name) <= Count * sizeof(FVector4f)); FMemory::Memcpy(&Data[Index].Rows[Offset], &P.Name, sizeof(P.Name));
+#define TOON_PACK_UINT(Name, Offset, Count) TOON_PACK_FLOAT(Name, Offset, Count)
+#define TOON_PACK_MATRIX(Name, Offset, Count) TOON_PACK_FLOAT(Name, Offset, Count)
+#define TOON_PACK_END(Count) static_assert(sizeof(FToonVolumeBatchData) == Count * sizeof(FVector4f));
+#include "PostProcess/DeferredToonVolumeBatch.inl"
+#undef TOON_PACK_FLOAT
+#undef TOON_PACK_UINT
+#undef TOON_PACK_MATRIX
+#undef TOON_PACK_END
+            }
+            PassParameters->ToonVolumeCount = Volumes.Num();
+            for (int32 Index = 0; Index < MaxBatchVolumes; ++Index)
+            {
+                const auto& P = *Volumes[FMath::Min(Index, Volumes.Num() - 1)];
+                PassParameters->BatchShadowTexture[Index] = P.ShadowTexture;
+                PassParameters->BatchShadowColorVolume[Index] = P.ShadowColorVolume;
+                PassParameters->BatchReflectionStateTexture[Index] = P.ReflectionStateTexture;
+                PassParameters->BatchReflectionFilteredColorTexture[Index] = P.ReflectionFilteredColorTexture;
+                PassParameters->BatchAOMaskTexture[Index] = P.AOMaskTexture;
+                PassParameters->BatchAOMomentsTexture[Index] = P.AOMomentsTexture;
+            }
+        }
+		// [DeferredToon] A pooled post-process target can retain pixels outside a
+		// partial view rect. Those pixels become visible as rectangular blocks when
+		// the editor viewport or screen percentage changes. Clear every partial
+		// output, not only DebugView output, and also replace EClear because
+		// CreateFromInput intentionally removes the descriptor clear binding.
+		const bool bPartialViewRect =
+			Input.ViewRect.Min != FIntPoint::ZeroValue || Input.ViewRect.Max != Input.Texture->Desc.Extent;
+		const bool bNeedsExplicitClear = bPartialViewRect || View.GetOverwriteLoadAction() == ERenderTargetLoadAction::EClear;
+		// [DeferredToon] Do not use EClear for this temporary target. CreateFromInput
+		// resets the descriptor's clear binding, so D3D12 cannot perform a fast clear
+		// and asserts when the render pass begins. Clear explicitly with a quad, then
+		// load that initialized texture while the fullscreen volume pass overwrites
+		// the current view rect.
+		FScreenPassRenderTarget Output = FScreenPassRenderTarget::CreateFromInput(
+			GraphBuilder, Input, bNeedsExplicitClear ? ERenderTargetLoadAction::ELoad : View.GetOverwriteLoadAction(), TEXT("DeferredToonVolume"));
+		if (bNeedsExplicitClear)
+		{
+			AddClearRenderTargetPass(GraphBuilder, Output.Texture, FLinearColor::Black);
+		}
+		const FScreenPassTextureViewport OutputViewport(Output);
+
 		PassParameters->RenderTargets[0] = Output.GetRenderTargetBinding();
 
         if (OutlineFeatures)
@@ -661,10 +764,11 @@ namespace
             MakeLayer(OutlineTexture, 3, TEXT("DeferredToon.OutlineTexture"));
         }
         FDeferredToonVolumePS::FPermutationDomain Permutation;
+        Permutation.Set<FDeferredToonVolumePS::FBatched>(bBatched);
         Permutation.Set<FDeferredToonVolumePS::FOutlineFeatures>(OutlineFeatures != nullptr);
         Permutation.Set<FDeferredToonVolumePS::FOutlineLayers>(OutlineLayers != nullptr);
 		TShaderMapRef<FDeferredToonVolumePS> PixelShader(View.ShaderMap, Permutation);
-		AddDrawScreenPass(GraphBuilder, RDG_EVENT_NAME("DeferredToonVolume"), View, OutputViewport, InputViewport, PixelShader, PassParameters);
+		AddDrawScreenPass(GraphBuilder, RDG_EVENT_NAME("DeferredToonVolumes %s x%d", bBatched ? TEXT("Batch") : TEXT("Legacy"), Volumes.Num()), View, OutputViewport, InputViewport, PixelShader, PassParameters);
 		return FScreenPassTextureSlice::CreateFromScreenPassTexture(GraphBuilder, FScreenPassTexture(Output));
 	}
 }
@@ -728,6 +832,15 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
         // grading it or replacing it with a different saved debug view.
         Volumes.RemoveAll([&Preview](const auto* Volume) { return !Preview.Matches(Volume->DebugPreviewKey); });
     }
+    if (CVarToonCullVolumes.GetValueOnRenderThread() != 0
+        && !Volumes.ContainsByPredicate([&](const auto* V) { return ResolveDebugView(*V, Preview) != 0u; }))
+    {
+        Volumes.RemoveAll([&](const auto* V)
+        {
+            const FBox& Bounds = V->GetWorldBounds();
+            return V->BlendWeight <= 0.0f || (Bounds.IsValid && !View.ViewFrustum.IntersectBox(Bounds.GetCenter(), Bounds.GetExtent()));
+        });
+    }
     uint32 OutlineDebug = 0;
     bool bOtherDebug = false;
     bool bOutlineNeeded = false;
@@ -782,14 +895,23 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
             break;
         }
     }
-    for (int32 Index = 0; Index < Volumes.Num(); ++Index)
+    TArray<FSharedHardAO> AOCache;
+    // AO sharing and culling also work on SM5; retain its single-volume shader.
+    const bool bBatch = CVarToonBatchVolumes.GetValueOnRenderThread() != 0 && !bOtherDebug
+        && IsFeatureLevelSupported(View.GetShaderPlatform(), ERHIFeatureLevel::SM6);
+    const int32 BatchSize = bBatch ? FMath::Clamp(CVarToonBatchSize.GetValueOnRenderThread(), 2, MaxBatchVolumes) : 1;
+    for (int32 Start = 0; Start < Volumes.Num(); Start += BatchSize)
     {
-        const auto* Volume = Volumes[Index];
-        if (Volume)
+        const FScreenPassTexture BatchInput = FScreenPassTexture::CopyFromSlice(GraphBuilder, Current);
+        TArray<FDeferredToonVolumePS::FParameters*, TInlineAllocator<MaxBatchVolumes>> Parameters;
+        for (int32 Index = Start; Index < FMath::Min(Start + BatchSize, Volumes.Num()); ++Index)
         {
-            Current = AddVolumePass(GraphBuilder, View, Current, OriginalSceneColor, *Volume, SharedAO, Preview,
-                Inputs.SceneTextures, bOutlineNeeded ? &OutlineFeatures : nullptr, uint32(Index + 1), bOutlineLayers ? &OutlineLayers : nullptr, bOutlineLayers ? &OutlineTexture : nullptr);
+            Parameters.Add(PrepareVolume(GraphBuilder, View, BatchInput, OriginalSceneColor, *Volumes[Index], SharedAO, AOCache,
+                Preview, Inputs.SceneTextures, bOutlineNeeded ? &OutlineFeatures : nullptr, uint32(Index + 1),
+                bOutlineLayers ? &OutlineLayers : nullptr, bOutlineLayers ? &OutlineTexture : nullptr));
         }
+        Current = DrawVolumes(GraphBuilder, View, BatchInput, Parameters, bBatch && Parameters.Num() > 1,
+            bOutlineNeeded ? &OutlineFeatures : nullptr, bOutlineLayers ? &OutlineLayers : nullptr, bOutlineLayers ? &OutlineTexture : nullptr);
     }
     if (bOutlineNeeded)
     {

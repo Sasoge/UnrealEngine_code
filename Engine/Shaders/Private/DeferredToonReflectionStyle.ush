@@ -1,3 +1,9 @@
+#ifndef TOON_SAMPLE_ReflectionFilteredColorTexture
+#define TOON_SAMPLE_ReflectionFilteredColorTexture(UV) ReflectionFilteredColorTexture.SampleLevel(GlobalPointClampedSampler, UV, 0)
+#endif
+#ifndef TOON_SAMPLE_ReflectionStateTexture
+#define TOON_SAMPLE_ReflectionStateTexture(UV) ReflectionStateTexture.SampleLevel(GlobalPointClampedSampler, UV, 0)
+#endif
 // Completed environment-reflection image processing only. No source relighting
 // or writes to Lumen / Surface Cache inputs.
 #ifndef REFLECTION_STABILIZATION_PASS
@@ -85,12 +91,12 @@ float3 StyleDeferredToonReflection(float2 UV, float3 NativePreExposed, float Sce
     if (ReflectionStyle == 2u && Classifier.a < 0.0f) { return NativePreExposed; }
     if (bReflectionStateAvailable != 0u)
     {
-        const float4 State = ReflectionStateTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+        const float4 State = TOON_SAMPLE_ReflectionStateTexture(UV);
         if (State.a < 0) { return 0.0f; }
         Band = float(DeferredToonReflectionBand(State.a)) / float(max(ReflectionBandCount, 2u) - 1u);
         if (ReflectionStyle == 2u)
         {
-            const float3 Filtered = ReflectionFilteredColorTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rgb;
+            const float3 Filtered = TOON_SAMPLE_ReflectionFilteredColorTexture(UV).rgb;
             if (dot(Filtered, float3(0.2126f,0.7152f,0.0722f)) <= 1e-6f) { return 0.0f; }
             return (Band > 0.5f ? Filtered : ReflectionDarkColor.rgb * max(Classifier.rgb, 0.0f)) * PrimaryView.PreExposure;
         }

@@ -8,6 +8,18 @@
 #include "HAL/IConsoleManager.h"
 #include "Slate/SceneViewport.h"
 
+// A hidden Slate tab can stop painting while Python ticks keep advancing.
+// Explicit ordinary draws make offscreen warmup/profile captures meaningful.
+static FAutoConsoleCommand DeferredToonTestDrawFrame(
+    TEXT("Toon.Test.DrawFrame"), TEXT("Render one ordinary PIE frame for offscreen regression tests."),
+    FConsoleCommandDelegate::CreateLambda([]()
+    {
+        if (GEngine && GEngine->GameViewport && GEngine->GameViewport->Viewport)
+        {
+            GEngine->GameViewport->Viewport->Draw();
+        }
+    }));
+
 static FAutoConsoleCommand DeferredToonTestViewportSize(
     TEXT("Toon.Test.ViewportSize"),
     TEXT("PIE AO regression capture size: width height. Use 0 0 to release the fixed size."),

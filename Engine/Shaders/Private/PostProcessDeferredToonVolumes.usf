@@ -14,44 +14,64 @@ SamplerState ShadowBufferSampler;
 // [DeferredToon] Separate direct-specular input; DirectLight remains diffuse-only.
 Texture2D SpecularBufferTexture;
 SamplerState SpecularBufferSampler;
-Texture3D ShadowColorVolume;
 SamplerState ShadowColorVolumeSampler;
 
-float4x4 WorldToLocal;
-float3 LocalBoxExtent;
-float EdgeFalloff;
-float ShadowColorVolumeWeight;
-float BlendWeight;
 #if TOON_OUTLINE_FEATURES
 Texture2D PreviousOutlineFeatures;
 #if TOON_OUTLINE_LAYERS
 Texture2D PreviousOutlineLayers;
 Texture2D PreviousOutlineTexture;
 #endif
+#endif
+// [DeferredToon] Independent reconstruction uses scene-linear authored colors.
+// [DeferredToon] Effective-light selection and optional color texture.
+SamplerState ShadowTextureSampler;
+Texture2D EffectiveLightBufferTexture; // [DeferredToon] Explicit current-frame provider.
+// [DeferredToon] Packed by the proxy: lower bound, output level, texture weight, replace weight.
+// [DeferredToon] Direct specular is already shadowed per light and pre-exposed.
+// [DeferredToon] RGB pre-exposed, A coverage; alpha is never exposure-scaled.
+Texture2D IndirectDiffuseTexture;
+Texture2D IndirectSpecularTexture;
+Texture2D ReflectionClassifierTexture;
+Texture2D ReflectionDecalMaskTexture;
+Texture2D EmissiveTexture;
+// [DeferredToon] Sky-specific split, independent of Lumen and direct light selection.
+Texture2D SkyDiffuseBeforeAOTexture;
+// [DeferredToon] Raw short-range visibility is dimensionless; RGB is pre-exposed.
+Texture2D LumenDiffuseBeforeShortAOTexture;
+Texture2D AOGeometryTexture;
+// [DeferredToon] Semantic bindings are packed in fixed-size arrays.  The
+// registry can add providers without changing this shader's parameter layout.
+// [DeferredToon] Keep the HLSL declaration explicitly packed as four float4
+// registers.  The matching C++ SHADER_PARAMETER_SCALAR_ARRAY(float, ...)
+// uses UE's packed FVector4f representation; relying on the helper macro here
+// produced a reflected float[16] layout on the editor's SM5 compiler and made
+// global shader compilation fail before the editor could start.
+
+#if !TOON_BATCHED_VOLUMES
+Texture3D ShadowColorVolume;
+float4x4 WorldToLocal;
+float3 LocalBoxExtent;
+float EdgeFalloff;
+float ShadowColorVolumeWeight;
+float BlendWeight;
 uint OutlineOwnerIndex;
 DECLARE_SCALAR_ARRAY(uint, OutlineRegionLabels, 8);
-#endif
 uint OutputMode;
-// [DeferredToon] Independent reconstruction uses scene-linear authored colors.
 float BaseColorWeight;
 float ToonShadowThreshold;
 float4 ToonLitColor;
 float4 ToonDarkColor;
-// [DeferredToon] Effective-light selection and optional color texture.
 Texture2D ShadowTexture;
-SamplerState ShadowTextureSampler;
 uint bShadowTextureValid;
 uint bEffectiveLightAvailable;
-Texture2D EffectiveLightBufferTexture; // [DeferredToon] Explicit current-frame provider.
 float EffectiveLightThreshold;
-// [DeferredToon] Packed by the proxy: lower bound, output level, texture weight, replace weight.
 uint LightBandCount;
 float4 LightBandParams[8];
 float4 LightBandColors[8];
 float LitColorReplaceWeight;
 float ShadowColorReplaceWeight;
 float OtherLightingWeight;
-// [DeferredToon] Direct specular is already shadowed per light and pre-exposed.
 uint bSpecularAvailable;
 uint DirectSpecularStyle;
 float DirectSpecularThreshold;
@@ -60,16 +80,11 @@ float4 SpecularBandParams[8];
 uint DirectSpecularColorMode;
 float4 DirectSpecularColor;
 float DirectSpecularIntensity;
-// [DeferredToon] RGB pre-exposed, A coverage; alpha is never exposure-scaled.
-Texture2D IndirectDiffuseTexture;
 uint bIndirectDiffuseAvailable;
-Texture2D IndirectSpecularTexture;
-Texture2D ReflectionClassifierTexture;
 uint bReflectionClassifierAvailable;
 uint bIndirectSpecularAvailable;
 uint bOverrideIndirectSpecular;
 uint bOnlyTaggedReflections;
-Texture2D ReflectionDecalMaskTexture;
 float IndirectSpecularIntensity;
 uint ReflectionStyle;
 float ReflectionDetailRadius;
@@ -79,7 +94,6 @@ float4 ReflectionDarkColor;
 Texture2D ReflectionStateTexture;
 Texture2D ReflectionFilteredColorTexture;
 uint bReflectionStateAvailable;
-Texture2D EmissiveTexture;
 uint bEmissiveAvailable;
 uint bOverrideEmissive;
 float EmissiveIntensity;
@@ -93,22 +107,17 @@ float4 IndirectDiffuseDarkColor;
 float IndirectDiffuseIntensity;
 float4 IndirectDiffuseColor;
 float IndirectDiffuseColorReplaceWeight;
-// [DeferredToon] Sky-specific split, independent of Lumen and direct light selection.
-Texture2D SkyDiffuseBeforeAOTexture;
 uint bSkyOcclusionAvailable;
 uint bOverrideSkyOcclusion;
 float SkyOcclusionStrength;
 float4 SkyOcclusionColor;
 float SkyOcclusionColorReplaceWeight;
-// [DeferredToon] Raw short-range visibility is dimensionless; RGB is pre-exposed.
-Texture2D LumenDiffuseBeforeShortAOTexture;
 uint bLumenShortAOAvailable;
 uint bOverrideLumenShortRangeAO;
 float LumenShortRangeAOStrength;
 uint bHardIndirectOcclusion;
 float IndirectOcclusionThreshold;
 Texture2D AOMomentsTexture;
-Texture2D AOGeometryTexture;
 Texture2D AOMaskTexture;
 uint bFilteredAOAvailable;
 uint AOFilterDebug;
@@ -120,8 +129,6 @@ float4 ShadowTextureVariationParams;
 float Priority;
 uint bShadowColorVolumeValid;
 uint DebugView;
-// [DeferredToon] Semantic bindings are packed in fixed-size arrays.  The
-// registry can add providers without changing this shader's parameter layout.
 uint4 InputIds[3];
 uint4 InputChannels[3];
 uint4 InputAvailability[3];
@@ -130,26 +137,155 @@ uint4 InputInverts[3];
 uint4 InputOperations[3];
 float4 InputDefaults[12];
 uint InputNumLayers;
-// [DeferredToon] Keep the HLSL declaration explicitly packed as four float4
-// registers.  The matching C++ SHADER_PARAMETER_SCALAR_ARRAY(float, ...)
-// uses UE's packed FVector4f representation; relying on the helper macro here
-// produced a reflected float[16] layout on the editor's SM5 compiler and made
-// global shader compilation fail before the editor could start.
 float4 FalloffSamples[4];
 float4 LightingColorSamples[16];
+#endif
+
+#if TOON_BATCHED_VOLUMES
+#include "DeferredToonVolumeBatch.ush"
+#else
+#define TOON_SCALAR(Name, Index) GET_SCALAR_ARRAY_ELEMENT(Name, Index)
+#define TOON_VECTOR(Name, Index) Name[Index]
+#endif
+#if TOON_BATCHED_VOLUMES
+Texture2D BatchShadowTexture_0;
+Texture2D BatchShadowTexture_1;
+Texture2D BatchShadowTexture_2;
+Texture2D BatchShadowTexture_3;
+#endif
+float4 SampleVolumeShadowTexture(float2 UV)
+{
+#if TOON_BATCHED_VOLUMES
+    [branch] switch(ToonVolumeIndex)
+    {
+    case 0u: return BatchShadowTexture_0.Sample(ShadowTextureSampler, UV);
+    case 1u: return BatchShadowTexture_1.Sample(ShadowTextureSampler, UV);
+    case 2u: return BatchShadowTexture_2.Sample(ShadowTextureSampler, UV);
+    case 3u: return BatchShadowTexture_3.Sample(ShadowTextureSampler, UV);
+    }
+    return 0;
+#else
+    return ShadowTexture.Sample(ShadowTextureSampler, UV);
+#endif
+}
+#if TOON_BATCHED_VOLUMES
+Texture3D BatchShadowColorVolume_0;
+Texture3D BatchShadowColorVolume_1;
+Texture3D BatchShadowColorVolume_2;
+Texture3D BatchShadowColorVolume_3;
+#endif
+float4 SampleVolumeShadowColorVolume(float3 UV, float Level)
+{
+#if TOON_BATCHED_VOLUMES
+    [branch] switch(ToonVolumeIndex)
+    {
+    case 0u: return BatchShadowColorVolume_0.SampleLevel(ShadowColorVolumeSampler, UV, Level);
+    case 1u: return BatchShadowColorVolume_1.SampleLevel(ShadowColorVolumeSampler, UV, Level);
+    case 2u: return BatchShadowColorVolume_2.SampleLevel(ShadowColorVolumeSampler, UV, Level);
+    case 3u: return BatchShadowColorVolume_3.SampleLevel(ShadowColorVolumeSampler, UV, Level);
+    }
+    return 0;
+#else
+    return ShadowColorVolume.SampleLevel(ShadowColorVolumeSampler, UV, Level);
+#endif
+}
+#if TOON_BATCHED_VOLUMES
+Texture2D BatchReflectionStateTexture_0;
+Texture2D BatchReflectionStateTexture_1;
+Texture2D BatchReflectionStateTexture_2;
+Texture2D BatchReflectionStateTexture_3;
+#endif
+float4 SampleVolumeReflectionStateTexture(float2 UV, float Level)
+{
+#if TOON_BATCHED_VOLUMES
+    [branch] switch(ToonVolumeIndex)
+    {
+    case 0u: return BatchReflectionStateTexture_0.SampleLevel(GlobalPointClampedSampler, UV, Level);
+    case 1u: return BatchReflectionStateTexture_1.SampleLevel(GlobalPointClampedSampler, UV, Level);
+    case 2u: return BatchReflectionStateTexture_2.SampleLevel(GlobalPointClampedSampler, UV, Level);
+    case 3u: return BatchReflectionStateTexture_3.SampleLevel(GlobalPointClampedSampler, UV, Level);
+    }
+    return 0;
+#else
+    return ReflectionStateTexture.SampleLevel(GlobalPointClampedSampler, UV, Level);
+#endif
+}
+#if TOON_BATCHED_VOLUMES
+Texture2D BatchReflectionFilteredColorTexture_0;
+Texture2D BatchReflectionFilteredColorTexture_1;
+Texture2D BatchReflectionFilteredColorTexture_2;
+Texture2D BatchReflectionFilteredColorTexture_3;
+#endif
+float4 SampleVolumeReflectionFilteredColorTexture(float2 UV, float Level)
+{
+#if TOON_BATCHED_VOLUMES
+    [branch] switch(ToonVolumeIndex)
+    {
+    case 0u: return BatchReflectionFilteredColorTexture_0.SampleLevel(GlobalPointClampedSampler, UV, Level);
+    case 1u: return BatchReflectionFilteredColorTexture_1.SampleLevel(GlobalPointClampedSampler, UV, Level);
+    case 2u: return BatchReflectionFilteredColorTexture_2.SampleLevel(GlobalPointClampedSampler, UV, Level);
+    case 3u: return BatchReflectionFilteredColorTexture_3.SampleLevel(GlobalPointClampedSampler, UV, Level);
+    }
+    return 0;
+#else
+    return ReflectionFilteredColorTexture.SampleLevel(GlobalPointClampedSampler, UV, Level);
+#endif
+}
+#if TOON_BATCHED_VOLUMES
+Texture2D BatchAOMaskTexture_0;
+Texture2D BatchAOMaskTexture_1;
+Texture2D BatchAOMaskTexture_2;
+Texture2D BatchAOMaskTexture_3;
+#endif
+float4 SampleVolumeAOMaskTexture(float2 UV, float Level)
+{
+#if TOON_BATCHED_VOLUMES
+    [branch] switch(ToonVolumeIndex)
+    {
+    case 0u: return BatchAOMaskTexture_0.SampleLevel(GlobalPointClampedSampler, UV, Level);
+    case 1u: return BatchAOMaskTexture_1.SampleLevel(GlobalPointClampedSampler, UV, Level);
+    case 2u: return BatchAOMaskTexture_2.SampleLevel(GlobalPointClampedSampler, UV, Level);
+    case 3u: return BatchAOMaskTexture_3.SampleLevel(GlobalPointClampedSampler, UV, Level);
+    }
+    return 0;
+#else
+    return AOMaskTexture.SampleLevel(GlobalPointClampedSampler, UV, Level);
+#endif
+}
+#if TOON_BATCHED_VOLUMES
+Texture2D BatchAOMomentsTexture_0;
+Texture2D BatchAOMomentsTexture_1;
+Texture2D BatchAOMomentsTexture_2;
+Texture2D BatchAOMomentsTexture_3;
+#endif
+float4 SampleVolumeAOMomentsTexture(float2 UV, float Level)
+{
+#if TOON_BATCHED_VOLUMES
+    [branch] switch(ToonVolumeIndex)
+    {
+    case 0u: return BatchAOMomentsTexture_0.SampleLevel(GlobalPointClampedSampler, UV, Level);
+    case 1u: return BatchAOMomentsTexture_1.SampleLevel(GlobalPointClampedSampler, UV, Level);
+    case 2u: return BatchAOMomentsTexture_2.SampleLevel(GlobalPointClampedSampler, UV, Level);
+    case 3u: return BatchAOMomentsTexture_3.SampleLevel(GlobalPointClampedSampler, UV, Level);
+    }
+    return 0;
+#else
+    return AOMomentsTexture.SampleLevel(GlobalPointClampedSampler, UV, Level);
+#endif
+}
 
 float SampleCurve(float Value)
 {
 	const float Position = saturate(Value) * 15.0f;
 	const uint Index = min((uint)Position, 14u);
-	return lerp(GET_SCALAR_ARRAY_ELEMENT(FalloffSamples, Index), GET_SCALAR_ARRAY_ELEMENT(FalloffSamples, Index + 1), frac(Position));
+	return lerp(TOON_SCALAR(FalloffSamples, Index), TOON_SCALAR(FalloffSamples, Index + 1), frac(Position));
 }
 
-float4 SampleColorCurve(float Value, float4 Samples[16])
+float4 SampleColorCurve(float Value)
 {
 	const float Position = saturate(Value) * 15.0f;
 	const uint Index = min((uint)Position, 14u);
-	return lerp(Samples[Index], Samples[Index + 1], frac(Position));
+	return lerp(TOON_VECTOR(LightingColorSamples, Index), TOON_VECTOR(LightingColorSamples, Index + 1), frac(Position));
 }
 
 // [DeferredToon] Storage is packed, but the semantic is independent of specular.
@@ -181,7 +317,7 @@ float DeferredToonShadowVariationNoise(float2 Position)
 
 float4 SampleDeferredToonShadowTexture(float2 UV, float2 SeedOffset)
 {
-    const float4 Primary = Texture2DSample(ShadowTexture, ShadowTextureSampler, UV);
+    const float4 Primary = SampleVolumeShadowTexture(UV);
     // Uniform branch: zero keeps the original sample and avoids the second read.
     if (ShadowTextureVariationParams.z <= 0.0f)
     {
@@ -191,7 +327,7 @@ float4 SampleDeferredToonShadowTexture(float2 UV, float2 SeedOffset)
     const float C = ShadowTextureVariationParams.x;
     const float S = ShadowTextureVariationParams.y;
     const float2 SecondaryUV = float2(C * P.x - S * P.y, S * P.x + C * P.y) + 0.5f + float2(0.37f, 0.61f);
-    const float4 Secondary = Texture2DSample(ShadowTexture, ShadowTextureSampler, SecondaryUV);
+    const float4 Secondary = SampleVolumeShadowTexture(SecondaryUV);
     // Choose one complete RGBA sample by linear luminance, never per-channel max
     // or a color lerp. Hidden RGB in a fully transparent sample cannot win.
     const float3 LuminanceWeights = float3(0.2126f, 0.7152f, 0.0722f);
@@ -217,7 +353,7 @@ uint SelectDeferredToonLightBand(float Response, float ArtisticShadow)
     {
         for (uint Index = 1u; Index < min(LightBandCount, 8u); ++Index)
         {
-            if (Response >= LightBandParams[Index].x)
+            if (Response >= TOON_VECTOR(LightBandParams, Index).x)
             {
                 Selected = Index;
             }
@@ -339,7 +475,7 @@ float DeferredToonSpecularMask(float3 VisibleSpecular)
         float Level = 0.0f;
         for (uint Index = 0u; Index < min(SpecularBandCount, 8u); ++Index)
         {
-            if (Response >= SpecularBandParams[Index].x) { Level = SpecularBandParams[Index].y; }
+            if (Response >= TOON_VECTOR(SpecularBandParams, Index).x) { Level = TOON_VECTOR(SpecularBandParams, Index).y; }
         }
         return Level;
     }
@@ -371,18 +507,18 @@ float4 EvaluateDeferredToonInput(uint LayerIndex, float2 UV, FGBufferData GBuffe
 {
 	if (LayerIndex >= InputNumLayers)
 	{
-		return InputDefaults[LayerIndex];
+		return TOON_VECTOR(InputDefaults, LayerIndex);
 	}
 
-	const uint InputId = GET_SCALAR_ARRAY_ELEMENT(InputIds, LayerIndex);
-	const uint Channel = GET_SCALAR_ARRAY_ELEMENT(InputChannels, LayerIndex);
-	const uint bAvailable = GET_SCALAR_ARRAY_ELEMENT(InputAvailability, LayerIndex);
+	const uint InputId = TOON_SCALAR(InputIds, LayerIndex);
+	const uint Channel = TOON_SCALAR(InputChannels, LayerIndex);
+	const uint bAvailable = TOON_SCALAR(InputAvailability, LayerIndex);
 	if (bAvailable == 0u)
 	{
-		return InputDefaults[LayerIndex];
+		return TOON_VECTOR(InputDefaults, LayerIndex);
 	}
 
-	float4 SourceValue = InputDefaults[LayerIndex];
+	float4 SourceValue = TOON_VECTOR(InputDefaults, LayerIndex);
 	switch (InputId)
 	{
 	case 1u: // DirectLight: unshadowed lighting contribution plus alpha mask.
@@ -439,7 +575,7 @@ float4 EvaluateDeferredToonInput(uint LayerIndex, float2 UV, FGBufferData GBuffe
         SourceValue = SkyDiffuseBeforeAOTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
         if (bSkyOcclusionAvailable == 0u || SourceValue.a < 0.0f)
         {
-            return InputDefaults[LayerIndex];
+            return TOON_VECTOR(InputDefaults, LayerIndex);
         }
         SourceValue = InputId == 16u
             ? float4(max(SourceValue.rgb, 0.0f) * PrimaryView.OneOverPreExposure, 1.0f)
@@ -452,13 +588,13 @@ float4 EvaluateDeferredToonInput(uint LayerIndex, float2 UV, FGBufferData GBuffe
             SkyDiffuseBeforeAOTexture.SampleLevel(GlobalPointClampedSampler, UV, 0),
             LumenDiffuseBeforeShortAOTexture.SampleLevel(GlobalPointClampedSampler, UV, 0),
             bIndirectDiffuseAvailable != 0u && IndirectDiffuseTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).a > 0.5f);
-        if (Occlusion.Source == 0u) { return InputDefaults[LayerIndex]; }
+        if (Occlusion.Source == 0u) { return TOON_VECTOR(InputDefaults, LayerIndex); }
         SourceValue = InputId == 18u ? Occlusion.Visibility.xxxx
             : float4(Occlusion.BeforeAO * PrimaryView.OneOverPreExposure, 1);
         break;
     }
 	default:
-		return InputDefaults[LayerIndex];
+		return TOON_VECTOR(InputDefaults, LayerIndex);
 	}
 
 	const float SelectedValue = SelectDeferredToonChannel(SourceValue, Channel);
@@ -478,9 +614,9 @@ void ComposeDeferredToonStyleLayers(
 	for (uint LayerIndex = 0u; LayerIndex < InputNumLayers; ++LayerIndex)
 	{
 		float4 InputValue = EvaluateDeferredToonInput(LayerIndex, UV, GBufferData);
-		const uint bInvert = GET_SCALAR_ARRAY_ELEMENT(InputInverts, LayerIndex);
-		const float LayerWeight = saturate(GET_SCALAR_ARRAY_ELEMENT(InputWeights, LayerIndex));
-		const uint Operation = GET_SCALAR_ARRAY_ELEMENT(InputOperations, LayerIndex);
+		const uint bInvert = TOON_SCALAR(InputInverts, LayerIndex);
+		const float LayerWeight = saturate(TOON_SCALAR(InputWeights, LayerIndex));
+		const uint Operation = TOON_SCALAR(InputOperations, LayerIndex);
 		if (bInvert != 0u)
 		{
 			InputValue = 1.0f.xxxx - InputValue;
@@ -503,49 +639,55 @@ void ComposeDeferredToonStyleLayers(
 	}
 }
 
+#define TOON_SAMPLE_ReflectionStateTexture(UV) SampleVolumeReflectionStateTexture(UV, 0)
+#define TOON_SAMPLE_ReflectionFilteredColorTexture(UV) SampleVolumeReflectionFilteredColorTexture(UV, 0)
 #include "DeferredToonReflectionStyle.ush"
 
-void MainPS(
-	noperspective float4 UVAndScreenPos : TEXCOORD0,
-	FStereoVSOutput StereoOutput,
-	float4 SvPosition : SV_POSITION,
-	out float4 OutColor : SV_Target0
+struct FToonPixelInputs
+{
+    float4 Direct;
+    float4 Specular;
+    float4 Effective;
+    float4 Emissive;
+    float4 Indirect;
+    float4 Environment;
+    float4 Original;
+    float4 MaterialHighlight;
+    float4 Sky;
+    float4 Lumen;
+    float4 Decal;
+};
+
+void EvaluateToonVolume(
+	noperspective float4 UVAndScreenPos,
+	float4 SvPosition, float3 CachedWorldPosition, FGBufferData CachedGBuffer, FToonPixelInputs Cached,
+	inout float4 OutColor
 #if TOON_OUTLINE_FEATURES
-    , out float4 OutOutlineFeatures : SV_Target1
+    , inout float4 OutOutlineFeatures
 #if TOON_OUTLINE_LAYERS
-    , out float4 OutOutlineLayers : SV_Target2
-    , out float4 OutOutlineTexture : SV_Target3
+    , inout float4 OutOutlineLayers
+    , inout float4 OutOutlineTexture
 #endif
 #endif
 )
 {
 	const float2 UV = clamp(UVAndScreenPos.xy, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax);
-#if TOON_OUTLINE_FEATURES
-    OutOutlineFeatures = PreviousOutlineFeatures.SampleLevel(GlobalPointClampedSampler, UV, 0);
-#if TOON_OUTLINE_LAYERS
-    OutOutlineLayers = PreviousOutlineLayers.SampleLevel(GlobalPointClampedSampler, UV, 0);
-    OutOutlineTexture = PreviousOutlineTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+#if TOON_OUTLINE_FEATURES && TOON_OUTLINE_LAYERS
     float OutlineIndirectRegion = -1.0f;
     float OutlineReflectionRegion = -1.0f;
 #endif
-#endif
-	float4 SceneColor = Texture2DSampleLevel(SceneColorTexture, SceneColorSampler, UV, 0);
+	float4 SceneColor = OutColor;
 	const float DeviceZ = SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
 	// [DeferredToon] The depth texture stores device Z; reconstruct linear depth before inverse projection.
 	const float SceneDepth = ConvertFromDeviceZ(DeviceZ);
-	// [DeferredToon] UV is a texture coordinate.  World reconstruction needs the
-	// clip-space screen position generated by DrawRectangle (TEXCOORD0.zw).
-	// Using UV here made the box test depend on the camera being inside the box.
-	const float2 ScreenPosition = UVAndScreenPos.zw;
-	const float3 TranslatedWorldPosition = mul(float4(GetScreenPositionForProjectionType(ScreenPosition, SceneDepth), SceneDepth, 1.0f), PrimaryView.ScreenToTranslatedWorld).xyz;
 	// [DeferredToon] WorldToLocal is an absolute-world transform; remove the view translation first.
-	const float3 WorldPosition = DFFastSubtractDemote(TranslatedWorldPosition, PrimaryView.PreViewTranslation);
+	const float3 WorldPosition = CachedWorldPosition;
 	const float3 LocalPosition = mul(float4(WorldPosition, 1.0f), WorldToLocal).xyz;
 	// GBuffer presence distinguishes real deferred surfaces from sky/background pixels.
-	const FGBufferData GBufferData = GetGBufferData(UV);
+	const FGBufferData GBufferData = CachedGBuffer;
     const bool bHardSpecularStyle = DirectSpecularStyle == 1u || DirectSpecularStyle == 2u;
     const float4 MaterialHighlight = (bHardSpecularStyle || DebugView == 45u || DebugView == 46u)
-        ? SceneTexturesStruct.GBufferDTexture.SampleLevel(GlobalPointClampedSampler, UV, 0) : 0.0f;
+        ? Cached.MaterialHighlight : 0.0f;
     const bool bSupportedHighlightSurface = GBufferData.ShadingModelID == SHADINGMODELID_DEFAULT_LIT
         || GBufferData.ShadingModelID == SHADINGMODELID_TOON;
     const bool bValidHighlight = bSupportedHighlightSurface && MaterialHighlight.a > 0.5f;
@@ -558,13 +700,13 @@ void MainPS(
         OutColor = float4(DisplayColor * PrimaryView.PreExposure, 1.0f);
         return;
     }
-    const float4 EmissiveSample = EmissiveTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    const float4 EmissiveSample = Cached.Emissive;
     // Water can cover a previously written opaque pixel in a later pass.
     const bool bValidEmissive = bEmissiveAvailable != 0u && abs(EmissiveSample.a) > 0.5f
         && GBufferData.ShadingModelID != SHADINGMODELID_SINGLELAYERWATER;
     const bool bAdjustEmissive = bOverrideEmissive != 0u && bValidEmissive;
     const bool bTaggedReflectionReceiver = bValidEmissive && EmissiveSample.a < -0.5f;
-    const float DecalReceiverCoverage = saturate(ReflectionDecalMaskTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r);
+    const float DecalReceiverCoverage = saturate(Cached.Decal.r);
     const float TaggedReceiverCoverage = bValidEmissive
         ? max(bTaggedReflectionReceiver ? 1.0f : 0.0f, DecalReceiverCoverage) : 0.0f;
     // Unsupported surfaces retain the existing composite; absence is not an untagged receiver.
@@ -578,13 +720,13 @@ void MainPS(
     if (DebugView == 53u)
     {
         const bool Accepted = bReflectionStateAvailable != 0u
-            && DeferredToonReflectionHistoryAccepted(ReflectionStateTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).a);
+            && DeferredToonReflectionHistoryAccepted(SampleVolumeReflectionStateTexture(UV, 0).a);
         OutColor = float4((Accepted ? 1.0f : 0.0f).xxx * PrimaryView.PreExposure, 1.0f);
         return;
     }
     if (DebugView == 51u || DebugView == 52u)
     {
-        const float4 Reflection = IndirectSpecularTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+        const float4 Reflection = Cached.Environment;
         float Band = 0.0f;
         const float3 Styled = bIndirectSpecularAvailable != 0u && Reflection.a > 0.5f
             ? StyleDeferredToonReflection(UV, max(Reflection.rgb, 0.0f), SceneDepth, GBufferData, Band) : 0.0f;
@@ -607,7 +749,7 @@ void MainPS(
         return;
     }
 	// [DeferredToon] Canonical inputs never depend on authored layer order.
-	const float4 DirectLightInput = SceneTexturesStruct.LightingBufferTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+	const float4 DirectLightInput = Cached.Direct;
 	const float4 BaseColorInput = float4(GBufferData.BaseColor, 1.0f);
 	float3 StyleColor = 1.0f.xxx;
 	float StyleMask = 0.0f;
@@ -633,11 +775,11 @@ void MainPS(
 	// [DeferredToon] One production selector: native per-light visibility is
 	// applied BEFORE accumulation. Never reapply the aggregate occlusion mask.
 	const float DirectLightFacing = SampleDeferredToonFacing(UV); // Diagnostic/art input only.
-	const float4 EffectiveLight = max(EffectiveLightBufferTexture.SampleLevel(GlobalPointClampedSampler, UV, 0)
+	const float4 EffectiveLight = max(Cached.Effective
 		* PrimaryView.OneOverPreExposure, 0.0f);
     // [DeferredToon] Never feed indirect lighting back into direct band selection.
     const float3 VisibleSpecular = bSpecularAvailable != 0u
-        ? max(SpecularBufferTexture.SampleLevel(SpecularBufferSampler, UV, 0).rgb * PrimaryView.OneOverPreExposure, 0.0f) : 0.0f;
+        ? max(Cached.Specular.rgb * PrimaryView.OneOverPreExposure, 0.0f) : 0.0f;
     const float SpecularMask = DeferredToonSpecularMask(VisibleSpecular);
     // Authored material color is a surface-color endpoint, not added radiance.
     // Keep intensity as an artistic amount: at 1 the selected band is the lerp weight.
@@ -651,17 +793,17 @@ void MainPS(
     // separated from the retained residual or they bypass the material mask.
     // Keep the original native path for neutral/disabled/unavailable material AO.
     const bool bOccludeNativeSpecular = !bStyleSpecular && bSpecularAvailable != 0u && MaterialAOAttenuation < 1.0f;
-    const float4 IndirectSample = IndirectDiffuseTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    const float4 IndirectSample = Cached.Indirect;
     const bool bValidIndirect = bIndirectDiffuseAvailable != 0u && IndirectSample.a > 0.5f;
     // [DeferredToon] -1 is invalid, while zero visibility is a valid fully occluded surface.
-    const float4 SkyBeforeAO = SkyDiffuseBeforeAOTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    const float4 SkyBeforeAO = Cached.Sky;
     const bool bValidSkySplit = bValidIndirect && bSkyOcclusionAvailable != 0u && SkyBeforeAO.a >= 0.0f;
-    const float4 LumenBeforeShortAO = LumenDiffuseBeforeShortAOTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    const float4 LumenBeforeShortAO = Cached.Lumen;
     const bool bValidLumenShortAO = bValidIndirect && bLumenShortAOAvailable != 0u && LumenBeforeShortAO.a >= 0.0f; // [DeferredToon]
     FDeferredToonOcclusion Occlusion = ResolveDeferredToonOcclusion(SkyBeforeAO, LumenBeforeShortAO, bValidIndirect); // [DeferredToon]
     if (bFilteredAOAvailable != 0u && Occlusion.Source != 0u)
     {
-        Occlusion.HardVisibility = AOMaskTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
+        Occlusion.HardVisibility = SampleVolumeAOMaskTexture(UV, 0).r;
     }
 	const float EffectiveLitMask = EffectiveLight.a > 0.0f ? step(max(EffectiveLightThreshold, 0.0f), EffectiveLight.a) : 0.0f;
 	const float DirectLightMask = EffectiveLitMask;
@@ -672,7 +814,7 @@ void MainPS(
 	const float ToonShadowMask = saturate(1.0f - DirectLightMask * (1.0f - ShadowChannelMask));
 	const float ToonBinaryShadowMask = step(ToonShadowThreshold, ToonShadowMask);
 	const float4 VolumeColor = bShadowColorVolumeValid != 0
-		? Texture3DSampleLevel(ShadowColorVolume, ShadowColorVolumeSampler, saturate(NormalizedPosition), 0)
+		? SampleVolumeShadowColorVolume(saturate(NormalizedPosition), 0)
 		: ToonDarkColor;
 
     // [DeferredToon] Box-local triplanar mapping. Use geometric derivatives for
@@ -688,6 +830,11 @@ void MainPS(
             + SampleDeferredToonShadowTexture(NormalizedPosition.zx * ShadowTextureTiling + ShadowTextureOffset, float2(71, 19)) * ProjectionWeight.y
             + SampleDeferredToonShadowTexture(NormalizedPosition.xy * ShadowTextureTiling + ShadowTextureOffset, float2(23, 83)) * ProjectionWeight.z;
     }
+#if TOON_BATCHED_VOLUMES
+    // All quad derivatives and implicit-mip reads are complete. Outside this box,
+    // leave the running color and outline owner untouched.
+    [branch] if (Weight <= 0.0f) { return; }
+#endif
     float3 AuthoredShadowColor = max(ToonDarkColor.rgb, 0.0f);
     if (bShadowColorVolumeValid != 0u)
     {
@@ -700,14 +847,14 @@ void MainPS(
     // [DeferredToon] Both output modes consume one palette result. A disabled
     // palette preserves the previous two-band endpoint/texture behavior exactly.
     const uint SelectedLightBand = SelectDeferredToonLightBand(EffectiveLight.a, ShadowChannelMask);
-    const float SelectedLightBandValue = LightBandCount > 0u ? LightBandParams[SelectedLightBand].y : 1.0f - ToonBinaryShadowMask;
+    const float SelectedLightBandValue = LightBandCount > 0u ? TOON_VECTOR(LightBandParams, SelectedLightBand).y : 1.0f - ToonBinaryShadowMask;
     float MappedBandColorWeight = lerp(LitColorReplaceWeight, ShadowColorReplaceWeight, ToonBinaryShadowMask);
     float3 MappedBandColor = lerp(max(ToonLitColor.rgb, 0.0f), AuthoredShadowColor, ToonBinaryShadowMask);
     if (LightBandCount > 0u)
     {
-        const float MappingWeight = saturate(LightBandParams[SelectedLightBand].z);
-        MappedBandColorWeight = LightBandParams[SelectedLightBand].w;
-        MappedBandColor = max(LightBandColors[SelectedLightBand].rgb, 0.0f);
+        const float MappingWeight = saturate(TOON_VECTOR(LightBandParams, SelectedLightBand).z);
+        MappedBandColorWeight = TOON_VECTOR(LightBandParams, SelectedLightBand).w;
+        MappedBandColor = max(TOON_VECTOR(LightBandColors, SelectedLightBand).rgb, 0.0f);
         if (bShadowColorVolumeValid != 0u)
         {
             MappedBandColor = lerp(MappedBandColor, max(VolumeColor.rgb, 0.0f), saturate(ShadowColorVolumeWeight) * MappingWeight);
@@ -800,7 +947,7 @@ void MainPS(
 	{
 		// [DeferredToon] Direct specular contribution is visible independently
 		// so roughness/highlight energy cannot contaminate DirectLight debug.
-		OutColor = float4(max(SpecularBufferTexture.SampleLevel(SpecularBufferSampler, UV, 0).rgb, 0.0f), 1.0f);
+		OutColor = float4(max(Cached.Specular.rgb, 0.0f), 1.0f);
 	}
 	else if (DebugView == 19)
 	{
@@ -838,7 +985,7 @@ void MainPS(
     }
     else if (DebugView == 41 || DebugView == 42)
     {
-        const float4 IndirectSpecular = IndirectSpecularTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+        const float4 IndirectSpecular = Cached.Environment;
         const bool bValid = bIndirectSpecularAvailable != 0u && IndirectSpecular.a > 0.5f;
         OutColor = float4(DebugView == 41 ? (bValid ? max(IndirectSpecular.rgb, 0.0f) : 0.0f)
             : (bValid ? 1.0f : 0.0f).xxx, 1.0f);
@@ -853,13 +1000,13 @@ void MainPS(
         float3 Display = DeferredToonAOBand(Occlusion).xxx;
         if (bFilteredAOAvailable != 0u && AOFilterDebug != 0u)
         {
-            const float4 M = AOMomentsTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+            const float4 M = SampleVolumeAOMomentsTexture(UV, 0);
             Display = AOFilterDebug == 1u ? M.rrr : (AOFilterDebug == 2u ? M.bbb
                 : (AOFilterDebug == 3u ? AOGeometryTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rgb * 0.5f + 0.5f
-                    : (AOMaskTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).b == 1 ? 1 : 0).xxx));
+                    : (SampleVolumeAOMaskTexture(UV, 0).b == 1 ? 1 : 0).xxx));
             if (AOFilterDebug == 5u)
             {
-                const float Reason = AOMaskTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).b;
+                const float Reason = SampleVolumeAOMaskTexture(UV, 0).b;
                 Display = Reason == 1 ? float3(1,1,1) : Reason == 2 ? float3(0.25f,0.25f,0.25f)
                     : Reason == 3 ? float3(0,1,1) : Reason == 4 ? float3(1,1,0)
                     : Reason == 5 ? float3(1,0,1) : Reason == 6 ? float3(1,0,0)
@@ -950,7 +1097,7 @@ void MainPS(
 		if (OutputMode == 0u)
 		{
 			const float LightingValue = dot(max(DirectLightInput.rgb, 0.0f), float3(0.2126f, 0.7152f, 0.0722f));
-			const float4 LightingColor = SampleColorCurve(saturate(LightingValue), LightingColorSamples);
+			const float4 LightingColor = SampleColorCurve(saturate(LightingValue));
 			const float3 MappedLighting = SceneColor.rgb * max(LightingColor.rgb, 0.0f);
 			const float3 ShadowedLighting = MappedLighting * lerp(1.0f.xxx, AuthoredShadowColor, ToonBinaryShadowMask);
 			OutputColor = lerp(SceneColor.rgb, ShadowedLighting, Weight);
@@ -977,7 +1124,7 @@ void MainPS(
             const float3 BandReplacementColor = MappedBandColor * AuthoredBase;
             const float3 GradedDirect = (bAdjustEmissive && GBufferData.ShadingModelID == SHADINGMODELID_UNLIT) ? 0.0f
                 : lerp(BandTintedColor, BandReplacementColor, saturate(MappedBandColorWeight)) * PrimaryView.PreExposure;
-            const float3 OriginalColor = Texture2DSampleLevel(OriginalSceneColorTexture, SceneColorSampler, UV, 0).rgb;
+            const float3 OriginalColor = Cached.Original.rgb;
             const float3 ResidualWithEmission = max(OriginalColor - EffectiveLight.rgb * PrimaryView.PreExposure, 0.0f);
             const float3 ExtractedEmission = bAdjustEmissive ? min(max(EmissiveSample.rgb, 0.0f), ResidualWithEmission) : 0.0f;
             const float3 EmissionContribution = ExtractedEmission * max(EmissiveIntensity, 0.0f);
@@ -988,7 +1135,7 @@ void MainPS(
             const float3 ExtractedSpecular = bStyleSpecular ? min(VisibleSpecular * PrimaryView.PreExposure, OriginalResidual) : 0.0f;
             // Reserve the independent environment layer before diffuse/AO grading.
             // Both inputs are already pre-exposed; do not apply exposure or F0 again.
-            const float4 EnvironmentSample = IndirectSpecularTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+            const float4 EnvironmentSample = Cached.Environment;
             const bool bAdjustEnvironment = bOverrideIndirectSpecular != 0u
                 && bIndirectSpecularAvailable != 0u && EnvironmentSample.a > 0.5f;
             const float3 RemainingAfterDirect = OriginalResidual - ExtractedSpecular;
@@ -1091,7 +1238,7 @@ void MainPS(
                 && GBufferData.ShadingModelID != SHADINGMODELID_SINGLELAYERWATER;
             const bool ValidBand = ValidSurface && (OutputMode == 3u || OutputMode == 4u) && bEffectiveLightAvailable != 0u;
             const uint RegionIndex = LightBandCount > 0u ? SelectedLightBand : (ToonBinaryShadowMask > 0.5f ? 0u : 1u);
-            OutOutlineFeatures = float4(ValidBand ? GET_SCALAR_ARRAY_ELEMENT(OutlineRegionLabels, min(RegionIndex, 7u)) : 0u,
+            OutOutlineFeatures = float4(ValidBand ? TOON_SCALAR(OutlineRegionLabels, min(RegionIndex, 7u)) : 0u,
                 OutlineOwnerIndex, Weight, ValidSurface ? 1.0f : 0.0f);
 #if TOON_OUTLINE_LAYERS
             // Negative is unavailable; zero is a valid unlit/unoccluded band endpoint.
@@ -1105,7 +1252,7 @@ void MainPS(
                 Grade && bValidMaterialAO && MaterialOcclusionMode == 2u && MaterialOcclusionStrength > 0.0f ? MaterialAOMask : -1.0f,
                 Grade && AOActive ? Occlusion.HardVisibility : -1.0f,
                 Grade ? OutlineIndirectRegion : -1.0f);
-            const float Mapping = LightBandCount > 0u ? saturate(LightBandParams[SelectedLightBand].z) : ToonBinaryShadowMask;
+            const float Mapping = LightBandCount > 0u ? saturate(TOON_VECTOR(LightBandParams, SelectedLightBand).z) : ToonBinaryShadowMask;
             const bool TextureActive = ValidBand && bShadowTextureValid != 0u && ShadowTextureWeight > 0.0f && ShadowTexel.a > 0.001f && Mapping > 0.001f;
             OutOutlineTexture = float4(TextureActive ? max(ShadowTexel.rgb,0.0f) : -1.0f.xxx, Grade ? OutlineReflectionRegion : -1.0f);
 #endif
@@ -1113,4 +1260,62 @@ void MainPS(
 #endif
 		OutColor = float4(OutputColor, SceneColor.a);
 	}
+}
+
+void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, FStereoVSOutput StereoOutput, float4 SvPosition : SV_POSITION,
+    out float4 OutColor : SV_Target0
+#if TOON_OUTLINE_FEATURES
+    , out float4 OutOutlineFeatures : SV_Target1
+#if TOON_OUTLINE_LAYERS
+    , out float4 OutOutlineLayers : SV_Target2, out float4 OutOutlineTexture : SV_Target3
+#endif
+#endif
+)
+{
+    const float2 UV=clamp(UVAndScreenPos.xy, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax);
+    OutColor=SceneColorTexture.SampleLevel(SceneColorSampler,UV,0);
+    const FGBufferData Surface=GetGBufferData(UV);
+    FToonPixelInputs Cached;
+    Cached.Direct = SceneTexturesStruct.LightingBufferTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    Cached.Specular = SpecularBufferTexture.SampleLevel(SpecularBufferSampler, UV, 0);
+    Cached.Effective = EffectiveLightBufferTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    Cached.Emissive = EmissiveTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    Cached.Indirect = IndirectDiffuseTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    Cached.Environment = IndirectSpecularTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    Cached.Original = Texture2DSampleLevel(OriginalSceneColorTexture, SceneColorSampler, UV, 0);
+    Cached.MaterialHighlight = SceneTexturesStruct.GBufferDTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    Cached.Sky = SkyDiffuseBeforeAOTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    Cached.Lumen = LumenDiffuseBeforeShortAOTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    Cached.Decal = ReflectionDecalMaskTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+
+    const float Depth=ConvertFromDeviceZ(SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler,UV,0).r);
+    const float3 Translated=mul(float4(GetScreenPositionForProjectionType(UVAndScreenPos.zw,Depth),Depth,1),PrimaryView.ScreenToTranslatedWorld).xyz;
+    const float3 World=DFFastSubtractDemote(Translated,PrimaryView.PreViewTranslation);
+#if TOON_OUTLINE_FEATURES
+    OutOutlineFeatures=PreviousOutlineFeatures.SampleLevel(GlobalPointClampedSampler,UV,0);
+#if TOON_OUTLINE_LAYERS
+    OutOutlineLayers=PreviousOutlineLayers.SampleLevel(GlobalPointClampedSampler,UV,0);
+    OutOutlineTexture=PreviousOutlineTexture.SampleLevel(GlobalPointClampedSampler,UV,0);
+#endif
+#endif
+#if TOON_BATCHED_VOLUMES
+    // Batching is compiled only for SM6. Fixed slots let DXC fold texture
+    // bindings and parameter offsets; unused slots do not execute.
+    [unroll]
+    for(uint VolumeIndex=0;VolumeIndex<4u;++VolumeIndex)
+    {
+        if (VolumeIndex >= ToonVolumeCount) { break; }
+        ToonVolumeIndex=VolumeIndex;
+#endif
+        EvaluateToonVolume(UVAndScreenPos,SvPosition,World,Surface,Cached,OutColor
+#if TOON_OUTLINE_FEATURES
+            ,OutOutlineFeatures
+#if TOON_OUTLINE_LAYERS
+            ,OutOutlineLayers,OutOutlineTexture
+#endif
+#endif
+        );
+#if TOON_BATCHED_VOLUMES
+    }
+#endif
 }
