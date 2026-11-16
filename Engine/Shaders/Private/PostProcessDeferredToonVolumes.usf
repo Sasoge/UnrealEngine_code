@@ -8,6 +8,7 @@ SCREEN_PASS_TEXTURE_VIEWPORT(Input)
 
 Texture2D SceneColorTexture;
 Texture2D OriginalSceneColorTexture; // [DeferredToon] Immutable residual source for overlapping volumes.
+Texture2D RegionSelectionTexture;
 SamplerState SceneColorSampler;
 Texture2D ShadowBufferTexture;
 SamplerState ShadowBufferSampler;
@@ -51,6 +52,9 @@ Texture2D AOGeometryTexture;
 #if !TOON_BATCHED_VOLUMES
 Texture3D ShadowColorVolume;
 float4x4 WorldToLocal;
+float4x4 WorldToRegionTexture;
+uint bWorldTextureMapping;
+uint RegionStyleIndex;
 float3 LocalBoxExtent;
 float EdgeFalloff;
 float ShadowColorVolumeWeight;
@@ -770,7 +774,13 @@ void EvaluateToonVolume(
 	const float FalloffWeight = SampleCurve(BoxWeight);
 	const float SurfaceMask = max(saturate(dot(GBufferData.WorldNormal, GBufferData.WorldNormal)),
         (OutputMode == 4u && bAdjustEmissive) ? 1.0f : 0.0f);
-	const float Weight = saturate(BoxWeight * FalloffWeight * BlendWeight) * SurfaceMask;
+    float Coverage = saturate(BoxWeight * FalloffWeight * BlendWeight);
+    if (RegionStyleIndex != 0u)
+    {
+        const float2 Region = RegionSelectionTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rg;
+        Coverage = uint(Region.r + 0.5f) == RegionStyleIndex ? Region.g : 0.0f;
+    }
+	const float Weight = Coverage * SurfaceMask;
 
 	// [DeferredToon] One production selector: native per-light visibility is
 	// applied BEFORE accumulation. Never reapply the aggregate occlusion mask.
@@ -813,22 +823,25 @@ void EvaluateToonVolume(
 	const float CombinedShadowMask = saturate(NativeShadowMask + ShadowChannelMask * (1.0f - NativeShadowMask));
 	const float ToonShadowMask = saturate(1.0f - DirectLightMask * (1.0f - ShadowChannelMask));
 	const float ToonBinaryShadowMask = step(ToonShadowThreshold, ToonShadowMask);
+    const float3 TexturePosition = bWorldTextureMapping != 0u
+        ? mul(float4(WorldPosition, 1.0f), WorldToRegionTexture).xyz + 0.5f : NormalizedPosition;
 	const float4 VolumeColor = bShadowColorVolumeValid != 0
-		? SampleVolumeShadowColorVolume(saturate(NormalizedPosition), 0)
+		? SampleVolumeShadowColorVolume(saturate(TexturePosition), 0)
 		: ToonDarkColor;
 
-    // [DeferredToon] Box-local triplanar mapping. Use geometric derivatives for
-    // projection weights, so non-uniform box scale and material normals do not swim.
-    float3 ProjectionWeight = abs(cross(ddx(LocalPosition), ddy(LocalPosition)));
+    // Region mode shares a world frame. Legacy overlays retain their exact local
+    // projection weights; never let a region's size/rotation move the texture.
+    const float3 ProjectionPosition = bWorldTextureMapping != 0u ? TexturePosition : LocalPosition;
+    float3 ProjectionWeight = abs(cross(ddx(ProjectionPosition), ddy(ProjectionPosition)));
     ProjectionWeight /= max(max(ProjectionWeight.x, max(ProjectionWeight.y, ProjectionWeight.z)), 1e-8f);
     ProjectionWeight = pow(ProjectionWeight, 4.0f);
     ProjectionWeight /= max(dot(ProjectionWeight, 1.0f.xxx), 1e-8f);
     float4 ShadowTexel = 0.0f;
     if (bShadowTextureValid != 0u)
     {
-        ShadowTexel = SampleDeferredToonShadowTexture(NormalizedPosition.yz * ShadowTextureTiling + ShadowTextureOffset, float2(11, 37)) * ProjectionWeight.x
-            + SampleDeferredToonShadowTexture(NormalizedPosition.zx * ShadowTextureTiling + ShadowTextureOffset, float2(71, 19)) * ProjectionWeight.y
-            + SampleDeferredToonShadowTexture(NormalizedPosition.xy * ShadowTextureTiling + ShadowTextureOffset, float2(23, 83)) * ProjectionWeight.z;
+        ShadowTexel = SampleDeferredToonShadowTexture(TexturePosition.yz * ShadowTextureTiling + ShadowTextureOffset, float2(11, 37)) * ProjectionWeight.x
+            + SampleDeferredToonShadowTexture(TexturePosition.zx * ShadowTextureTiling + ShadowTextureOffset, float2(71, 19)) * ProjectionWeight.y
+            + SampleDeferredToonShadowTexture(TexturePosition.xy * ShadowTextureTiling + ShadowTextureOffset, float2(23, 83)) * ProjectionWeight.z;
     }
 #if TOON_BATCHED_VOLUMES
     // All quad derivatives and implicit-mip reads are complete. Outside this box,

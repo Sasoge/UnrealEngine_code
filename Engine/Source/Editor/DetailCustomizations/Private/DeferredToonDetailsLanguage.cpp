@@ -78,6 +78,10 @@ void Apply(bool bChinese)
     UClass* Component = FindObject<UClass>(nullptr, TEXT("/Script/Engine.DeferredToonVolumeComponent"));
     const FPropertyText Properties[] = {
         {TEXT("SharedShadingProfile"), TEXT("共享着色资产"), TEXT("多个盒体共用完整着色配置。空值使用本地参数；范围、混合、优先级和调试仍属于各自盒体。")},
+        {TEXT("Composition"), TEXT("合成方式"), TEXT("区域模式：同一共享资产合并覆盖，取最大权重，不重复叠色。不同风格由最高优先级决定，同级使用稳定排序。边缘弱化淡回底层叠加结果或原画面，不混合另一种区域风格。区域在传统叠加盒体之后合成；纹理使用共享世界坐标。未引用资产的盒体各自独立。")},
+        {TEXT("RegionTextureOrigin"), TEXT("区域纹理世界原点"), TEXT("区域模式的公共纹理中心，单位厘米。移动盒体只改变覆盖范围，不移动纹理；传统叠加仍使用盒体局部映射。")},
+        {TEXT("RegionTextureRotation"), TEXT("区域纹理世界旋转"), TEXT("区域模式的公共投影方向，同时用于 2D 三平面和 3D 纹理。与盒体旋转无关。")},
+        {TEXT("RegionTextureSize"), TEXT("区域纹理世界尺寸"), TEXT("区域模式中纹理平铺为 1 时的单次重复尺寸，单位厘米。2D 纹理循环；3D 体纹理以世界原点为中心覆盖此范围，范围外钳制边缘。")},
         {TEXT("MaterialOcclusionMode"), TEXT("材质遮蔽方式"), TEXT("材质环境遮蔽输入形成的独立艺术遮蔽层，作用于调色后的直接与间接漫反射，以及直接高光（包括材质高光目标色）。间接强度为 0 时仍可用。不经过实时 AO 滤波或历史累计。原生 GI 和反射中已有的材质 AO 保留，启用后可能叠加压暗。不支持的表面不压暗。14/15/16 查看原始值、实际衰减、有效性。")},
         {TEXT("MaterialOcclusionStrength"), TEXT("材质遮蔽强度"), TEXT("0 不添加材质遮蔽；1 完整使用材质灰度或二分遮罩压暗漫反射和直接高光。高光选区与档位不变。不会移除原生 GI 中已有的材质 AO，也不压暗环境镜面反射和自发光。")},
         {TEXT("MaterialOcclusionThreshold"), TEXT("材质遮蔽二分阈值"), TEXT("材质 AO 小于阈值时判为遮蔽，等于阈值时无遮挡。增大阈值扩大范围。明暗分界没有软过渡，遮蔽强度决定暗部亮度。")},
@@ -203,6 +207,11 @@ void Apply(bool bChinese)
         {TEXT("DirectLightGrade"), TEXT("直接光调色")},
     };
     TranslateEnum(TEXT("/Script/Engine.EDeferredToonVolumeOutputMode"), Enum0, bChinese);
+    const FEnumText Compositions[] = {
+        {TEXT("OrderedOverlay"), TEXT("顺序叠加（旧模式）")},
+        {TEXT("Region"), TEXT("区域划分（合并同风格）")},
+    };
+    TranslateEnum(TEXT("/Script/Engine.EDeferredToonVolumeComposition"), Compositions, bChinese);
     const FEnumText IndirectStyles[] = {
         {TEXT("ColorGrade"), TEXT("原有调色")},
         {TEXT("TwoTone"), TEXT("严格二分（无渐变）")},

@@ -135,6 +135,10 @@ void FDeferredToonVolumeDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBu
     DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, SharedShadingProfile))
         ->SetOnPropertyValueChanged(FSimpleDelegate::CreateLambda([Utilities]() { Utilities->RequestRefresh(); }));
     auto& SharedCategory = DetailBuilder.EditCategory(TEXT("Toon Shared Style"));
+    SharedCategory.AddCustomRow(FText::FromString(TEXT("Region 区域"))).WholeRowContent()
+    [ SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(bChinese
+        ? TEXT("区域划分：共用资产的盒体合并覆盖，不重复叠色。不同风格按优先级选取；边缘弱化淡回底层画面。区域纹理使用资产中的世界原点、旋转和尺寸，盒体只决定范围。旧关卡默认仍为顺序叠加。")
+        : TEXT("Regions merge coverage for a shared profile without stacking color. Highest-priority style wins; edge falloff fades to the underlying image. Textures use the profile's world origin, rotation and size. Existing volumes keep ordered overlays."))) ];
     SharedCategory.AddCustomRow(FText::FromString(TEXT("Shared Style 共享风格"))).WholeRowContent()
     [
         SNew(SHorizontalBox)

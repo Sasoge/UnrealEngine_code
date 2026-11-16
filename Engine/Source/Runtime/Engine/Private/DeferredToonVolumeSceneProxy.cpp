@@ -21,6 +21,12 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
 #include "DeferredToonSharedStyleFields.inl"
 #undef TOON_SHARED_FIELD
     DebugPreviewKey = FObjectKey(Component);
+    bRegionComposition = Component->Composition == EDeferredToonVolumeComposition::Region;
+    ShadingGroupKey = Shared ? FObjectKey(Shared) : DebugPreviewKey;
+    const FVector TextureOrigin = Style_RegionTextureOrigin.ContainsNaN() ? FVector::ZeroVector : Style_RegionTextureOrigin;
+    const FRotator TextureRotation = Style_RegionTextureRotation.ContainsNaN() ? FRotator::ZeroRotator : Style_RegionTextureRotation;
+    const FVector TextureSize = Style_RegionTextureSize.ContainsNaN() ? FVector(1000.0) : Style_RegionTextureSize.ComponentMax(FVector(1.0));
+    WorldToRegionTexture = FMatrix44f(FTransform(TextureRotation, TextureOrigin, TextureSize).ToInverseMatrixWithScale());
     bEnabled = Component->bEnabled;
     EdgeFalloff = Component->EdgeFalloff;
     ShadowColorVolumeWeight = Style_ShadowColorVolumeWeight;

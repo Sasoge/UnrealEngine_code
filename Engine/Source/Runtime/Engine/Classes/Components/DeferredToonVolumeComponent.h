@@ -13,6 +13,14 @@ class UTexture2D; // [DeferredToon] Optional 2D shadow color mapping.
 class FDeferredToonVolumeSceneProxy;
 class UDeferredToonShadingProfile;
 
+// Opt-in: old serialized volumes keep their ordered overlay behavior.
+UENUM(BlueprintType)
+enum class EDeferredToonVolumeComposition : uint8
+{
+    OrderedOverlay = 0 UMETA(DisplayName="Ordered Overlay (Legacy)"),
+    Region = 1 UMETA(DisplayName="Region (Shared Coverage)"),
+};
+
 // [DeferredToon] A discrete lighting interval, independent of material albedo.
 USTRUCT(BlueprintType)
 struct FDeferredToonLightBand
@@ -229,6 +237,12 @@ public:
     // Null retains all previously serialized local settings.
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Toon Shared Style", meta=(DisplayName="Shared Shading Profile", ToolTip="Share production shading settings across volumes. Empty uses local settings. Bounds, blending, priority and debug remain local."))
     TObjectPtr<UDeferredToonShadingProfile> SharedShadingProfile = nullptr;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Toon Shared Style", meta=(DisplayName="Composition", ToolTip="Region: volumes with the same shared profile merge coverage using the maximum weight, without stacking colors. Highest priority wins between styles; ties use stable volume order. Region edge blending fades to the underlying overlay/scene, not another region. Region textures use the shared world frame. Empty profile makes this a separate region style."))
+    EDeferredToonVolumeComposition Composition = EDeferredToonVolumeComposition::OrderedOverlay;
+
+    UFUNCTION(BlueprintCallable, Category="Toon Shared Style")
+    ENGINE_API void SetComposition(EDeferredToonVolumeComposition NewValue);
 
     UFUNCTION(BlueprintCallable, Category="Toon Shared Style")
     ENGINE_API void SetSharedShadingProfile(UDeferredToonShadingProfile* Profile);
@@ -482,6 +496,15 @@ public:
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Textures", meta=(ToolTip="UV offset shared by box-local triplanar projections.", DisplayName="Texture Offset", DisplayPriority="3", EditCondition="ShadowTexture != nullptr && ((OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade || OutputMode == EDeferredToonVolumeOutputMode::ToonRecompose) || OutputMode == EDeferredToonVolumeOutputMode::NativeComposite)", EditConditionHides))
     FVector2D ShadowTextureOffset = FVector2D::ZeroVector;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Textures", AdvancedDisplay, meta=(DisplayName="Region Texture Origin", Units="cm", ToolTip="Shared world-space center of region texture mapping. Region mode only; moving a box does not move the pattern."))
+    FVector RegionTextureOrigin = FVector::ZeroVector;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Textures", AdvancedDisplay, meta=(DisplayName="Region Texture Rotation", ToolTip="World rotation shared by region 2D triplanar and 3D texture coordinates. Legacy overlays retain box-local mapping."))
+    FRotator RegionTextureRotation = FRotator::ZeroRotator;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Textures", AdvancedDisplay, meta=(DisplayName="Region Texture Size", Units="cm", ClampMin="1.0", ToolTip="World size of one texture repeat before Texture Tiling. 3D color volumes clamp to this domain centered on Region Texture Origin. Region mode only."))
+    FVector RegionTextureSize = FVector(1000.0);
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Textures", meta=(DisplayName="Texture Variation Coverage", ClampMin="0.0", ClampMax="1.0", DisplayPriority="4", EditCondition="ShadowTexture != nullptr && (OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade || OutputMode == EDeferredToonVolumeOutputMode::ToonRecompose || OutputMode == EDeferredToonVolumeOutputMode::NativeComposite)", EditConditionHides, ToolTip="Choose the brighter complete color from two scaled, rotated samples. 0 uses the original sample; 1 selects the brighter sample everywhere. Intermediate values enable selection over stable low-frequency regions, without blending colors or quantizing a palette. Transparent samples cannot replace visible colors. Does not change which light bands accept the texture. Adds up to three texture samples per pixel."))
     float ShadowTextureVariation = 1.0f;

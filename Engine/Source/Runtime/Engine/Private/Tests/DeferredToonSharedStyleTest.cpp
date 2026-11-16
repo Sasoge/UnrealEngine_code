@@ -31,6 +31,9 @@ bool FDeferredToonSharedStyleTest::RunTest(const FString& Parameters)
     A->bEnableOutline = true;
     A->OutlineColor = FLinearColor::Blue;
     A->ShadowTextureTiling = FVector2D(3, 7);
+    A->RegionTextureOrigin = FVector(13, 27, 54);
+    A->RegionTextureRotation = FRotator(15, 35, 0);
+    A->RegionTextureSize = FVector(200, 500, 1000);
     A->ApplyFourLightBands();
     A->LightingColorCurve = NewObject<UCurveLinearColor>();
     A->LightingColorCurve->FloatCurves[0].AddKey(1.f, 0.27f);
@@ -41,6 +44,7 @@ bool FDeferredToonSharedStyleTest::RunTest(const FString& Parameters)
     B->Priority = -4;
     B->BlendWeight = 0.6f;
     B->SetSharedShadingProfile(Profile);
+    B->SetComposition(EDeferredToonVolumeComposition::Region);
     {
         TUniquePtr<FDeferredToonVolumeSceneProxy> Local(A->CreateSceneProxy()), Shared(B->CreateSceneProxy());
         TestEqual(TEXT("Shared output"), Shared->OutputMode, Local->OutputMode);
@@ -50,6 +54,10 @@ bool FDeferredToonSharedStyleTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("Shared sampled curve"), Shared->ToonLitColor, Local->ToonLitColor);
         TestEqual(TEXT("Region priority remains local"), Shared->GetPriority(), -4);
         TestEqual(TEXT("Region blending remains local"), Shared->BlendWeight, 0.6f);
+        TestFalse(TEXT("Legacy remains default"), Local->bRegionComposition);
+        TestTrue(TEXT("Region is opt-in per component"), Shared->bRegionComposition);
+        TestTrue(TEXT("Region frame copied from profile"), Shared->WorldToRegionTexture.Equals(Local->WorldToRegionTexture));
+        TestTrue(TEXT("Shared identity"), Shared->ShadingGroupKey == FObjectKey(Profile));
     }
     auto* Copy = NewObject<UDeferredToonShadingProfile>();
     Copy->CopyFromVolume(B); // Copies effective shared values, not dormant locals.

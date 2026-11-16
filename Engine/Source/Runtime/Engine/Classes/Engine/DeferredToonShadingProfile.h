@@ -206,6 +206,15 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Textures", meta=(ToolTip="UV offset shared by box-local triplanar projections.", DisplayName="Texture Offset", DisplayPriority="3", EditCondition="ShadowTexture != nullptr && ((OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade || OutputMode == EDeferredToonVolumeOutputMode::ToonRecompose) || OutputMode == EDeferredToonVolumeOutputMode::NativeComposite)", EditConditionHides))
     FVector2D ShadowTextureOffset = FVector2D::ZeroVector;
 
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Textures", AdvancedDisplay, meta=(DisplayName="Region Texture Origin", Units="cm", ToolTip="Shared world-space center of region texture mapping. Region mode only; moving a box does not move the pattern."))
+    FVector RegionTextureOrigin = FVector::ZeroVector;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Textures", AdvancedDisplay, meta=(DisplayName="Region Texture Rotation", ToolTip="World rotation shared by region 2D triplanar and 3D texture coordinates. Legacy overlays retain box-local mapping."))
+    FRotator RegionTextureRotation = FRotator::ZeroRotator;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Textures", AdvancedDisplay, meta=(DisplayName="Region Texture Size", Units="cm", ClampMin="1.0", ToolTip="World size of one texture repeat before Texture Tiling. 3D color volumes clamp to this domain centered on Region Texture Origin. Region mode only."))
+    FVector RegionTextureSize = FVector(1000.0);
+
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Textures", meta=(DisplayName="Texture Variation Coverage", ClampMin="0.0", ClampMax="1.0", DisplayPriority="4", EditCondition="ShadowTexture != nullptr && (OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade || OutputMode == EDeferredToonVolumeOutputMode::ToonRecompose || OutputMode == EDeferredToonVolumeOutputMode::NativeComposite)", EditConditionHides, ToolTip="Choose the brighter complete color from two scaled, rotated samples. 0 uses the original sample; 1 selects the brighter sample everywhere. Intermediate values enable selection over stable low-frequency regions, without blending colors or quantizing a palette. Transparent samples cannot replace visible colors. Does not change which light bands accept the texture. Adds up to three texture samples per pixel."))
     float ShadowTextureVariation = 1.0f;
 

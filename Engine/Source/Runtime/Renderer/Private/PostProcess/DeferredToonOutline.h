@@ -26,4 +26,4 @@ inline bool IsDeferredToonOutlineDebug(uint32 DebugView)
 FScreenPassTextureSlice AddDeferredToonOutlinePasses(
     FRDGBuilder& GraphBuilder, const FViewInfo& View, const FScreenPassTextureSlice& SceneColor,
     TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures, FRDGTextureRef Features, FRDGTextureRef Layers, FRDGTextureRef TextureAndReflection,
-    const TArray<FDeferredToonVolumeSceneProxy*>& Volumes, uint32 DebugView, FDeferredToonOutlineInk* OutInk = nullptr);
+    const TArray<FDeferredToonVolumeSceneProxy*>& Volumes, uint32 DebugView, FDeferredToonOutlineInk* OutInk = nullptr, uint32 RegionLayoutHash = 0);

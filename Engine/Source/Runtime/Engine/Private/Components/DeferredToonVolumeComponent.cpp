@@ -468,6 +468,15 @@ void UDeferredToonVolumeComponent::SetSharedShadingProfile(UDeferredToonShadingP
     }
 }
 
+void UDeferredToonVolumeComponent::SetComposition(EDeferredToonVolumeComposition NewValue)
+{
+    if (AreDynamicDataChangesAllowed() && Composition != NewValue)
+    {
+        Composition = NewValue;
+        MarkRenderStateDirty();
+    }
+}
+
 void UDeferredToonVolumeComponent::MakeShadingLocal()
 {
     if (!AreDynamicDataChangesAllowed() || !SharedShadingProfile) { return; }

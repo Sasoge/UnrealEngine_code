@@ -103,7 +103,7 @@ FScreenPassTexture AddDeferredToonOutlineInkPass(FRDGBuilder& GraphBuilder, cons
 FScreenPassTextureSlice AddDeferredToonOutlinePasses(
     FRDGBuilder& GraphBuilder, const FViewInfo& View, const FScreenPassTextureSlice& SceneColor,
     TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures, FRDGTextureRef Features, FRDGTextureRef Layers, FRDGTextureRef TextureAndReflection,
-    const TArray<FDeferredToonVolumeSceneProxy*>& Volumes, uint32 DebugView, FDeferredToonOutlineInk* OutInk)
+    const TArray<FDeferredToonVolumeSceneProxy*>& Volumes, uint32 DebugView, FDeferredToonOutlineInk* OutInk, uint32 RegionLayoutHash)
 {
     check(Features && !Volumes.IsEmpty());
     const FScreenPassTexture Input = FScreenPassTexture::CopyFromSlice(GraphBuilder, SceneColor);
@@ -118,7 +118,7 @@ FScreenPassTextureSlice AddDeferredToonOutlinePasses(
     // their pixels: their zero opacity suppresses outlines from underlying boxes.
     TArray<FVector4f, TInlineAllocator<32>> Styles;
     bool bTemporal = false;
-    uint32 SettingsHash = DebugView;
+    uint32 SettingsHash = RegionLayoutHash ? HashCombineFast(DebugView, RegionLayoutHash) : DebugView;
     for (const auto* Volume : Volumes)
     {
         const bool bPreview = IsDeferredToonOutlineDebug(DebugView);
@@ -138,6 +138,10 @@ FScreenPassTextureSlice AddDeferredToonOutlinePasses(
             SettingsHash = HashCombineFast(SettingsHash, GetTypeHash(Volume->GetStableSortPath()));
             const auto Transform = Volume->GetWorldTransform().ToMatrixWithScale();
             SettingsHash = FCrc::MemCrc32(&Transform, sizeof(Transform), SettingsHash);
+            if (Volume->bRegionComposition)
+            {
+                SettingsHash = FCrc::MemCrc32(&Volume->WorldToRegionTexture, sizeof(Volume->WorldToRegionTexture), SettingsHash);
+            }
             SettingsHash = FCrc::MemCrc32(Volume->LightBandParams.GetData(), sizeof(Volume->LightBandParams), SettingsHash);
             SettingsHash = FCrc::MemCrc32(Volume->LightBandColors.GetData(), sizeof(Volume->LightBandColors), SettingsHash);
             SettingsHash = FCrc::MemCrc32(Volume->SpecularBandParams.GetData(), sizeof(Volume->SpecularBandParams), SettingsHash);

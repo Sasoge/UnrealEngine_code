@@ -1,0 +1,59 @@
+#include "Common.ush"
+#include "ScreenPass.ush"
+
+SCREEN_PASS_TEXTURE_VIEWPORT(Input)
+Texture2D DepthTexture;
+StructuredBuffer<float4> RegionData;
+uint RegionCount;
+
+float RegionCurve(uint Offset, float Value)
+{
+    float Position = saturate(Value) * 15.0;
+    uint Index = min(uint(Position), 14u);
+    return lerp(RegionData[Offset + 6u + (Index >> 2u)][Index & 3u],
+        RegionData[Offset + 6u + ((Index + 1u) >> 2u)][(Index + 1u) & 3u], frac(Position));
+}
+
+float RegionWeight(uint Offset, float3 Position)
+{
+    float3 Distances = min(Position, 1.0 - Position);
+    float Edge = min(Distances.x, min(Distances.y, Distances.z));
+    float Falloff = RegionData[Offset+4u].w * 0.5;
+    float Box = Falloff > 0.0 ? smoothstep(0.0, max(Falloff, 1e-6), Edge) : step(0.0, Edge);
+    return saturate(Box * RegionCurve(Offset, Box) * RegionData[Offset+5u].y);
+}
+
+void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition : SV_POSITION, out float2 OutSelection : SV_Target0)
+{
+    float2 UV = clamp(UVAndScreenPos.xy, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax);
+    float DeviceZ = DepthTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
+    float Depth = ConvertFromDeviceZ(DeviceZ);
+    float3 Translated = mul(float4(GetScreenPositionForProjectionType(UVAndScreenPos.zw, Depth), Depth, 1), PrimaryView.ScreenToTranslatedWorld).xyz;
+    float3 World = DFFastSubtractDemote(Translated, PrimaryView.PreViewTranslation);
+    float3 WorldDx = ddx(World);
+    float3 WorldDy = ddy(World);
+    float Winner = 0.0;
+    float4 Coverage = 0.0;
+    // Union BEFORE pixel coverage averaging. Taking max of independently
+    // antialiased boxes would leave a dim seam where two boxes touch.
+    // Derivatives are evaluated before any divergent ownership branches.
+    [loop]
+    for (uint Region = 0u; Region < RegionCount; ++Region)
+    {
+        uint Offset = Region * 10u;
+        float4x4 Inverse = float4x4(RegionData[Offset], RegionData[Offset+1u], RegionData[Offset+2u], RegionData[Offset+3u]);
+        float3 Size = max(RegionData[Offset+4u].xyz * 2.0, 1e-3);
+        float3 Position = mul(float4(World, 1), Inverse).xyz / Size + 0.5;
+        float3 Dx = mul(float4(WorldDx, 0), Inverse).xyz / Size * 0.25;
+        float3 Dy = mul(float4(WorldDy, 0), Inverse).xyz / Size * 0.25;
+        float4 Weight = float4(RegionWeight(Offset, Position-Dx-Dy), RegionWeight(Offset, Position+Dx-Dy),
+            RegionWeight(Offset, Position-Dx+Dy), RegionWeight(Offset, Position+Dx+Dy));
+        float Style = RegionData[Offset+5u].x;
+        if (any(Weight > 0.0) && (Winner == 0.0 || Winner == Style))
+        {
+            Winner = Style;
+            Coverage = max(Coverage, Weight);
+        }
+    }
+    OutSelection = DeviceZ > 0.0 ? float2(Winner, dot(Coverage, 0.25.xxxx)) : 0.0;
+}

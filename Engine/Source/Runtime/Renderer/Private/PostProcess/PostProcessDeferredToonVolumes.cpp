@@ -1,6 +1,7 @@
 #include "PostProcess/PostProcessDeferredToonVolumes.h"
 #include "PostProcess/DeferredToonOutline.h"
 #include "PostProcess/DeferredToonReflectionStabilization.h"
+#include "PostProcess/DeferredToonRegions.h"
 
 #include "DeferredToonVolumeSceneProxy.h"
 #include "DeferredToonDebugViews.h"
@@ -315,7 +316,7 @@ namespace
 			SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
 			SHADER_PARAMETER_STRUCT(FScreenPassTextureViewportParameters, Input)
 			SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneTextureUniformParameters, SceneTextures)
-            SHADER_PARAMETER_ARRAY(FVector4f, ToonVolumeData, [MaxBatchVolumes * 150])
+            SHADER_PARAMETER_ARRAY(FVector4f, ToonVolumeData, [MaxBatchVolumes * 156])
             SHADER_PARAMETER(uint32, ToonVolumeCount)
             SHADER_PARAMETER_RDG_TEXTURE_ARRAY(Texture2D, BatchShadowTexture, [MaxBatchVolumes])
             SHADER_PARAMETER_RDG_TEXTURE_ARRAY(Texture3D, BatchShadowColorVolume, [MaxBatchVolumes])
@@ -335,6 +336,10 @@ namespace
 			SHADER_PARAMETER_RDG_TEXTURE(Texture3D, ShadowColorVolume)
 			SHADER_PARAMETER_SAMPLER(SamplerState, ShadowColorVolumeSampler)
 			SHADER_PARAMETER(FMatrix44f, WorldToLocal)
+            SHADER_PARAMETER(FMatrix44f, WorldToRegionTexture)
+            SHADER_PARAMETER(uint32, bWorldTextureMapping)
+            SHADER_PARAMETER(uint32, RegionStyleIndex)
+            SHADER_PARAMETER_RDG_TEXTURE(Texture2D, RegionSelectionTexture)
 			SHADER_PARAMETER(FVector3f, LocalBoxExtent)
 			SHADER_PARAMETER(float, EdgeFalloff)
 			SHADER_PARAMETER(float, ShadowColorVolumeWeight)
@@ -532,7 +537,8 @@ namespace
         const FDeferredToonAOTextures& SharedAO, TArray<FSharedHardAO>& AOCache,
         const DeferredToonDebugPreview::FState& Preview,
         TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures,
-        FRDGTextureRef* OutlineFeatures, uint32 OutlineOwnerIndex, FRDGTextureRef* OutlineLayers, FRDGTextureRef* OutlineTexture)
+        FRDGTextureRef* OutlineFeatures, uint32 OutlineOwnerIndex, FRDGTextureRef* OutlineLayers, FRDGTextureRef* OutlineTexture,
+        FRDGTextureRef RegionSelection, uint32 RegionStyleIndex)
     {
         const FScreenPassTextureViewport InputViewport(Input);
         const uint32 RequestedDebug = ResolveDebugView(Volume, Preview);
@@ -558,6 +564,10 @@ namespace
 				: nullptr;
 		PassParameters->ShadowColorVolumeSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
 		PassParameters->WorldToLocal = FMatrix44f(Volume.GetInverseTransform().ToMatrixWithScale());
+        PassParameters->WorldToRegionTexture = Volume.WorldToRegionTexture;
+        PassParameters->bWorldTextureMapping = Volume.bRegionComposition ? 1u : 0u;
+        PassParameters->RegionStyleIndex = RegionStyleIndex;
+        PassParameters->RegionSelectionTexture = RegionSelection ? RegionSelection : GSystemTextures.GetBlackDummy(GraphBuilder);
 		PassParameters->LocalBoxExtent = FVector3f(Volume.LocalBoxExtent);
 		PassParameters->EdgeFalloff = Volume.EdgeFalloff;
 		PassParameters->ShadowColorVolumeWeight = Volume.ShadowColorVolumeWeight;
@@ -858,6 +868,15 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
         if (View.ViewState && !View.bStatePrevViewInfoIsReadOnly) { View.ViewState->PrevFrameViewInfo.DeferredToonOutlineHistory.Reset(); }
         return Inputs.SceneColor;
     }
+    // Fullscreen input diagnostics still inspect individual volumes. Normal
+    // output and outline diagnostics use the actual merged region ownership.
+    const bool bAllowRegions = !Volumes.ContainsByPredicate([&](const auto* V)
+    {
+        const uint32 Debug = ResolveDebugView(*V, Preview);
+        return Debug != 0u && !IsDeferredToonOutlineDebug(Debug);
+    });
+    FDeferredToonRegionPlan RegionPlan = BuildDeferredToonRegionPlan(Volumes, bAllowRegions);
+    Volumes = RegionPlan.ShadingVolumes;
     uint32 OutlineDebug = 0;
     bool bOtherDebug = false;
     bool bOutlineNeeded = false;
@@ -897,6 +916,7 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
 	FScreenPassTextureSlice Current = Inputs.SceneColor;
 	// [DeferredToon] Resolve once, not once per box, to avoid repeated residual subtraction.
 	const FScreenPassTexture OriginalSceneColor = FScreenPassTexture::CopyFromSlice(GraphBuilder, Inputs.SceneColor);
+    FRDGTextureRef RegionSelection = AddDeferredToonRegionSelection(GraphBuilder, View, OriginalSceneColor, RegionPlan);
     // Shared continuous filtering is independent of a box's threshold/palette.
     FDeferredToonAOTextures SharedAO;
     for (const FDeferredToonVolumeSceneProxy* Volume : Volumes)
@@ -925,14 +945,15 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
         {
             Parameters.Add(PrepareVolume(GraphBuilder, View, BatchInput, OriginalSceneColor, *Volumes[Index], SharedAO, AOCache,
                 Preview, Inputs.SceneTextures, bOutlineNeeded ? &OutlineFeatures : nullptr, uint32(Index + 1),
-                bOutlineLayers ? &OutlineLayers : nullptr, bOutlineLayers ? &OutlineTexture : nullptr));
+                bOutlineLayers ? &OutlineLayers : nullptr, bOutlineLayers ? &OutlineTexture : nullptr,
+                RegionSelection, RegionPlan.StyleIndices[Index]));
         }
         Current = DrawVolumes(GraphBuilder, View, BatchInput, Parameters, bBatch && Parameters.Num() > 1,
             bOutlineNeeded ? &OutlineFeatures : nullptr, bOutlineLayers ? &OutlineLayers : nullptr, bOutlineLayers ? &OutlineTexture : nullptr);
     }
     if (bOutlineNeeded)
     {
-        Current = AddDeferredToonOutlinePasses(GraphBuilder, View, Current, Inputs.SceneTextures, OutlineFeatures, OutlineLayers, OutlineTexture, Volumes, OutlineDebug, Inputs.OutlineInk);
+        Current = AddDeferredToonOutlinePasses(GraphBuilder, View, Current, Inputs.SceneTextures, OutlineFeatures, OutlineLayers, OutlineTexture, Volumes, OutlineDebug, Inputs.OutlineInk, RegionPlan.LayoutHash);
     }
 	return Current;
 }

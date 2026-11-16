@@ -30,6 +30,9 @@ public:
     FTransform WorldTransform;
     FTransform InverseTransform;
     FBox WorldBounds;
+    bool bRegionComposition = false;
+    FObjectKey ShadingGroupKey;
+    FMatrix44f WorldToRegionTexture = FMatrix44f::Identity;
     FVector LocalBoxExtent = FVector(1.0f);
     bool bEnabled = true;
     float EdgeFalloff = 0.25f;
