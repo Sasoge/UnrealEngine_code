@@ -5,6 +5,78 @@ SCREEN_PASS_TEXTURE_VIEWPORT(Input)
 Texture2D DepthTexture;
 StructuredBuffer<float4> RegionData;
 uint RegionCount;
+uint2 TileOrigin;
+uint2 TileGrid;
+uint TileWordCount;
+
+float3 RegionWorldPosition(float2 UV, float2 ScreenPos)
+{
+    UV = clamp(UV, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax);
+    float Depth = ConvertFromDeviceZ(DepthTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r);
+    float3 Translated = mul(float4(GetScreenPositionForProjectionType(ScreenPos, Depth), Depth, 1), PrimaryView.ScreenToTranslatedWorld).xyz;
+    return DFFastSubtractDemote(Translated, PrimaryView.PreViewTranslation);
+}
+
+#if TOON_BUILD_REGION_TILES
+StructuredBuffer<float4> RegionBounds;
+RWStructuredBuffer<uint> OutTileMasks;
+groupshared float3 TileWorld[256];
+groupshared float3 TileMin[256];
+groupshared float3 TileMax[256];
+
+// Absolute 16x16 pixel alignment preserves hardware 2x2 derivative quads,
+// including odd view-rect origins. Load helper lanes outside the view as well.
+[numthreads(16, 16, 1)]
+void BuildTilesCS(uint3 GroupId : SV_GroupID, uint3 ThreadId : SV_GroupThreadID, uint Lane : SV_GroupIndex)
+{
+    uint2 Pixel = (TileOrigin + GroupId.xy) * 16u + ThreadId.xy;
+    float2 Position = float2(Pixel) + 0.5;
+    float2 UV = Position * Input_ExtentInverse;
+    float2 ScreenPos = (Position - Input_ViewportMin) * Input_ViewportSizeInverse * float2(2, -2) + float2(-1, 1);
+    TileWorld[Lane] = RegionWorldPosition(UV, ScreenPos);
+    GroupMemoryBarrierWithGroupSync();
+    uint Quad = Lane & ~17u;
+    // Cover both coarse and fine derivative implementations. Depth discontinuities
+    // can extrapolate the four coverage samples well beyond a projected box rect.
+    float3 Dx = max(abs(TileWorld[Quad+1u] - TileWorld[Quad]), abs(TileWorld[Quad+17u] - TileWorld[Quad+16u]));
+    float3 Dy = max(abs(TileWorld[Quad+16u] - TileWorld[Quad]), abs(TileWorld[Quad+17u] - TileWorld[Quad+1u]));
+    float3 Radius = (Dx + Dy) * 0.25;
+    bool Valid = all(Pixel >= Input_ViewportMin) && all(Pixel < Input_ViewportMax)
+        && DepthTexture.SampleLevel(GlobalPointClampedSampler, clamp(UV, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax), 0).r > 0.0;
+    float3 MinPosition = TileWorld[Lane] - Radius;
+    float3 MaxPosition = TileWorld[Lane] + Radius;
+    // Non-finite reconstruction must keep candidates, never silently drop them.
+    bool Finite = all(isfinite(MinPosition)) && all(isfinite(MaxPosition));
+    TileMin[Lane] = !Valid ? 3.4e38.xxx : Finite ? MinPosition : -3.4e38.xxx;
+    TileMax[Lane] = !Valid ? -3.4e38.xxx : Finite ? MaxPosition : 3.4e38.xxx;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll]
+    for (uint Stride = 128u; Stride > 0u; Stride >>= 1u)
+    {
+        if (Lane < Stride)
+        {
+            TileMin[Lane] = min(TileMin[Lane], TileMin[Lane+Stride]);
+            TileMax[Lane] = max(TileMax[Lane], TileMax[Lane+Stride]);
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    // A bitset cannot overflow a per-tile append capacity, and ascending bits
+    // retain the original priority order without nondeterministic atomics/sorts.
+    for (uint Word = Lane; Word < TileWordCount; Word += 256u)
+    {
+        uint Mask = 0u;
+        for (uint Bit = 0u; Bit < min(32u, RegionCount-Word*32u); ++Bit)
+        {
+            uint Region = Word*32u + Bit;
+            float3 Lo = RegionBounds[Region*2u].xyz;
+            float3 Hi = RegionBounds[Region*2u+1u].xyz;
+            if (all(TileMax[0] >= Lo) && all(TileMin[0] <= Hi)) { Mask |= 1u << Bit; }
+        }
+        OutTileMasks[(GroupId.y*TileGrid.x + GroupId.x)*TileWordCount + Word] = Mask;
+    }
+}
+#else
+StructuredBuffer<uint> TileMasks;
 
 float RegionCurve(uint Offset, float Value)
 {
@@ -23,23 +95,8 @@ float RegionWeight(uint Offset, float3 Position)
     return saturate(Box * RegionCurve(Offset, Box) * RegionData[Offset+5u].y);
 }
 
-void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition : SV_POSITION, out float2 OutSelection : SV_Target0)
+void AccumulateRegion(uint Region, float3 World, float3 WorldDx, float3 WorldDy, inout float Winner, inout float4 Coverage)
 {
-    float2 UV = clamp(UVAndScreenPos.xy, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax);
-    float DeviceZ = DepthTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
-    float Depth = ConvertFromDeviceZ(DeviceZ);
-    float3 Translated = mul(float4(GetScreenPositionForProjectionType(UVAndScreenPos.zw, Depth), Depth, 1), PrimaryView.ScreenToTranslatedWorld).xyz;
-    float3 World = DFFastSubtractDemote(Translated, PrimaryView.PreViewTranslation);
-    float3 WorldDx = ddx(World);
-    float3 WorldDy = ddy(World);
-    float Winner = 0.0;
-    float4 Coverage = 0.0;
-    // Union BEFORE pixel coverage averaging. Taking max of independently
-    // antialiased boxes would leave a dim seam where two boxes touch.
-    // Derivatives are evaluated before any divergent ownership branches.
-    [loop]
-    for (uint Region = 0u; Region < RegionCount; ++Region)
-    {
         uint Offset = Region * 10u;
         float4x4 Inverse = float4x4(RegionData[Offset], RegionData[Offset+1u], RegionData[Offset+2u], RegionData[Offset+3u]);
         float3 Size = max(RegionData[Offset+4u].xyz * 2.0, 1e-3);
@@ -54,6 +111,41 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
             Winner = Style;
             Coverage = max(Coverage, Weight);
         }
+}
+
+void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition : SV_POSITION, out float2 OutSelection : SV_Target0)
+{
+    float2 UV = clamp(UVAndScreenPos.xy, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax);
+    float DeviceZ = DepthTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
+    float3 World = RegionWorldPosition(UV, UVAndScreenPos.zw);
+    float3 WorldDx = ddx(World);
+    float3 WorldDy = ddy(World);
+    float Winner = 0.0;
+    float4 Coverage = 0.0;
+    // Derivatives remain before divergent list traversal. Union coverage before
+    // averaging, as in the reference full scan; do not antialias each box first.
+#if TOON_REGION_TILES
+    uint2 Tile = uint2(SvPosition.xy) / 16u - TileOrigin;
+    uint Base = (Tile.y * TileGrid.x + Tile.x) * TileWordCount;
+    [loop]
+    for (uint Word = 0u; Word < TileWordCount; ++Word)
+    {
+        uint Candidates = TileMasks[Base+Word];
+        [loop]
+        while (Candidates != 0u)
+        {
+            uint Region = Word*32u + firstbitlow(Candidates);
+            Candidates &= Candidates - 1u;
+            AccumulateRegion(Region, World, WorldDx, WorldDy, Winner, Coverage);
+        }
     }
+#else
+    [loop]
+    for (uint Region = 0u; Region < RegionCount; ++Region)
+    {
+        AccumulateRegion(Region, World, WorldDx, WorldDy, Winner, Coverage);
+    }
+#endif
     OutSelection = DeviceZ > 0.0 ? float2(Winner, dot(Coverage, 0.25.xxxx)) : 0.0;
 }
+#endif

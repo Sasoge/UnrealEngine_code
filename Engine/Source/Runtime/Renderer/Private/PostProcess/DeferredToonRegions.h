@@ -13,6 +13,7 @@ struct FDeferredToonRegionPlan
     TArray<FDeferredToonVolumeSceneProxy*> ShadingVolumes;
     TArray<uint32> StyleIndices; // 0 = ordinary overlay, otherwise one-based shading index.
     TArray<FVector4f> RegionRows;
+    TArray<FVector4f> RegionBounds; // Conservative absolute-world min/max, two rows per region.
     uint32 LayoutHash = 0;
 };
 
