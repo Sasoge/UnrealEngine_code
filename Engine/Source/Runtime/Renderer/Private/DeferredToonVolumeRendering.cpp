@@ -1,19 +1,9 @@
 #include "ScenePrivate.h"
 #include "DeferredToonVolumeSceneProxy.h"
-#include "HAL/IConsoleManager.h"
 #include "RHICommandList.h"
 
-// [DeferredToon] Collection, deterministic ordering, and per-view volume limits.
-static TAutoConsoleVariable<int32> CVarDeferredToonVolumeMaxVisible(
-    TEXT("r.Toon.DeferredVolumes.MaxVisible"),
-    8,
-    TEXT("Maximum deferred toon volumes collected for a view."),
-    ECVF_RenderThreadSafe);
-
-static int32 GetDeferredToonVolumeMaxVisible()
-{
-    return FMath::Clamp(CVarDeferredToonVolumeMaxVisible.GetValueOnRenderThread(), 1, 1024);
-}
+// [DeferredToon] Collect all enabled candidates in deterministic compositing order.
+// The view applies its limit AFTER frustum/weight filtering and debug-target selection.
 
 void FScene::AddDeferredToonVolume(FDeferredToonVolumeSceneProxy* Proxy)
 {
@@ -77,10 +67,4 @@ void FScene::CollectDeferredToonVolumes(const FBox& WorldBounds, TArray<FDeferre
         if (AOrigin.Y != BOrigin.Y) return AOrigin.Y < BOrigin.Y;
         return AOrigin.Z < BOrigin.Z;
     });
-
-    const int32 MaxVisible = GetDeferredToonVolumeMaxVisible();
-    if (OutProxies.Num() > MaxVisible)
-    {
-        OutProxies.SetNum(MaxVisible, EAllowShrinking::No);
-    }
 }

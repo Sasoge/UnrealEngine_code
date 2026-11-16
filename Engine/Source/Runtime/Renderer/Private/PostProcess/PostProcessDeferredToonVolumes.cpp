@@ -25,6 +25,8 @@ namespace
         TEXT("Reuse hard AO for equal settings AND compatible temporal history. 0 keeps separate evaluation."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonCullVolumes(TEXT("r.Toon.DeferredVolumes.CullVolumes"), 1,
         TEXT("Skip zero-weight and off-frustum volumes during normal output. Fullscreen diagnostics are not culled."), ECVF_RenderThreadSafe);
+    TAutoConsoleVariable<int32> CVarToonMaxVisible(TEXT("r.Toon.DeferredVolumes.MaxVisible"), 8,
+        TEXT("Maximum deferred toon volumes shaded per view, after visibility filtering and diagnostic target selection (1-1024, default 8)."), ECVF_RenderThreadSafe);
 	static constexpr int32 CurveSampleCount = FDeferredToonVolumeSceneProxy::CurveSampleCount;
 	static constexpr int32 InputLayerCount = FDeferredToonInputStack::MaxInputLayers;
 
@@ -500,6 +502,30 @@ namespace
         return Volume.DebugView == 255u ? uint32(GetDeferredToonVolumeDebugView()) : FMath::Min<uint32>(Volume.DebugView, 66u);
     }
 
+    static void SelectViewVolumes(const FViewInfo& View, const DeferredToonDebugPreview::FState& Preview,
+        TArray<FDeferredToonVolumeSceneProxy*>& Volumes)
+    {
+        if (Preview.bActive && Preview.ShaderId != 0)
+        {
+            // Resolve the exact target before the cap, even when it is offscreen or
+            // lower priority than many other regions. Diagnostics are fullscreen.
+            Volumes.RemoveAll([&Preview](const auto* V) { return !Preview.Matches(V->DebugPreviewKey); });
+        }
+        if (CVarToonCullVolumes.GetValueOnRenderThread() != 0
+            && !Volumes.ContainsByPredicate([&](const auto* V) { return ResolveDebugView(*V, Preview) != 0u; }))
+        {
+            Volumes.RemoveAll([&](const auto* V)
+            {
+                const FBox& Bounds = V->GetWorldBounds();
+                return V->BlendWeight <= 0.0f || (Bounds.IsValid && !View.ViewFrustum.IntersectBox(Bounds.GetCenter(), Bounds.GetExtent()));
+            });
+        }
+        // Preserve ordered compositing among the remaining candidates. Screen-off
+        // and zero-weight regions must not consume the visible region budget.
+        const int32 MaxVisible = FMath::Clamp(CVarToonMaxVisible.GetValueOnRenderThread(), 1, 1024);
+        if (Volumes.Num() > MaxVisible) { Volumes.SetNum(MaxVisible, EAllowShrinking::No); }
+    }
+
     static FDeferredToonVolumePS::FParameters* PrepareVolume(
         FRDGBuilder& GraphBuilder, const FViewInfo& View, const FScreenPassTexture& Input,
         const FScreenPassTexture& OriginalSceneColor, const FDeferredToonVolumeSceneProxy& Volume,
@@ -796,9 +822,9 @@ bool NeedsDeferredToonReflectionReceiverMask(const FViewInfo& View, const FScene
     TArray<FDeferredToonVolumeSceneProxy*> Volumes;
     Scene.CollectDeferredToonVolumes(FBox(EForceInit::ForceInit), Volumes);
     const auto Preview = ResolvePreview(View, Volumes);
+    SelectViewVolumes(View, Preview, Volumes);
     for (const auto* Volume : Volumes)
     {
-        if (!Volume || (Preview.bActive && !Preview.Matches(Volume->DebugPreviewKey))) { continue; }
         const uint32 RequestedDebug = ResolveDebugView(*Volume, Preview);
         const uint32 DebugView = IsDeferredToonOutlineDebug(RequestedDebug) ? 0u : RequestedDebug;
         if (DebugView == 50u || ((DebugView >= 51u && DebugView <= 53u) && Volume->bOnlyTaggedReflections)
@@ -826,20 +852,11 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
 	TArray<FDeferredToonVolumeSceneProxy*> Volumes;
 	Scene->CollectDeferredToonVolumes(FBox(EForceInit::ForceInit), Volumes);
     const auto Preview = ResolvePreview(View, Volumes);
-    if (Preview.bActive && Preview.ShaderId != 0)
+    SelectViewVolumes(View, Preview, Volumes);
+    if (Volumes.IsEmpty())
     {
-        // Diagnostic output is fullscreen. Prevent another overlapping volume from
-        // grading it or replacing it with a different saved debug view.
-        Volumes.RemoveAll([&Preview](const auto* Volume) { return !Preview.Matches(Volume->DebugPreviewKey); });
-    }
-    if (CVarToonCullVolumes.GetValueOnRenderThread() != 0
-        && !Volumes.ContainsByPredicate([&](const auto* V) { return ResolveDebugView(*V, Preview) != 0u; }))
-    {
-        Volumes.RemoveAll([&](const auto* V)
-        {
-            const FBox& Bounds = V->GetWorldBounds();
-            return V->BlendWeight <= 0.0f || (Bounds.IsValid && !View.ViewFrustum.IntersectBox(Bounds.GetCenter(), Bounds.GetExtent()));
-        });
+        if (View.ViewState && !View.bStatePrevViewInfoIsReadOnly) { View.ViewState->PrevFrameViewInfo.DeferredToonOutlineHistory.Reset(); }
+        return Inputs.SceneColor;
     }
     uint32 OutlineDebug = 0;
     bool bOtherDebug = false;
