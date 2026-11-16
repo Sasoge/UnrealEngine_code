@@ -401,6 +401,7 @@ void FDetailCustomizationsModule::RegisterObjectCustomizations()
 	RegisterCustomClassLayout("SceneComponent", FOnGetDetailCustomizationInstance::CreateStatic(&FSceneComponentDetails::MakeInstance));
 	// [DeferredToon] Tracked by the module's normal shutdown/unregistration path.
 	RegisterCustomClassLayout("DeferredToonVolumeComponent", FOnGetDetailCustomizationInstance::CreateStatic(&FDeferredToonVolumeDetails::MakeInstance));
+	RegisterCustomClassLayout("DeferredToonShadingProfile", FOnGetDetailCustomizationInstance::CreateStatic(&FDeferredToonVolumeDetails::MakeInstance));
 	RegisterCustomClassLayout("PrimitiveComponent", FOnGetDetailCustomizationInstance::CreateStatic(&FPrimitiveComponentDetails::MakeInstance));
 	RegisterCustomClassLayout("StaticMeshComponent", FOnGetDetailCustomizationInstance::CreateStatic(&FStaticMeshComponentDetails::MakeInstance));
 	RegisterCustomClassLayout("InstancedStaticMeshComponent", FOnGetDetailCustomizationInstance::CreateStatic(&FInstancedStaticMeshComponentDetails::MakeInstance));

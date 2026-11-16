@@ -1,4 +1,5 @@
 #include "DeferredToonVolumeSceneProxy.h"
+#include "Engine/DeferredToonShadingProfile.h"
 #include "Components/DeferredToonVolumeComponent.h"
 #include "Engine/DeferredToonInputRegistry.h"
 #include "Engine/DeferredToonStyleProfile.h"
@@ -15,33 +16,37 @@
 FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToonVolumeComponent* Component)
 {
     check(Component);
+    const auto* Shared = Component->SharedShadingProfile.Get();
+#define TOON_SHARED_FIELD(Name) const auto& Style_##Name = Shared ? Shared->Name : Component->Name;
+#include "DeferredToonSharedStyleFields.inl"
+#undef TOON_SHARED_FIELD
     DebugPreviewKey = FObjectKey(Component);
     bEnabled = Component->bEnabled;
     EdgeFalloff = Component->EdgeFalloff;
-    ShadowColorVolumeWeight = Component->ShadowColorVolumeWeight;
+    ShadowColorVolumeWeight = Style_ShadowColorVolumeWeight;
     BlendWeight = Component->BlendWeight;
     // [DeferredToon] Also normalize programmatic assignments that bypass the setter/PostLoad.
-    OutputMode = static_cast<uint8>(Component->OutputMode == EDeferredToonVolumeOutputMode::RecomposeDiffuse
-        ? EDeferredToonVolumeOutputMode::DirectLightGrade : Component->OutputMode);
+    OutputMode = static_cast<uint8>(Style_OutputMode == EDeferredToonVolumeOutputMode::RecomposeDiffuse
+        ? EDeferredToonVolumeOutputMode::DirectLightGrade : Style_OutputMode);
     // [DeferredToon] Capture actual endpoints, not the legacy half-texel LUT
     // samples. Changing this mode must not change the legacy curve mapping.
-    BaseColorWeight = FMath::Clamp(Component->BaseColorWeight, 0.0f, 1.0f);
-    ToonShadowThreshold = FMath::Clamp(Component->ToonShadowThreshold, 0.001f, 1.0f);
-    ToonLitColor = Component->LightingColorCurve ? Component->LightingColorCurve->GetLinearColorValue(1.0f) : FLinearColor::White;
-    ToonDarkColor = Component->ShadowColorCurve ? Component->ShadowColorCurve->GetLinearColorValue(1.0f) : FLinearColor::Black;
+    BaseColorWeight = FMath::Clamp(Style_BaseColorWeight, 0.0f, 1.0f);
+    ToonShadowThreshold = FMath::Clamp(Style_ToonShadowThreshold, 0.001f, 1.0f);
+    ToonLitColor = Style_LightingColorCurve ? Style_LightingColorCurve->GetLinearColorValue(1.0f) : FLinearColor::White;
+    ToonDarkColor = Style_ShadowColorCurve ? Style_ShadowColorCurve->GetLinearColorValue(1.0f) : FLinearColor::Black;
     // [DeferredToon] Snapshot selection and color policy, never retain a UObject on the render thread.
-    EffectiveLightThreshold = Component->EffectiveLightThreshold;
-    LitColorReplaceWeight = Component->LitColorReplaceWeight;
-    ShadowColorReplaceWeight = Component->ShadowColorReplaceWeight;
-    OtherLightingWeight = Component->OtherLightingWeight;
+    EffectiveLightThreshold = Style_EffectiveLightThreshold;
+    LitColorReplaceWeight = Style_LitColorReplaceWeight;
+    ShadowColorReplaceWeight = Style_ShadowColorReplaceWeight;
+    OtherLightingWeight = Style_OtherLightingWeight;
     // [DeferredToon] Sanitize numeric limits at the render boundary as well as in UI.
-    DirectSpecularStyle = static_cast<uint8>(Component->DirectSpecularStyle); // [DeferredToon]
-    DirectSpecularThreshold = FMath::IsFinite(Component->DirectSpecularThreshold) ? FMath::Max(Component->DirectSpecularThreshold, 0.0f) : 0.1f;
+    DirectSpecularStyle = static_cast<uint8>(Style_DirectSpecularStyle); // [DeferredToon]
+    DirectSpecularThreshold = FMath::IsFinite(Style_DirectSpecularThreshold) ? FMath::Max(Style_DirectSpecularThreshold, 0.0f) : 0.1f;
     for (auto& Params : SpecularBandParams) { Params = FVector4f(0, 0, 0, 0); }
     TArray<FDeferredToonSpecularBand> Bands;
-    for (int32 Index = 0; Index < FMath::Min(Component->DirectSpecularBands.Num(), MaxSpecularBands); ++Index)
+    for (int32 Index = 0; Index < FMath::Min(Style_DirectSpecularBands.Num(), MaxSpecularBands); ++Index)
     {
-        auto Band = Component->DirectSpecularBands[Index];
+        auto Band = Style_DirectSpecularBands[Index];
         if (!FMath::IsFinite(Band.MinHighlight) || !FMath::IsFinite(Band.OutputLevel)) { continue; }
         Band.MinHighlight = FMath::Max(Band.MinHighlight, 0.0f);
         Band.OutputLevel = FMath::Clamp(Band.OutputLevel, 0.0f, 1.0f);
@@ -53,61 +58,61 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
     {
         SpecularBandParams[Index] = FVector4f(Bands[Index].MinHighlight, Bands[Index].OutputLevel, 0, 0);
     }
-    DirectSpecularColorMode = static_cast<uint8>(Component->DirectSpecularColorMode);
-    DirectSpecularColor = Component->DirectSpecularColor;
-    DirectSpecularIntensity = FMath::IsFinite(Component->DirectSpecularIntensity) ? FMath::Max(Component->DirectSpecularIntensity, 0.0f) : 1.0f;
-    bOverrideEmissive = Component->bOverrideEmissive;
-    EmissiveIntensity = FMath::IsFinite(Component->EmissiveIntensity) ? FMath::Max(Component->EmissiveIntensity, 0.0f) : 1.0f;
-    bOverrideIndirectSpecular = Component->bOverrideIndirectSpecular;
-    bOnlyTaggedReflections = Component->bOnlyTaggedReflections;
-    ReflectionStyle = Component->ReflectionStyle == EDeferredToonReflectionStyle::TwoTone ? 2u
-        : Component->ReflectionStyle == EDeferredToonReflectionStyle::HardBands ? 1u : 0u;
-    bStabilizeReflections = Component->bStabilizeReflections;
-    ReflectionDetailRadius = FMath::IsFinite(Component->ReflectionDetailRadius) ? FMath::Clamp(Component->ReflectionDetailRadius, 0.0f, 8.0f) : 2.0f;
-    ReflectionBandCount = FMath::Clamp(Component->ReflectionBandCount, 2, 8);
-    ReflectionBandRange = FMath::IsFinite(Component->ReflectionBandRange) ? FMath::Clamp(Component->ReflectionBandRange, 0.0001f, 65504.0f) : 1.0f;
+    DirectSpecularColorMode = static_cast<uint8>(Style_DirectSpecularColorMode);
+    DirectSpecularColor = Style_DirectSpecularColor;
+    DirectSpecularIntensity = FMath::IsFinite(Style_DirectSpecularIntensity) ? FMath::Max(Style_DirectSpecularIntensity, 0.0f) : 1.0f;
+    bOverrideEmissive = Style_bOverrideEmissive;
+    EmissiveIntensity = FMath::IsFinite(Style_EmissiveIntensity) ? FMath::Max(Style_EmissiveIntensity, 0.0f) : 1.0f;
+    bOverrideIndirectSpecular = Style_bOverrideIndirectSpecular;
+    bOnlyTaggedReflections = Style_bOnlyTaggedReflections;
+    ReflectionStyle = Style_ReflectionStyle == EDeferredToonReflectionStyle::TwoTone ? 2u
+        : Style_ReflectionStyle == EDeferredToonReflectionStyle::HardBands ? 1u : 0u;
+    bStabilizeReflections = Style_bStabilizeReflections;
+    ReflectionDetailRadius = FMath::IsFinite(Style_ReflectionDetailRadius) ? FMath::Clamp(Style_ReflectionDetailRadius, 0.0f, 8.0f) : 2.0f;
+    ReflectionBandCount = FMath::Clamp(Style_ReflectionBandCount, 2, 8);
+    ReflectionBandRange = FMath::IsFinite(Style_ReflectionBandRange) ? FMath::Clamp(Style_ReflectionBandRange, 0.0001f, 65504.0f) : 1.0f;
     if (ReflectionStyle == 2u)
     {
         // With two square-root bands, the boundary is Range / 4. Output RGB is
         // independent of this virtual range in TwoTone mode.
         ReflectionBandCount = 2;
-        ReflectionBandRange = 4.0f * (FMath::IsFinite(Component->ReflectionTwoToneThreshold)
-            ? FMath::Clamp(Component->ReflectionTwoToneThreshold, 0.0001f, 16376.0f) : 0.1f);
+        ReflectionBandRange = 4.0f * (FMath::IsFinite(Style_ReflectionTwoToneThreshold)
+            ? FMath::Clamp(Style_ReflectionTwoToneThreshold, 0.0001f, 16376.0f) : 0.1f);
     }
-    ReflectionDarkColor = Component->ReflectionDarkColor;
+    ReflectionDarkColor = Style_ReflectionDarkColor;
     ReflectionDarkColor.R = FMath::IsFinite(ReflectionDarkColor.R) ? FMath::Clamp(ReflectionDarkColor.R, 0.0f, 65504.0f) : 0.0f;
     ReflectionDarkColor.G = FMath::IsFinite(ReflectionDarkColor.G) ? FMath::Clamp(ReflectionDarkColor.G, 0.0f, 65504.0f) : 0.0f;
     ReflectionDarkColor.B = FMath::IsFinite(ReflectionDarkColor.B) ? FMath::Clamp(ReflectionDarkColor.B, 0.0f, 65504.0f) : 0.0f;
-    IndirectSpecularIntensity = FMath::IsFinite(Component->IndirectSpecularIntensity) ? FMath::Max(Component->IndirectSpecularIntensity, 0.0f) : 1.0f;
-    bOverrideIndirectDiffuse = Component->bOverrideIndirectDiffuse;
-    IndirectDiffuseStyle = static_cast<uint8>(Component->IndirectDiffuseStyle);
-    IndirectDiffuseThreshold = FMath::Max(Component->IndirectDiffuseThreshold, 0.0f);
-    IndirectDiffuseDarkColor = Component->IndirectDiffuseDarkColor;
-    IndirectDiffuseIntensity = FMath::Max(Component->IndirectDiffuseIntensity, 0.0f);
-    IndirectDiffuseColor = Component->IndirectDiffuseColor;
-    IndirectDiffuseColorReplaceWeight = FMath::Clamp(Component->IndirectDiffuseColorReplaceWeight, 0.0f, 1.0f);
+    IndirectSpecularIntensity = FMath::IsFinite(Style_IndirectSpecularIntensity) ? FMath::Max(Style_IndirectSpecularIntensity, 0.0f) : 1.0f;
+    bOverrideIndirectDiffuse = Style_bOverrideIndirectDiffuse;
+    IndirectDiffuseStyle = static_cast<uint8>(Style_IndirectDiffuseStyle);
+    IndirectDiffuseThreshold = FMath::Max(Style_IndirectDiffuseThreshold, 0.0f);
+    IndirectDiffuseDarkColor = Style_IndirectDiffuseDarkColor;
+    IndirectDiffuseIntensity = FMath::Max(Style_IndirectDiffuseIntensity, 0.0f);
+    IndirectDiffuseColor = Style_IndirectDiffuseColor;
+    IndirectDiffuseColorReplaceWeight = FMath::Clamp(Style_IndirectDiffuseColorReplaceWeight, 0.0f, 1.0f);
     // [DeferredToon] Bound runtime values before passing them to the shader.
-    bOverrideSkyOcclusion = Component->bOverrideSkyOcclusion;
-    SkyOcclusionStrength = FMath::Clamp(Component->SkyOcclusionStrength, 0.0f, 1.0f);
-    SkyOcclusionColor = Component->SkyOcclusionColor;
-    SkyOcclusionColorReplaceWeight = FMath::Clamp(Component->SkyOcclusionColorReplaceWeight, 0.0f, 1.0f);
-    bOverrideLumenShortRangeAO = Component->bOverrideLumenShortRangeAO; // [DeferredToon]
-    LumenShortRangeAOStrength = FMath::Clamp(Component->LumenShortRangeAOStrength, 0.0f, 1.0f);
+    bOverrideSkyOcclusion = Style_bOverrideSkyOcclusion;
+    SkyOcclusionStrength = FMath::Clamp(Style_SkyOcclusionStrength, 0.0f, 1.0f);
+    SkyOcclusionColor = Style_SkyOcclusionColor;
+    SkyOcclusionColorReplaceWeight = FMath::Clamp(Style_SkyOcclusionColorReplaceWeight, 0.0f, 1.0f);
+    bOverrideLumenShortRangeAO = Style_bOverrideLumenShortRangeAO; // [DeferredToon]
+    LumenShortRangeAOStrength = FMath::Clamp(Style_LumenShortRangeAOStrength, 0.0f, 1.0f);
     // [DeferredToon] Resolve the single control into provider settings, once per proxy update.
-    bHardIndirectOcclusion = Component->IndirectOcclusionMode == EDeferredToonIndirectOcclusionMode::HardTwoTone;
-    MaterialOcclusionMode = Component->MaterialOcclusionMode == EDeferredToonMaterialOcclusionMode::Grayscale ? 1
-        : Component->MaterialOcclusionMode == EDeferredToonMaterialOcclusionMode::HardTwoTone ? 2 : 0;
-    MaterialOcclusionStrength = FMath::IsFinite(Component->MaterialOcclusionStrength) ? FMath::Clamp(Component->MaterialOcclusionStrength, 0.0f, 1.0f) : 1.0f;
-    MaterialOcclusionThreshold = FMath::IsFinite(Component->MaterialOcclusionThreshold) ? FMath::Clamp(Component->MaterialOcclusionThreshold, 0.0f, 1.0f) : 0.5f;
-    IndirectOcclusionThreshold = FMath::Clamp(Component->IndirectOcclusionThreshold, 0.0f, 1.0f);
-    bUnifiedIndirectOcclusion = bHardIndirectOcclusion || Component->IndirectOcclusionMode == EDeferredToonIndirectOcclusionMode::Unified;
+    bHardIndirectOcclusion = Style_IndirectOcclusionMode == EDeferredToonIndirectOcclusionMode::HardTwoTone;
+    MaterialOcclusionMode = Style_MaterialOcclusionMode == EDeferredToonMaterialOcclusionMode::Grayscale ? 1
+        : Style_MaterialOcclusionMode == EDeferredToonMaterialOcclusionMode::HardTwoTone ? 2 : 0;
+    MaterialOcclusionStrength = FMath::IsFinite(Style_MaterialOcclusionStrength) ? FMath::Clamp(Style_MaterialOcclusionStrength, 0.0f, 1.0f) : 1.0f;
+    MaterialOcclusionThreshold = FMath::IsFinite(Style_MaterialOcclusionThreshold) ? FMath::Clamp(Style_MaterialOcclusionThreshold, 0.0f, 1.0f) : 0.5f;
+    IndirectOcclusionThreshold = FMath::Clamp(Style_IndirectOcclusionThreshold, 0.0f, 1.0f);
+    bUnifiedIndirectOcclusion = bHardIndirectOcclusion || Style_IndirectOcclusionMode == EDeferredToonIndirectOcclusionMode::Unified;
     if (bUnifiedIndirectOcclusion)
     {
         bOverrideSkyOcclusion = bOverrideLumenShortRangeAO = true;
-        SkyOcclusionStrength = LumenShortRangeAOStrength = FMath::Clamp(Component->IndirectOcclusionStrength, 0.0f, 1.0f);
+        SkyOcclusionStrength = LumenShortRangeAOStrength = FMath::Clamp(Style_IndirectOcclusionStrength, 0.0f, 1.0f);
         SkyOcclusionColorReplaceWeight = 0.0f; // No legacy tint leakage into unified mode.
     }
-    else if (Component->IndirectOcclusionMode != EDeferredToonIndirectOcclusionMode::Legacy)
+    else if (Style_IndirectOcclusionMode != EDeferredToonIndirectOcclusionMode::Legacy)
     {
         bOverrideSkyOcclusion = bOverrideLumenShortRangeAO = false;
     }
@@ -118,10 +123,10 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
         LightBandParams[Index] = FVector4f(0, 0, 0, 0);
         LightBandColors[Index] = FVector4f(0, 0, 0, 1);
     }
-    if (Component->bUseLightBands && Component->LightBands.Num() >= 2)
+    if (Style_bUseLightBands && Style_LightBands.Num() >= 2)
     {
         TArray<FDeferredToonLightBand> SortedBands;
-        SortedBands.Append(Component->LightBands.GetData(), FMath::Min(Component->LightBands.Num(), MaxLightBands));
+        SortedBands.Append(Style_LightBands.GetData(), FMath::Min(Style_LightBands.Num(), MaxLightBands));
         for (FDeferredToonLightBand& Band : SortedBands)
         {
             Band.MinResponse = FMath::IsFinite(Band.MinResponse) ? FMath::Max(Band.MinResponse, 0.0f) : 0.0f;
@@ -135,26 +140,26 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
         {
             const FDeferredToonLightBand& Band = SortedBands[Index];
             const FLinearColor Color = Band.bOverrideColor ? Band.Color
-                : Component->LightBandColorCurve ? Component->LightBandColorCurve->GetLinearColorValue(Band.Value)
+                : Style_LightBandColorCurve ? Style_LightBandColorCurve->GetLinearColorValue(Band.Value)
                 : FMath::Lerp(ToonDarkColor, ToonLitColor, Band.Value);
             LightBandParams[Index] = FVector4f(Band.MinResponse, Band.Value, Band.ShadowMappingWeight,
                 FMath::Lerp(FMath::Clamp(ShadowColorReplaceWeight, 0.0f, 1.0f), FMath::Clamp(LitColorReplaceWeight, 0.0f, 1.0f), Band.Value));
             LightBandColors[Index] = FVector4f(Color.R, Color.G, Color.B, 1.0f);
         }
     }
-    ShadowTextureWeight = Component->ShadowTextureWeight;
-    ShadowTextureTiling = Component->ShadowTextureTiling;
-    ShadowTextureOffset = Component->ShadowTextureOffset;
-    const float Variation = FMath::IsFinite(Component->ShadowTextureVariation)
-        ? FMath::Clamp(Component->ShadowTextureVariation, 0.0f, 1.0f) : 0.0f;
-    const float SecondaryScale = FMath::IsFinite(Component->ShadowTextureSecondaryScale)
-        ? FMath::Clamp(Component->ShadowTextureSecondaryScale, 0.1f, 8.0f) : 1.37f;
-    const float SecondaryRotation = FMath::IsFinite(Component->ShadowTextureSecondaryRotation)
-        ? FMath::UnwindDegrees(FMath::Fmod(Component->ShadowTextureSecondaryRotation, 360.0f)) : 37.0f;
+    ShadowTextureWeight = Style_ShadowTextureWeight;
+    ShadowTextureTiling = Style_ShadowTextureTiling;
+    ShadowTextureOffset = Style_ShadowTextureOffset;
+    const float Variation = FMath::IsFinite(Style_ShadowTextureVariation)
+        ? FMath::Clamp(Style_ShadowTextureVariation, 0.0f, 1.0f) : 0.0f;
+    const float SecondaryScale = FMath::IsFinite(Style_ShadowTextureSecondaryScale)
+        ? FMath::Clamp(Style_ShadowTextureSecondaryScale, 0.1f, 8.0f) : 1.37f;
+    const float SecondaryRotation = FMath::IsFinite(Style_ShadowTextureSecondaryRotation)
+        ? FMath::UnwindDegrees(FMath::Fmod(Style_ShadowTextureSecondaryRotation, 360.0f)) : 37.0f;
     float SecondarySin, SecondaryCos;
     FMath::SinCos(&SecondarySin, &SecondaryCos, FMath::DegreesToRadians(SecondaryRotation));
     ShadowTextureVariationParams = FVector4f(SecondaryCos * SecondaryScale, SecondarySin * SecondaryScale, Variation, 0.0f);
-    if (UTexture2D* Texture = Component->ShadowTexture)
+    if (UTexture2D* Texture = Style_ShadowTexture)
     {
         if (FTextureResource* Resource = Texture->GetResource())
         {
@@ -162,16 +167,16 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
             bShadowTextureValid = ShadowTextureResource.IsValid();
         }
     }
-    bEnableOutline = Component->bEnableOutline && (OutputMode == 3u || OutputMode == 4u);
-    bOutlineSilhouette = Component->bOutlineSilhouette;
-    bOutlineDiffuseBands = Component->bOutlineDiffuseBands;
-    AdditionalOutlineSources = uint32(Component->AdditionalOutlineSources) & 63u;
-    bStabilizeOutlines = Component->bStabilizeOutlines;
-    OutlineTextureContrast = FMath::IsFinite(Component->OutlineTextureContrast) ? FMath::Clamp(Component->OutlineTextureContrast, 0.01f, 1.0f) : 0.15f;
-    OutlineWidth = FMath::IsFinite(Component->OutlineWidth) ? FMath::Clamp(Component->OutlineWidth, 1.0f, 3.0f) : 2.0f;
-    OutlineOpacity = FMath::IsFinite(Component->OutlineOpacity) ? FMath::Clamp(Component->OutlineOpacity, 0.0f, 1.0f) : 1.0f;
-    OutlineDepthThreshold = FMath::IsFinite(Component->OutlineDepthThreshold) ? FMath::Clamp(Component->OutlineDepthThreshold, 0.001f, 0.2f) : 0.02f;
-    OutlineColor = Component->OutlineColor;
+    bEnableOutline = Style_bEnableOutline && (OutputMode == 3u || OutputMode == 4u);
+    bOutlineSilhouette = Style_bOutlineSilhouette;
+    bOutlineDiffuseBands = Style_bOutlineDiffuseBands;
+    AdditionalOutlineSources = uint32(Style_AdditionalOutlineSources) & 63u;
+    bStabilizeOutlines = Style_bStabilizeOutlines;
+    OutlineTextureContrast = FMath::IsFinite(Style_OutlineTextureContrast) ? FMath::Clamp(Style_OutlineTextureContrast, 0.01f, 1.0f) : 0.15f;
+    OutlineWidth = FMath::IsFinite(Style_OutlineWidth) ? FMath::Clamp(Style_OutlineWidth, 1.0f, 3.0f) : 2.0f;
+    OutlineOpacity = FMath::IsFinite(Style_OutlineOpacity) ? FMath::Clamp(Style_OutlineOpacity, 0.0f, 1.0f) : 1.0f;
+    OutlineDepthThreshold = FMath::IsFinite(Style_OutlineDepthThreshold) ? FMath::Clamp(Style_OutlineDepthThreshold, 0.001f, 0.2f) : 0.02f;
+    OutlineColor = Style_OutlineColor;
     for (int32 Channel = 0; Channel < 3; ++Channel)
     {
         OutlineColor.Component(Channel) = FMath::IsFinite(OutlineColor.Component(Channel))
@@ -196,18 +201,18 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
         && ShadowTextureWeight <= 0.0f && ShadowColorVolumeWeight <= 0.0f)
     { OutlineRegionLabels[1] = OutlineRegionLabels[0]; }
     DebugView = static_cast<uint8>(Component->DebugView);
-    bUseStyleProfile = Component->StyleSource == EDeferredToonStyleSource::StyleProfile &&
-        Component->StyleProfile != nullptr && Component->StyleProfile->Layers.Num() > 0;
-    bUseInlineStyleLayers = Component->StyleSource == EDeferredToonStyleSource::InlineLayers &&
-        Component->StyleLayers.Num() > 0;
+    bUseStyleProfile = Style_StyleSource == EDeferredToonStyleSource::StyleProfile &&
+        Style_StyleProfile != nullptr && Style_StyleProfile->Layers.Num() > 0;
+    bUseInlineStyleLayers = Style_StyleSource == EDeferredToonStyleSource::InlineLayers &&
+        Style_StyleLayers.Num() > 0;
     const TArray<FDeferredToonStyleInputLayer>* AuthoredLayers = nullptr;
     if (bUseStyleProfile)
     {
-        AuthoredLayers = &Component->StyleProfile->Layers;
+        AuthoredLayers = &Style_StyleProfile->Layers;
     }
     else if (bUseInlineStyleLayers)
     {
-        AuthoredLayers = &Component->StyleLayers;
+        AuthoredLayers = &Style_StyleLayers;
     }
     if (AuthoredLayers)
     {
@@ -237,9 +242,9 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
     {
         const float SampleTime = (float(Index) + 0.5f) / float(CurveSampleCount);
         FalloffSamples[Index] = Component->FalloffCurve ? Component->FalloffCurve->GetFloatValue(SampleTime) : 1.0f;
-        LightingColorSamples[Index] = Component->LightingColorCurve ? Component->LightingColorCurve->GetLinearColorValue(SampleTime) : FLinearColor::White;
+        LightingColorSamples[Index] = Style_LightingColorCurve ? Style_LightingColorCurve->GetLinearColorValue(SampleTime) : FLinearColor::White;
     }
-    if (UVolumeTexture* Volume = Component->ShadowColorVolume)
+    if (UVolumeTexture* Volume = Style_ShadowColorVolume)
     {
         if (FTextureResource* Resource = Volume->GetResource())
         {

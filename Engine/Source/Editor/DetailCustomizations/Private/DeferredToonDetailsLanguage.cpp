@@ -77,6 +77,7 @@ void Apply(bool bChinese)
 {
     UClass* Component = FindObject<UClass>(nullptr, TEXT("/Script/Engine.DeferredToonVolumeComponent"));
     const FPropertyText Properties[] = {
+        {TEXT("SharedShadingProfile"), TEXT("共享着色资产"), TEXT("多个盒体共用完整着色配置。空值使用本地参数；范围、混合、优先级和调试仍属于各自盒体。")},
         {TEXT("MaterialOcclusionMode"), TEXT("材质遮蔽方式"), TEXT("材质环境遮蔽输入形成的独立艺术遮蔽层，作用于调色后的直接与间接漫反射，以及直接高光（包括材质高光目标色）。间接强度为 0 时仍可用。不经过实时 AO 滤波或历史累计。原生 GI 和反射中已有的材质 AO 保留，启用后可能叠加压暗。不支持的表面不压暗。14/15/16 查看原始值、实际衰减、有效性。")},
         {TEXT("MaterialOcclusionStrength"), TEXT("材质遮蔽强度"), TEXT("0 不添加材质遮蔽；1 完整使用材质灰度或二分遮罩压暗漫反射和直接高光。高光选区与档位不变。不会移除原生 GI 中已有的材质 AO，也不压暗环境镜面反射和自发光。")},
         {TEXT("MaterialOcclusionThreshold"), TEXT("材质遮蔽二分阈值"), TEXT("材质 AO 小于阈值时判为遮蔽，等于阈值时无遮挡。增大阈值扩大范围。明暗分界没有软过渡，遮蔽强度决定暗部亮度。")},
@@ -161,6 +162,7 @@ void Apply(bool bChinese)
         {TEXT("StyleLayers"), TEXT("输入层列表"), TEXT("直接在盒体中配置 RT 输入层，用于实验分层预览。")},
     };
     TranslateProperties(Component, Properties, bChinese);
+    TranslateProperties(FindObject<UClass>(nullptr, TEXT("/Script/Engine.DeferredToonShadingProfile")), Properties, bChinese);
     UScriptStruct* Band = FindObject<UScriptStruct>(nullptr, TEXT("/Script/Engine.DeferredToonLightBand"));
     const FPropertyText BandProperties[] = {
         {TEXT("MinResponse"), TEXT("受光下限"), TEXT("进入此档的最小受光量，包含等号。按下限排序，第一档从 0 开始。")},

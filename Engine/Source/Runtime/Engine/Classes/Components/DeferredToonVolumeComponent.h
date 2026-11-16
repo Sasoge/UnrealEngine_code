@@ -11,6 +11,7 @@ class UCurveBase;
 class UVolumeTexture;
 class UTexture2D; // [DeferredToon] Optional 2D shadow color mapping.
 class FDeferredToonVolumeSceneProxy;
+class UDeferredToonShadingProfile;
 
 // [DeferredToon] A discrete lighting interval, independent of material albedo.
 USTRUCT(BlueprintType)
@@ -225,6 +226,16 @@ class UDeferredToonVolumeComponent : public USceneComponent
     GENERATED_UCLASS_BODY()
 
 public:
+    // Null retains all previously serialized local settings.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Toon Shared Style", meta=(DisplayName="Shared Shading Profile", ToolTip="Share production shading settings across volumes. Empty uses local settings. Bounds, blending, priority and debug remain local."))
+    TObjectPtr<UDeferredToonShadingProfile> SharedShadingProfile = nullptr;
+
+    UFUNCTION(BlueprintCallable, Category="Toon Shared Style")
+    ENGINE_API void SetSharedShadingProfile(UDeferredToonShadingProfile* Profile);
+    UFUNCTION(BlueprintCallable, Category="Toon Shared Style")
+    ENGINE_API void MakeShadingLocal();
+    ENGINE_API void RefreshSharedShading();
+
     // [DeferredToon] Fixed GPU capacity; authored intervals do not create shader permutations.
     static constexpr int32 MaxLightBands = 8;
 
@@ -591,6 +602,7 @@ public:
     ENGINE_API FDeferredToonVolumeSceneProxy* CreateSceneProxy();
 
 #if WITH_EDITOR
+    virtual void PostEditUndo() override;
     virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
     virtual void PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent) override;
 #endif
@@ -624,6 +636,10 @@ private:
 #if WITH_EDITOR
     void HandlePostEditChange(FName PropertyName);
 #endif
+    void BindSharedShading();
+    void UnbindSharedShading();
+    TWeakObjectPtr<UDeferredToonShadingProfile> BoundShadingProfile;
+    FDelegateHandle ShadingChangedHandle;
     void SendRenderTransformCommand();
     FDeferredToonVolumeSceneProxy* DeferredToonVolumeSceneProxy;
 };

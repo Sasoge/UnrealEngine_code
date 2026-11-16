@@ -1,5 +1,11 @@
-// [DeferredToon] Keep rendering/serialization independent from editor presentation.
 #include "DeferredToonVolumeDetails.h"
+#include "Engine/DeferredToonShadingProfile.h"
+#include "AssetToolsModule.h"
+#include "IAssetTools.h"
+#include "Factories/DataAssetFactory.h"
+#include "ScopedTransaction.h"
+#include "IPropertyUtilities.h"
+// [DeferredToon] Keep rendering/serialization independent from editor presentation.
 #include "DeferredToonDetailsLanguage.h"
 #include "Containers/Ticker.h"
 #include "DetailWidgetRow.h"
@@ -65,6 +71,7 @@ void FDeferredToonVolumeDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBu
     // [DeferredToon] Order by authoring task, not by the order fields were added.
     struct FSection { const TCHAR* Name; FText Label; bool bCollapsed; };
     const FSection Sections[] = {
+        {TEXT("Toon Shared Style"), FText::FromString(bChinese ? TEXT("风格化 | 共享风格") : TEXT("Toon | Shared Style")), false},
         {TEXT("Toon Output"), FText::FromString(bChinese ? TEXT("风格化 | 输出") : TEXT("Toon | Output")), false},
         {TEXT("Toon Bands"), FText::FromString(bChinese ? TEXT("风格化 | 明暗分档") : TEXT("Toon | Light Bands")), false},
         {TEXT("Toon Palette"), FText::FromString(bChinese ? TEXT("风格化 | 配色") : TEXT("Toon | Colors")), false},
@@ -123,6 +130,80 @@ void FDeferredToonVolumeDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBu
 
     TArray<TWeakObjectPtr<UObject>> Objects;
     DetailBuilder.GetObjectsBeingCustomized(Objects);
+    const auto Utilities = DetailBuilder.GetPropertyUtilities();
+    if (Objects.Num() && Cast<UDeferredToonShadingProfile>(Objects[0].Get())) { return; }
+    DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, SharedShadingProfile))
+        ->SetOnPropertyValueChanged(FSimpleDelegate::CreateLambda([Utilities]() { Utilities->RequestRefresh(); }));
+    auto& SharedCategory = DetailBuilder.EditCategory(TEXT("Toon Shared Style"));
+    SharedCategory.AddCustomRow(FText::FromString(TEXT("Shared Style 共享风格"))).WholeRowContent()
+    [
+        SNew(SHorizontalBox)
+        + SHorizontalBox::Slot().AutoWidth().Padding(0,0,8,0)
+        [
+            SNew(SButton).Text(FText::FromString(bChinese ? TEXT("从当前设置新建风格资产…") : TEXT("Create Profile from Current Style…")))
+            .IsEnabled(Objects.Num() == 1)
+            .OnClicked_Lambda([Objects, Utilities]()
+            {
+                auto* Component = Cast<UDeferredToonVolumeComponent>(Objects[0].Get());
+                if (!Component) { return FReply::Handled(); }
+                auto* Factory = NewObject<UDataAssetFactory>();
+                Factory->DataAssetClass = UDeferredToonShadingProfile::StaticClass();
+                auto& Tools = FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools")).Get();
+                auto* Profile = Cast<UDeferredToonShadingProfile>(Tools.CreateAssetWithDialog(TEXT("ToonShadingProfile"), TEXT("/Game"),
+                    UDeferredToonShadingProfile::StaticClass(), Factory, NAME_None, false));
+                if (Profile && Objects[0].IsValid())
+                {
+                    const FScopedTransaction Transaction(NSLOCTEXT("DeferredToon", "CreateShared", "Assign shared toon shading"));
+                    Component->Modify();
+                    Profile->CopyFromVolume(Component);
+                    Profile->MarkPackageDirty();
+                    Profile->PostEditChange();
+                    Component->SetSharedShadingProfile(Profile);
+                    Utilities->RequestRefresh();
+                }
+                return FReply::Handled();
+            })
+        ]
+        + SHorizontalBox::Slot().AutoWidth()
+        [
+            SNew(SButton).Text(FText::FromString(bChinese ? TEXT("复制为本地设置") : TEXT("Make Local Copy")))
+            .OnClicked_Lambda([Objects, Utilities]()
+            {
+                const FScopedTransaction Transaction(NSLOCTEXT("DeferredToon", "MakeLocal", "Make toon shading local"));
+                for (const auto& Object : Objects)
+                {
+                    if (auto* C = Cast<UDeferredToonVolumeComponent>(Object.Get()); C && C->SharedShadingProfile)
+                    { C->Modify(); C->MakeShadingLocal(); }
+                }
+                Utilities->RequestRefresh();
+                return FReply::Handled();
+            })
+        ]
+    ];
+    const bool bAnyShared = Objects.ContainsByPredicate([](const auto& Object)
+    {
+        const auto* C = Cast<UDeferredToonVolumeComponent>(Object.Get());
+        return C && C->SharedShadingProfile;
+    });
+    if (bAnyShared)
+    {
+        // Local values remain serialized, but must not look like effective controls.
+#define TOON_SHARED_FIELD(Name) DetailBuilder.HideProperty(DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, Name)));
+#include "DeferredToonSharedStyleFields.inl"
+#undef TOON_SHARED_FIELD
+        for (const auto& Section : Sections)
+        {
+            const FString Name(Section.Name);
+            if (Name != TEXT("Toon Shared Style") && Name != TEXT("Toon Output") && Name != TEXT("Toon Bounds")
+                && Name != TEXT("Toon Debug") && Name != TEXT("Toon Advanced")) { DetailBuilder.HideCategory(Section.Name); }
+        }
+        SharedCategory.AddCustomRow(FText::FromString(TEXT("Shared settings 共享设置"))).WholeRowContent()
+        [ SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(bChinese
+            ? TEXT("着色由共享资产控制。打开资产可统一修改所有引用盒体；混合选择时请分别编辑。复制为本地设置会保留当前效果并解除共享；直接清空引用则恢复盒体原先保存的设置。")
+            : TEXT("Edit the profile to update every referencing volume. Edit mixed selections separately. Make Local Copy preserves the current style and detaches; clearing the reference restores the previous local settings."))) ];
+        return;
+    }
+
     // [DeferredToon] Show controls if ANY selected component needs them. An
     // invalid band array falls back to binary shading, so its endpoints and
     // binary threshold must remain editable even when Use Multiple Bands is on.

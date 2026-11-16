@@ -1,4 +1,5 @@
 #include "Components/DeferredToonVolumeComponent.h"
+#include "Engine/DeferredToonShadingProfile.h"
 #include "Engine/DeferredToonVolume.h"
 #include "Engine/World.h"
 #include "Engine/Texture2D.h" // [DeferredToon]
@@ -88,6 +89,7 @@ static int32 GetDeferredToonVolumePathObjectID(const UDeferredToonVolumeComponen
 void UDeferredToonVolumeComponent::OnRegister()
 {
     Super::OnRegister();
+    BindSharedShading();
 #if WITH_EDITORONLY_DATA
     BindCurveDelegates();
 #endif
@@ -103,6 +105,10 @@ void UDeferredToonVolumeComponent::BindCurveDelegates()
 {
 #if WITH_EDITORONLY_DATA
     UnbindCurveDelegates();
+    const auto* Shared = SharedShadingProfile.Get();
+    UCurveLinearColor* LitCurve = Shared ? Shared->LightingColorCurve.Get() : LightingColorCurve.Get();
+    UCurveLinearColor* DarkCurve = Shared ? Shared->ShadowColorCurve.Get() : ShadowColorCurve.Get();
+    UCurveLinearColor* BandCurve = Shared ? Shared->LightBandColorCurve.Get() : LightBandColorCurve.Get();
     // Curve assets broadcast key edits through OnUpdateCurve, so the render proxy
     // is rebuilt immediately without requiring the asset reference to be reassigned.
     if (FalloffCurve)
@@ -110,21 +116,21 @@ void UDeferredToonVolumeComponent::BindCurveDelegates()
         BoundFalloffCurve = FalloffCurve;
         FalloffCurveChangedHandle = FalloffCurve->OnUpdateCurve.AddUObject(this, &UDeferredToonVolumeComponent::OnReferencedCurveChanged);
     }
-    if (LightingColorCurve)
+    if (LitCurve)
     {
-        BoundLightingColorCurve = LightingColorCurve;
-        LightingColorCurveChangedHandle = LightingColorCurve->OnUpdateCurve.AddUObject(this, &UDeferredToonVolumeComponent::OnReferencedCurveChanged);
+        BoundLightingColorCurve = LitCurve;
+        LightingColorCurveChangedHandle = LitCurve->OnUpdateCurve.AddUObject(this, &UDeferredToonVolumeComponent::OnReferencedCurveChanged);
     }
-    if (ShadowColorCurve)
+    if (DarkCurve)
     {
-        BoundShadowColorCurve = ShadowColorCurve;
-        ShadowColorCurveChangedHandle = ShadowColorCurve->OnUpdateCurve.AddUObject(this, &UDeferredToonVolumeComponent::OnReferencedCurveChanged);
+        BoundShadowColorCurve = DarkCurve;
+        ShadowColorCurveChangedHandle = DarkCurve->OnUpdateCurve.AddUObject(this, &UDeferredToonVolumeComponent::OnReferencedCurveChanged);
     }
     // [DeferredToon] Editing the band palette must refresh CPU-sampled band colors.
-    if (LightBandColorCurve)
+    if (BandCurve)
     {
-        BoundLightBandColorCurve = LightBandColorCurve;
-        LightBandColorCurveChangedHandle = LightBandColorCurve->OnUpdateCurve.AddUObject(this, &UDeferredToonVolumeComponent::OnReferencedCurveChanged);
+        BoundLightBandColorCurve = BandCurve;
+        LightBandColorCurveChangedHandle = BandCurve->OnUpdateCurve.AddUObject(this, &UDeferredToonVolumeComponent::OnReferencedCurveChanged);
     }
 #endif
 }
@@ -218,6 +224,7 @@ void UDeferredToonVolumeComponent::OnUnregister()
 #if WITH_EDITORONLY_DATA
     UnbindCurveDelegates();
 #endif
+    UnbindSharedShading();
     Super::OnUnregister();
 }
 
@@ -377,6 +384,7 @@ void UDeferredToonVolumeComponent::HandlePostEditChange(FName PropertyName)
     }
     else
     {
+        if (PropertyName == GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, SharedShadingProfile)) { RefreshSharedShading(); }
 #if WITH_EDITORONLY_DATA
         if (PropertyName == GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, FalloffCurve) ||
             PropertyName == GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, LightingColorCurve) ||
@@ -425,3 +433,54 @@ void UDeferredToonVolumeComponent::PostEditChangeChainProperty(FPropertyChangedC
 
 void UDeferredToonVolumeComponent::SetDirectSpecularBands(const TArray<FDeferredToonSpecularBand>& NewValue)
 { DirectSpecularBands = NewValue; MarkRenderStateDirty(); }
+
+void UDeferredToonVolumeComponent::UnbindSharedShading()
+{
+    if (auto* Profile = BoundShadingProfile.Get()) { Profile->OnShadingChanged.Remove(ShadingChangedHandle); }
+    BoundShadingProfile.Reset();
+    ShadingChangedHandle.Reset();
+}
+
+void UDeferredToonVolumeComponent::BindSharedShading()
+{
+    UnbindSharedShading();
+    if (IsRegistered() && SharedShadingProfile)
+    {
+        BoundShadingProfile = SharedShadingProfile;
+        ShadingChangedHandle = SharedShadingProfile->OnShadingChanged.AddUObject(this, &UDeferredToonVolumeComponent::RefreshSharedShading);
+    }
+}
+
+void UDeferredToonVolumeComponent::RefreshSharedShading()
+{
+    // Do not remove/re-add a delegate while its asset is broadcasting.
+    if (BoundShadingProfile.Get() != SharedShadingProfile.Get()) { BindSharedShading(); }
+    BindCurveDelegates();
+    MarkRenderStateDirty();
+}
+
+void UDeferredToonVolumeComponent::SetSharedShadingProfile(UDeferredToonShadingProfile* Profile)
+{
+    if (AreDynamicDataChangesAllowed() && SharedShadingProfile != Profile)
+    {
+        SharedShadingProfile = Profile;
+        RefreshSharedShading();
+    }
+}
+
+void UDeferredToonVolumeComponent::MakeShadingLocal()
+{
+    if (!AreDynamicDataChangesAllowed() || !SharedShadingProfile) { return; }
+#define TOON_SHARED_FIELD(Name) Name = SharedShadingProfile->Name;
+#include "DeferredToonSharedStyleFields.inl"
+#undef TOON_SHARED_FIELD
+    SetSharedShadingProfile(nullptr);
+}
+
+#if WITH_EDITOR
+void UDeferredToonVolumeComponent::PostEditUndo()
+{
+    Super::PostEditUndo();
+    RefreshSharedShading();
+}
+#endif

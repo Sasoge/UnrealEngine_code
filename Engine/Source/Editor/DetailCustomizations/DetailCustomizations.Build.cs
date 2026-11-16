@@ -12,6 +12,7 @@ public class DetailCustomizations : ModuleRules
 		PrivateDependencyModuleNames.AddRange(
 			new string[] {
 				"AdvancedWidgets",
+                "AssetTools",
 				"AppFramework",
 				"Core",
 // 				"AudioEditor",
