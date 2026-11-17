@@ -9,6 +9,9 @@
 
 namespace
 {
+TAutoConsoleVariable<int32> CVarReflectionReceiverCull(
+    TEXT("r.Toon.DeferredVolumes.ReflectionReceiverCull"), 1,
+    TEXT("Skip reflection filtering/history outside tagged receivers and their one-texel history border in normal output. Fullscreen reflection diagnostics retain all pixels. 0 evaluates all receivers for comparison."), ECVF_RenderThreadSafe);
 TAutoConsoleVariable<float> CVarReflectionTemporalWeight(
     TEXT("r.Toon.DeferredVolumes.ReflectionTemporalWeight"), 0.8f,
     TEXT("Reflection continuous brightness history weight (0-0.95). Motion and confidence reduce this. Set this and ReflectionHysteresis to 0 for the stateless reference."), ECVF_RenderThreadSafe);
@@ -39,6 +42,7 @@ public:
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, ReflectionDecalMaskTexture)
         SHADER_PARAMETER(uint32, bEmissiveAvailable)
         SHADER_PARAMETER(uint32, bOnlyTaggedReflections)
+        SHADER_PARAMETER(uint32, bCullReflectionReceivers)
         SHADER_PARAMETER(uint32, ReflectionStyle)
         SHADER_PARAMETER(float, ReflectionDetailRadius)
         SHADER_PARAMETER(uint32, ReflectionBandCount)
@@ -59,7 +63,7 @@ IMPLEMENT_GLOBAL_SHADER(FDeferredToonReflectionStabilizationPS,
 FRDGTextureRef AddDeferredToonReflectionStabilizationPass(FRDGBuilder& GraphBuilder,
     const FViewInfo& View, const FScreenPassTexture& Input,
     TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures,
-    const FDeferredToonVolumeSceneProxy& Volume, const FDeferredToonHistoryKey& HistoryKey, FRDGTextureRef& OutFilteredColor)
+    const FDeferredToonVolumeSceneProxy& Volume, const FDeferredToonHistoryKey& HistoryKey, bool bAllowReceiverCull, FRDGTextureRef& OutFilteredColor)
 {
     OutFilteredColor = nullptr;
     const auto& Textures = View.GetSceneTextures();
@@ -77,7 +81,11 @@ FRDGTextureRef AddDeferredToonReflectionStabilizationPass(FRDGBuilder& GraphBuil
     const int32 Source = ScreenSource ? ScreenSource->GetInt() : 0;
     const bool bClassifier = Textures.ToonReflectionClassifier && HasBeenProduced(Textures.ToonReflectionClassifier);
     const bool bEmissive = Textures.ToonEmissive && HasBeenProduced(Textures.ToonEmissive);
-    const uint32 ProviderFlags = (bClassifier ? 1u : 0u) | (bEmissive && Volume.bOnlyTaggedReflections ? 2u : 0u);
+    const bool bCullReceivers = bAllowReceiverCull && Volume.bOnlyTaggedReflections && bEmissive
+        && CVarReflectionReceiverCull.GetValueOnRenderThread() != 0;
+    // Diagnostics and normal output can have different history coverage.
+    const uint32 ProviderFlags = (bClassifier ? 1u : 0u) | (bEmissive && Volume.bOnlyTaggedReflections ? 2u : 0u)
+        | (bCullReceivers ? 4u : 0u);
     const auto* Previous = View.PrevViewInfo.DeferredToonReflectionHistories.Find(HistoryKey);
     const FDeferredToonReflectionHistory* History = Previous ? Previous->Get() : nullptr;
     if (View.bCameraCut || View.bPrevTransformsReset || !History || !History->State || !History->Geometry
@@ -103,6 +111,7 @@ FRDGTextureRef AddDeferredToonReflectionStabilizationPass(FRDGBuilder& GraphBuil
     P->bEmissiveAvailable = bEmissive;
     P->EmissiveTexture = P->bEmissiveAvailable ? Textures.ToonEmissive : Black;
     P->bOnlyTaggedReflections = Volume.bOnlyTaggedReflections;
+    P->bCullReflectionReceivers = bCullReceivers;
     P->ReflectionDecalMaskTexture = Textures.ToonReflectionDecalMask && HasBeenProduced(Textures.ToonReflectionDecalMask)
         ? Textures.ToonReflectionDecalMask : Black;
     P->ReflectionDetailRadius = Volume.ReflectionDetailRadius;

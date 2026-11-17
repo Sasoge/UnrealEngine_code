@@ -25,6 +25,7 @@ uint AODarkConfirmationFrames;
 uint AOMinDarkSupport;
 Texture2D AOCurrentVisibilityTexture;
 uint bAOHistoryValid;
+uint bAOIdentityCull;
 float AOHysteresis;
 
 bool Inside(float2 UV)
@@ -298,8 +299,16 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
 #else
     const float4 G = AOGeometryTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
     if (G.a == 0) { OutColor = 1; return; }
-    const float3 P = Position(UV);
     float Mask = AOMaskTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
+#if AO_FILTER_STAGE == 3
+    // max(white, neighbors) and the insufficient-support fallback are both white.
+    [branch] if (bAOIdentityCull != 0u && Mask == 1.0f) { OutColor = 1; return; }
+#elif AO_FILTER_STAGE == 4
+    // The final max with the original hard mask forbids growing darkness here.
+    // This is an exact binary identity, not a threshold/quality approximation.
+    [branch] if (bAOIdentityCull != 0u && HardMask(UV) == 1.0f) { OutColor = 1; return; }
+#endif
+    const float3 P = Position(UV);
     uint SupportCount = 1;
     [unroll] for (int Y = -1; Y <= 1; ++Y)
     {

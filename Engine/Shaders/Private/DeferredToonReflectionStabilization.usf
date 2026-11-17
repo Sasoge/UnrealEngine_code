@@ -11,6 +11,7 @@ Texture2D EmissiveTexture;
 Texture2D ReflectionDecalMaskTexture;
 uint bEmissiveAvailable;
 uint bOnlyTaggedReflections;
+uint bCullReflectionReceivers;
 uint ReflectionStyle;
 float ReflectionDetailRadius;
 uint ReflectionBandCount;
@@ -28,6 +29,25 @@ uint bReflectionAdaptiveBands;
 bool InsideReflectionView(float2 UV)
 {
     return all(UV >= Input_UVViewportBilinearMin) && all(UV <= Input_UVViewportBilinearMax);
+}
+
+bool HasReflectionReceiverSupport(float2 UV)
+{
+    if (DeferredToonReflectionReceiverAt(UV) > 0.0f) { return true; }
+    // Reprojection reads four history texels. Retain a one-texel guard band so
+    // stable tagged/decal edges still find their bilinear history footprint.
+    // On disocclusion or larger receiver motion the usual invalid-history
+    // fallback still applies; this is not reflected-hit motion reconstruction.
+    [unroll] for (int Y = -1; Y <= 1; ++Y)
+    {
+        [unroll] for (int X = -1; X <= 1; ++X)
+        {
+            if (X == 0 && Y == 0) { continue; }
+            const float2 TapUV = UV + float2(X,Y) * Input_ExtentInverse;
+            if (InsideReflectionView(TapUV) && DeferredToonReflectionReceiverAt(TapUV) > 0.0f) { return true; }
+        }
+    }
+    return false;
 }
 
 struct FReflectionHistoryTapContext
@@ -216,6 +236,11 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
     OutGeometry = 0;
     OutFilteredColor = 0;
     if (Raw.a <= 0.5f || Z <= 0) { return; }
+    // Match final composition exactly: any positive decal coverage still needs
+    // the complete filter. Unknown metadata keeps the existing native fallback.
+    // Leave invalid history at excluded pixels so newly tagged surfaces cannot
+    // resurrect stale reflection bands when receivers change or move.
+    [branch] if (bCullReflectionReceivers != 0u && !HasReflectionReceiverSupport(UV)) { return; }
     const FGBufferData Surface = GetGBufferData(UV);
     const float3 P = SvPositionToTranslatedWorld(float4(SvPosition.xy, Z, 1));
     OutGeometry = float4(Surface.WorldNormal * (1.0f + Surface.Roughness), dot(P, Surface.WorldNormal));

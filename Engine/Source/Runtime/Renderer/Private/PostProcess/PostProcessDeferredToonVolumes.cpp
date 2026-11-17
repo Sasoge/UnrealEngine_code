@@ -68,6 +68,9 @@ namespace
     TAutoConsoleVariable<int32> CVarDeferredToonAOCleanup(
         TEXT("r.Toon.DeferredVolumes.AOCleanup"), 1,
         TEXT("Remove tiny dark AO features with geometry-aware hard-mask opening. 0 disables; 1 enables (default)."), ECVF_RenderThreadSafe);
+    TAutoConsoleVariable<int32> CVarDeferredToonAOIdentityCull(
+        TEXT("r.Toon.DeferredVolumes.AOIdentityCull"), 1,
+        TEXT("Skip AO cleanup neighborhoods whose binary result is already guaranteed white. Preserves morphology and temporal settings. 0 evaluates every neighborhood for comparison."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarDeferredToonAOFilterDebug(
         TEXT("r.Toon.DeferredVolumes.AOFilterDebug"), 0,
         TEXT("Override public debug view 51 only: 0 hard AO, 1 filtered continuous visibility, 2 filter support, 3 depth-derived normals, 4 accepted temporal history, 5 history rejection reason (white=accepted, gray=reset, cyan=outside, yellow=source, magenta=normal, red=plane, blue=motion, orange=insufficient coverage)."), ECVF_RenderThreadSafe);
@@ -116,6 +119,7 @@ namespace
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, AOHistoryTexture)
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, AOHistoryGeometryTexture)
             SHADER_PARAMETER(uint32, bAOHistoryValid)
+            SHADER_PARAMETER(uint32, bAOIdentityCull)
             SHADER_PARAMETER(float, AOHysteresis)
             SHADER_PARAMETER(float, AOTemporalWeight)
             SHADER_PARAMETER(uint32, AODarkConfirmationFrames)
@@ -156,6 +160,7 @@ namespace
         P->AOMomentsTexture = AO.Moments ? AO.Moments : Black;
         P->AOMaskTexture = Mask ? Mask : Black;
         P->bAOHistoryValid = History != nullptr;
+        P->bAOIdentityCull = CVarDeferredToonAOIdentityCull.GetValueOnRenderThread() != 0;
         P->AODarkConfirmationFrames = FMath::Clamp(CVarDeferredToonAODarkConfirmationFrames.GetValueOnRenderThread(), 1, 8);
         P->AOMinDarkSupport = FMath::Clamp(CVarDeferredToonAOMinDarkSupport.GetValueOnRenderThread(), 0, 9);
         P->AOCurrentVisibilityTexture = CurrentVisibility ? CurrentVisibility : Black;
@@ -665,7 +670,7 @@ namespace
                 && Volume.OutputMode == 4u && Volume.bOverrideIndirectSpecular && Volume.IndirectSpecularIntensity > 0.0f);
         FRDGTextureRef ReflectionFilteredColor = nullptr;
         const FRDGTextureRef ReflectionState = bNeedsStyledReflection
-            ? AddDeferredToonReflectionStabilizationPass(GraphBuilder, View, OriginalSceneColor, SceneTextures, Volume, HistoryKey, ReflectionFilteredColor) : nullptr;
+            ? AddDeferredToonReflectionStabilizationPass(GraphBuilder, View, OriginalSceneColor, SceneTextures, Volume, HistoryKey, DebugView == 0u, ReflectionFilteredColor) : nullptr;
         PassParameters->bReflectionStateAvailable = ReflectionState != nullptr;
         PassParameters->ReflectionStateTexture = ReflectionState ? ReflectionState : GSystemTextures.GetBlackDummy(GraphBuilder);
         PassParameters->ReflectionFilteredColorTexture = ReflectionFilteredColor ? ReflectionFilteredColor : GSystemTextures.GetBlackDummy(GraphBuilder);
