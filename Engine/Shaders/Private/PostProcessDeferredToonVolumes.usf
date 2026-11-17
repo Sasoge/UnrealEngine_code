@@ -1275,6 +1275,39 @@ void EvaluateToonVolume(
 	}
 }
 
+#if TOON_REGION_SHADE_CULL
+uint RegionQuadShadingMask(float2 PixelPosition)
+{
+    // The selection texture uses the same buffer coordinates as this draw.
+    // Every lane (including helpers) makes the SAME decision for its 2x2 quad.
+    // Retain all four lanes if any has coverage: fwidth, projection derivatives,
+    // and implicit-mip shadow sampling inside EvaluateToonVolume remain valid.
+    const uint2 Quad = uint2(PixelPosition) & ~1u;
+    uint4 Styles;
+    [unroll] for (uint Lane = 0u; Lane < 4u; ++Lane)
+    {
+        const uint2 Pixel = clamp(Quad + uint2(Lane & 1u, Lane >> 1u), Input_ViewportMin, Input_ViewportMax - 1u);
+        const float2 Selection = RegionSelectionTexture.Load(int3(Pixel, 0)).rg;
+        Styles[Lane] = Selection.g > 0.0f ? uint(Selection.r + 0.5f) : 0u;
+    }
+    uint Mask = 0u;
+#if TOON_BATCHED_VOLUMES
+    [unroll] for (uint Index = 0u; Index < 4u; ++Index)
+    {
+        if (Index >= ToonVolumeCount) { break; }
+        ToonVolumeIndex = Index;
+#else
+    const uint Index = 0u;
+    {
+#endif
+        // Legacy overlay entries in mixed batches must still run everywhere.
+        const uint Style = RegionStyleIndex;
+        if (Style == 0u || any(Styles == Style)) { Mask |= 1u << Index; }
+    }
+    return Mask;
+}
+#endif
+
 void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, FStereoVSOutput StereoOutput, float4 SvPosition : SV_POSITION,
     out float4 OutColor : SV_Target0
 #if TOON_OUTLINE_FEATURES
@@ -1287,6 +1320,18 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, FStereoVSOutput Ste
 {
     const float2 UV=clamp(UVAndScreenPos.xy, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax);
     OutColor=SceneColorTexture.SampleLevel(SceneColorSampler,UV,0);
+#if TOON_OUTLINE_FEATURES
+    OutOutlineFeatures=PreviousOutlineFeatures.SampleLevel(GlobalPointClampedSampler,UV,0);
+#if TOON_OUTLINE_LAYERS
+    OutOutlineLayers=PreviousOutlineLayers.SampleLevel(GlobalPointClampedSampler,UV,0);
+    OutOutlineTexture=PreviousOutlineTexture.SampleLevel(GlobalPointClampedSampler,UV,0);
+#endif
+#endif
+#if TOON_REGION_SHADE_CULL
+    const uint ShadingMask = RegionQuadShadingMask(SvPosition.xy);
+    // Preserve all output attachments while avoiding GBuffer/light inputs too.
+    [branch] if (ShadingMask == 0u) { return; }
+#endif
     const FGBufferData Surface=GetGBufferData(UV);
     FToonPixelInputs Cached;
     Cached.Direct = SceneTexturesStruct.LightingBufferTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
@@ -1304,13 +1349,6 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, FStereoVSOutput Ste
     const float Depth=ConvertFromDeviceZ(SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler,UV,0).r);
     const float3 Translated=mul(float4(GetScreenPositionForProjectionType(UVAndScreenPos.zw,Depth),Depth,1),PrimaryView.ScreenToTranslatedWorld).xyz;
     const float3 World=DFFastSubtractDemote(Translated,PrimaryView.PreViewTranslation);
-#if TOON_OUTLINE_FEATURES
-    OutOutlineFeatures=PreviousOutlineFeatures.SampleLevel(GlobalPointClampedSampler,UV,0);
-#if TOON_OUTLINE_LAYERS
-    OutOutlineLayers=PreviousOutlineLayers.SampleLevel(GlobalPointClampedSampler,UV,0);
-    OutOutlineTexture=PreviousOutlineTexture.SampleLevel(GlobalPointClampedSampler,UV,0);
-#endif
-#endif
 #if TOON_BATCHED_VOLUMES
     // Batching is compiled only for SM6. Fixed slots let DXC fold texture
     // bindings and parameter offsets; unused slots do not execute.
@@ -1319,6 +1357,9 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, FStereoVSOutput Ste
     {
         if (VolumeIndex >= ToonVolumeCount) { break; }
         ToonVolumeIndex=VolumeIndex;
+#if TOON_REGION_SHADE_CULL
+        [branch] if ((ShadingMask & (1u << VolumeIndex)) == 0u) { continue; }
+#endif
 #endif
         EvaluateToonVolume(UVAndScreenPos,SvPosition,World,Surface,Cached,OutColor
 #if TOON_OUTLINE_FEATURES

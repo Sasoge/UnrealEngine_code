@@ -18,6 +18,8 @@
 namespace
 {
     static constexpr int32 MaxBatchVolumes = 4;
+    TAutoConsoleVariable<int32> CVarToonRegionShadeCull(TEXT("r.Toon.DeferredVolumes.RegionShadeCull"), 1,
+        TEXT("Skip complete region-style shading outside its selected coverage, retaining 2x2 derivative quads. 0 keeps fullscreen evaluation for comparison. Does not cull legacy overlays or standalone filters."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonBatchVolumes(TEXT("r.Toon.DeferredVolumes.BatchVolumes"), 1,
         TEXT("Combine consecutive volumes in one ordered SM6 shading pass. SM5 keeps legacy draws. 0 disables batching for comparison."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonBatchSize(TEXT("r.Toon.DeferredVolumes.BatchSize"), 4,
@@ -300,7 +302,8 @@ namespace
         class FOutlineFeatures : SHADER_PERMUTATION_BOOL("TOON_OUTLINE_FEATURES");
         class FOutlineLayers : SHADER_PERMUTATION_BOOL("TOON_OUTLINE_LAYERS");
         class FBatched : SHADER_PERMUTATION_BOOL("TOON_BATCHED_VOLUMES");
-        using FPermutationDomain = TShaderPermutationDomain<FOutlineFeatures, FOutlineLayers, FBatched>;
+        class FRegionShadeCull : SHADER_PERMUTATION_BOOL("TOON_REGION_SHADE_CULL");
+        using FPermutationDomain = TShaderPermutationDomain<FOutlineFeatures, FOutlineLayers, FBatched, FRegionShadeCull>;
 
 		static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 		{
@@ -800,11 +803,14 @@ namespace
             MakeLayer(OutlineTexture, 3, TEXT("DeferredToon.OutlineTexture"));
         }
         FDeferredToonVolumePS::FPermutationDomain Permutation;
+        const bool bRegionShadeCull = CVarToonRegionShadeCull.GetValueOnRenderThread() != 0
+            && Volumes.ContainsByPredicate([](const auto* P) { return P->RegionStyleIndex != 0u; });
+        Permutation.Set<FDeferredToonVolumePS::FRegionShadeCull>(bRegionShadeCull);
         Permutation.Set<FDeferredToonVolumePS::FBatched>(bBatched);
         Permutation.Set<FDeferredToonVolumePS::FOutlineFeatures>(OutlineFeatures != nullptr);
         Permutation.Set<FDeferredToonVolumePS::FOutlineLayers>(OutlineLayers != nullptr);
 		TShaderMapRef<FDeferredToonVolumePS> PixelShader(View.ShaderMap, Permutation);
-		AddDrawScreenPass(GraphBuilder, RDG_EVENT_NAME("DeferredToonVolumes %s x%d", bBatched ? TEXT("Batch") : TEXT("Legacy"), Volumes.Num()), View, OutputViewport, InputViewport, PixelShader, PassParameters);
+		AddDrawScreenPass(GraphBuilder, RDG_EVENT_NAME("DeferredToonVolumes %s x%d %s", bBatched ? TEXT("Batch") : TEXT("Legacy"), Volumes.Num(), bRegionShadeCull ? TEXT("RegionCull") : TEXT("FullEval")), View, OutputViewport, InputViewport, PixelShader, PassParameters);
 		return FScreenPassTextureSlice::CreateFromScreenPassTexture(GraphBuilder, FScreenPassTexture(Output));
 	}
 }
