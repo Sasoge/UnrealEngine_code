@@ -14,10 +14,19 @@
 #include "ScenePrivate.h"
 #include "SceneTextureParameters.h"
 
+DEFINE_LOG_CATEGORY(LogDeferredToonHistory);
+
+FDeferredToonHistoryKey FDeferredToonHistoryKey::ForVolume(const FDeferredToonVolumeSceneProxy& Volume, bool bRegion)
+{
+    return { bRegion ? Volume.ShadingGroupKey : Volume.DebugPreviewKey, bRegion };
+}
+
 // [DeferredToon] Consecutive volumes share a draw while retaining ordered compositing.
 namespace
 {
     static constexpr int32 MaxBatchVolumes = 4;
+    TAutoConsoleVariable<int32> CVarToonRegionSharedHistory(TEXT("r.Toon.DeferredVolumes.RegionSharedHistory"), 1,
+        TEXT("Key region AO/reflection histories by shared style identity instead of the current representative component. Compatibility and per-pixel reprojection checks still apply. 0 uses component identity for comparison."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonRegionShadeCull(TEXT("r.Toon.DeferredVolumes.RegionShadeCull"), 1,
         TEXT("Skip complete region-style shading outside its selected coverage, retaining 2x2 derivative quads. 0 keeps fullscreen evaluation for comparison. Does not cull legacy overlays or standalone filters."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonBatchVolumes(TEXT("r.Toon.DeferredVolumes.BatchVolumes"), 1,
@@ -205,7 +214,7 @@ namespace
     // Continuous history must be resolved BEFORE thresholding and morphology.
     static FRDGTextureRef AddAOHardMask(FRDGBuilder& GraphBuilder, const FViewInfo& View,
         const FScreenPassTexture& Input, TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures,
-        const FDeferredToonVolumeSceneProxy& Volume, FDeferredToonAOTextures& AO, TArray<FSharedHardAO>& Cache)
+        const FDeferredToonVolumeSceneProxy& Volume, const FDeferredToonHistoryKey& HistoryKey, FDeferredToonAOTextures& AO, TArray<FSharedHardAO>& Cache)
     {
         const float Hysteresis = FMath::Clamp(CVarDeferredToonAOHysteresis.GetValueOnRenderThread(), 0.0f, 0.2f);
         const float TemporalWeight = FMath::Clamp(CVarDeferredToonAOTemporalWeight.GetValueOnRenderThread(), 0.0f, 0.95f);
@@ -216,17 +225,27 @@ namespace
         const FVector4f Settings(CVarDeferredToonAOFilterRadius.GetValueOnRenderThread(),
             CVarDeferredToonAOFilterConservatism.GetValueOnRenderThread(), Hysteresis,
             float(CVarDeferredToonAOCleanup.GetValueOnRenderThread() != 0));
-        const auto* Previous = View.PrevViewInfo.DeferredToonAOHistories.Find(Volume.GetStableSortPath());
+        const auto& Textures = View.GetSceneTextures();
+        const int32 Providers = (Textures.ToonSkyDiffuseBeforeAO && HasBeenProduced(Textures.ToonSkyDiffuseBeforeAO) ? 1 : 0)
+            | (Textures.ToonLumenDiffuseBeforeShortAO && HasBeenProduced(Textures.ToonLumenDiffuseBeforeShortAO) ? 2 : 0);
+        static const IConsoleVariable* ShortAO = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Lumen.ScreenProbeGather.ShortRangeAO"));
+        const FIntVector SourceSettings(int32(View.FinalPostProcessSettings.DynamicGlobalIlluminationMethod), Providers,
+            ShortAO ? ShortAO->GetInt() : 0);
+        const auto* Previous = View.PrevViewInfo.DeferredToonAOHistories.Find(HistoryKey);
         const FDeferredToonAOHistory* History = Previous ? Previous->Get() : nullptr;
         if (!bTemporal || View.bCameraCut || View.bPrevTransformsReset || !History || !History->State || !History->Visibility
             || !View.PrevViewInfo.DeferredToonAOGeometry || History->ViewRect != Input.ViewRect
             || History->State->GetDesc().Extent != Input.Texture->Desc.Extent
             || History->Visibility->GetDesc().Extent != Input.Texture->Desc.Extent
+            || View.PrevViewInfo.DeferredToonAOGeometry->GetDesc().Extent != Input.Texture->Desc.Extent
+            || History->SourceSettings != SourceSettings
             || History->FilterSettings != Settings || History->Threshold != Volume.IndirectOcclusionThreshold
             || History->TemporalWeight != TemporalWeight || History->ConfirmationSettings != ConfirmationSettings)
         {
             History = nullptr;
         }
+        UE_LOG(LogDeferredToonHistory, Verbose, TEXT("AO region=%d previous=%d valid=%d representative=%s"),
+            HistoryKey.bRegion, Previous != nullptr, History != nullptr, *Volume.GetStableSortPath());
         if (CVarToonShareAO.GetValueOnRenderThread() != 0)
         {
             for (const FSharedHardAO& Entry : Cache)
@@ -236,7 +255,7 @@ namespace
                     AO.Moments = Entry.Moments;
                     if (Entry.Next && View.ViewState && !View.bStatePrevViewInfoIsReadOnly)
                     {
-                        View.ViewState->PrevFrameViewInfo.DeferredToonAOHistories.Add(Volume.GetStableSortPath(), Entry.Next);
+                        View.ViewState->PrevFrameViewInfo.DeferredToonAOHistories.Add(HistoryKey, Entry.Next);
                     }
                     return Entry.Mask;
                 }
@@ -278,7 +297,8 @@ namespace
             Next->Threshold = Volume.IndirectOcclusionThreshold;
             Next->TemporalWeight = TemporalWeight;
             Next->ConfirmationSettings = ConfirmationSettings;
-            View.ViewState->PrevFrameViewInfo.DeferredToonAOHistories.Add(Volume.GetStableSortPath(), Next);
+            Next->SourceSettings = SourceSettings;
+            View.ViewState->PrevFrameViewInfo.DeferredToonAOHistories.Add(HistoryKey, Next);
             GraphBuilder.QueueTextureExtraction(State, &Next->State);
             GraphBuilder.QueueTextureExtraction(ConfirmedVisibility, &Next->Visibility);
         }
@@ -546,6 +566,8 @@ namespace
         const FScreenPassTextureViewport InputViewport(Input);
         const uint32 RequestedDebug = ResolveDebugView(Volume, Preview);
         const uint32 DebugView = IsDeferredToonOutlineDebug(RequestedDebug) ? 0u : RequestedDebug;
+		const auto HistoryKey = FDeferredToonHistoryKey::ForVolume(Volume,
+            RegionStyleIndex != 0u && CVarToonRegionSharedHistory.GetValueOnRenderThread() != 0);
 		FDeferredToonVolumePS::FParameters* PassParameters = GraphBuilder.AllocParameters<FDeferredToonVolumePS::FParameters>();
 		PassParameters->View = View.ViewUniformBuffer;
 		PassParameters->Input = GetScreenPassTextureViewportParameters(InputViewport);
@@ -643,7 +665,7 @@ namespace
                 && Volume.OutputMode == 4u && Volume.bOverrideIndirectSpecular && Volume.IndirectSpecularIntensity > 0.0f);
         FRDGTextureRef ReflectionFilteredColor = nullptr;
         const FRDGTextureRef ReflectionState = bNeedsStyledReflection
-            ? AddDeferredToonReflectionStabilizationPass(GraphBuilder, View, OriginalSceneColor, SceneTextures, Volume, ReflectionFilteredColor) : nullptr;
+            ? AddDeferredToonReflectionStabilizationPass(GraphBuilder, View, OriginalSceneColor, SceneTextures, Volume, HistoryKey, ReflectionFilteredColor) : nullptr;
         PassParameters->bReflectionStateAvailable = ReflectionState != nullptr;
         PassParameters->ReflectionStateTexture = ReflectionState ? ReflectionState : GSystemTextures.GetBlackDummy(GraphBuilder);
         PassParameters->ReflectionFilteredColorTexture = ReflectionFilteredColor ? ReflectionFilteredColor : GSystemTextures.GetBlackDummy(GraphBuilder);
@@ -674,7 +696,7 @@ namespace
         FDeferredToonAOTextures VolumeAO = SharedAO;
         if (SharedAO.Moments && NeedsHardAO(Volume, DebugView))
         {
-            HardMask = AddAOHardMask(GraphBuilder, View, Input, SceneTextures, Volume, VolumeAO, AOCache);
+            HardMask = AddAOHardMask(GraphBuilder, View, Input, SceneTextures, Volume, HistoryKey, VolumeAO, AOCache);
         }
         PassParameters->bFilteredAOAvailable = HardMask ? 1u : 0u;
         PassParameters->AOMaskTexture = HardMask ? HardMask : GSystemTextures.GetBlackDummy(GraphBuilder);

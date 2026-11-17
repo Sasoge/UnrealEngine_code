@@ -59,7 +59,7 @@ IMPLEMENT_GLOBAL_SHADER(FDeferredToonReflectionStabilizationPS,
 FRDGTextureRef AddDeferredToonReflectionStabilizationPass(FRDGBuilder& GraphBuilder,
     const FViewInfo& View, const FScreenPassTexture& Input,
     TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures,
-    const FDeferredToonVolumeSceneProxy& Volume, FRDGTextureRef& OutFilteredColor)
+    const FDeferredToonVolumeSceneProxy& Volume, const FDeferredToonHistoryKey& HistoryKey, FRDGTextureRef& OutFilteredColor)
 {
     OutFilteredColor = nullptr;
     const auto& Textures = View.GetSceneTextures();
@@ -75,15 +75,21 @@ FRDGTextureRef AddDeferredToonReflectionStabilizationPass(FRDGBuilder& GraphBuil
     const FVector4f TemporalSettings(Weight, Hysteresis, float(View.FinalPostProcessSettings.ReflectionMethod),
         float(View.FinalPostProcessSettings.DynamicGlobalIlluminationMethod));
     const int32 Source = ScreenSource ? ScreenSource->GetInt() : 0;
-    const auto* Previous = View.PrevViewInfo.DeferredToonReflectionHistories.Find(Volume.GetStableSortPath());
+    const bool bClassifier = Textures.ToonReflectionClassifier && HasBeenProduced(Textures.ToonReflectionClassifier);
+    const bool bEmissive = Textures.ToonEmissive && HasBeenProduced(Textures.ToonEmissive);
+    const uint32 ProviderFlags = (bClassifier ? 1u : 0u) | (bEmissive && Volume.bOnlyTaggedReflections ? 2u : 0u);
+    const auto* Previous = View.PrevViewInfo.DeferredToonReflectionHistories.Find(HistoryKey);
     const FDeferredToonReflectionHistory* History = Previous ? Previous->Get() : nullptr;
     if (View.bCameraCut || View.bPrevTransformsReset || !History || !History->State || !History->Geometry
         || History->ViewRect != Input.ViewRect || History->State->GetDesc().Extent != Input.Texture->Desc.Extent
+        || History->Geometry->GetDesc().Extent != Input.Texture->Desc.Extent || History->ProviderFlags != ProviderFlags
         || History->Settings != Settings || History->TemporalSettings != TemporalSettings || History->Source != Source
         || History->Style != Volume.ReflectionStyle)
     {
         History = nullptr;
     }
+    UE_LOG(LogDeferredToonHistory, Verbose, TEXT("Reflection region=%d previous=%d valid=%d representative=%s"),
+        HistoryKey.bRegion, Previous != nullptr, History != nullptr, *Volume.GetStableSortPath());
     const FRDGTextureRef Black = GSystemTextures.GetBlackDummy(GraphBuilder);
     auto* P = GraphBuilder.AllocParameters<FDeferredToonReflectionStabilizationPS::FParameters>();
     P->View = View.ViewUniformBuffer;
@@ -91,10 +97,10 @@ FRDGTextureRef AddDeferredToonReflectionStabilizationPass(FRDGBuilder& GraphBuil
     P->Input = GetScreenPassTextureViewportParameters(Viewport);
     P->SceneTextures = SceneTextures;
     P->IndirectSpecularTexture = Textures.ToonIndirectSpecular;
-    P->bReflectionClassifierAvailable = Textures.ToonReflectionClassifier && HasBeenProduced(Textures.ToonReflectionClassifier);
+    P->bReflectionClassifierAvailable = bClassifier;
     P->ReflectionClassifierTexture = P->bReflectionClassifierAvailable ? Textures.ToonReflectionClassifier : Black;
     P->ReflectionStyle = Volume.ReflectionStyle;
-    P->bEmissiveAvailable = Textures.ToonEmissive && HasBeenProduced(Textures.ToonEmissive);
+    P->bEmissiveAvailable = bEmissive;
     P->EmissiveTexture = P->bEmissiveAvailable ? Textures.ToonEmissive : Black;
     P->bOnlyTaggedReflections = Volume.bOnlyTaggedReflections;
     P->ReflectionDecalMaskTexture = Textures.ToonReflectionDecalMask && HasBeenProduced(Textures.ToonReflectionDecalMask)
@@ -132,7 +138,8 @@ FRDGTextureRef AddDeferredToonReflectionStabilizationPass(FRDGBuilder& GraphBuil
         Next->TemporalSettings = TemporalSettings;
         Next->Source = Source;
         Next->Style = Volume.ReflectionStyle;
-        View.ViewState->PrevFrameViewInfo.DeferredToonReflectionHistories.Add(Volume.GetStableSortPath(), Next);
+        Next->ProviderFlags = ProviderFlags;
+        View.ViewState->PrevFrameViewInfo.DeferredToonReflectionHistories.Add(HistoryKey, Next);
         GraphBuilder.QueueTextureExtraction(State, &Next->State);
         GraphBuilder.QueueTextureExtraction(Geometry, &Next->Geometry);
     }

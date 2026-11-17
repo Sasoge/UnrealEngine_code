@@ -8,6 +8,7 @@
 
 #include "SceneRendererInterface.h"
 #include "CoreMinimal.h"
+#include "PostProcess/DeferredToonHistory.h"
 #include "Containers/IndirectArray.h"
 #include "Containers/ArrayView.h"
 #include "Stats/Stats.h"
@@ -975,7 +976,7 @@ struct FGTAOTAAHistory
 	}
 };
 
-// [DeferredToon] One hard AO state per volume. Owned by previous-view info,
+// [DeferredToon] One hard AO state per region style or legacy component. Owned by previous-view info,
 // so disabled/removed volumes and unused views cannot retain stale histories.
 struct FDeferredToonAOHistory
 {
@@ -986,9 +987,10 @@ struct FDeferredToonAOHistory
     FIntRect ViewRect;
     FVector4f FilterSettings = FVector4f(0,0,0,0);
     float Threshold = 0;
+    FIntVector SourceSettings = FIntVector::ZeroValue;
 };
 
-// [DeferredToon] Per-view, per-volume reflection-image stabilization only.
+// [DeferredToon] Per-view, per-region-style or legacy component reflection state.
 struct FDeferredToonReflectionHistory
 {
     TRefCountPtr<IPooledRenderTarget> State; // scene-linear RGB + discrete band/accepted flag
@@ -998,6 +1000,7 @@ struct FDeferredToonReflectionHistory
     FVector4f TemporalSettings = FVector4f(0,0,0,0);
     int32 Source = 0;
     uint8 Style = 0;
+    uint32 ProviderFlags = 0;
 };
 
 // One outline history per view; no radiance is fed back into lighting.
@@ -1098,8 +1101,8 @@ struct FPreviousViewInfo
 	FScreenSpaceDenoiserHistory AmbientOcclusionHistory;
 
     TRefCountPtr<IPooledRenderTarget> DeferredToonAOGeometry;
-    TMap<FString, TSharedPtr<FDeferredToonAOHistory>> DeferredToonAOHistories;
-    TMap<FString, TSharedPtr<FDeferredToonReflectionHistory>> DeferredToonReflectionHistories;
+    TMap<FDeferredToonHistoryKey, TSharedPtr<FDeferredToonAOHistory>> DeferredToonAOHistories;
+    TMap<FDeferredToonHistoryKey, TSharedPtr<FDeferredToonReflectionHistory>> DeferredToonReflectionHistories;
     TSharedPtr<FDeferredToonOutlineHistory> DeferredToonOutlineHistory;
 
 	// History for GTAO
