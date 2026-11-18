@@ -66,15 +66,39 @@ for key, queues in samples.items():
             return f[category]
         medians[key][q] = {'samples':len(frames), **{k:statistics.median(value(f,k) for f in frames) for k in
             ('scene_queue_ms','ao_ms','ao_cleanup_ms','reflection_ms','shading_ms','outline_ms','toon_named_ms','tsr_ms','lumen_gi_ms','lumen_reflection_ms','post_ms')}}
+detail = 'r0-view-near' in medians
+if detail:
+    # The debug view bypasses shading. Inspect its colored coverage separately
+    # from GPU samples of the ordinary composed output.
+    from PIL import Image
+    import numpy as np
+    coverage = {}
+    for name in ('view-near', 'hold-near', 'cross-far', 'hold-far', 'return-near'):
+        with Image.open(out / (name + '.png')) as image:
+            red, green, blue = np.asarray(image.convert('RGB'), dtype=np.int16).transpose(2, 0, 1)
+        near = (green > red + 40) & (blue > red + 40)
+        far = (red > blue + 40) & (red > green + 20)
+        coverage[name] = {'near_fraction': float(near.mean()), 'far_fraction': float(far.mean())}
+        assert far.mean() > .01, (name, coverage[name])
+        if name in ('cross-far', 'hold-far'):
+            assert near.mean() < .001, (name, coverage[name])
+        else:
+            assert near.mean() > .001, (name, coverage[name])
+        del medians['r0-' + name]
+    (out / 'distance-coverage.json').write_text(json.dumps(coverage, indent=2))
 cases = sorted({p.split('-',1)[1] for p in medians})
 assert set(cases) in ({'baseline','no-ao','native-reflection','no-outline','volumes-off'},
                       {'reference','ao-cull','reflection-cull','optimized'},
-                      {'reference','ao-region'}), cases
+                      {'reference','ao-region'}, {'all-near','mixed','all-far'}), cases
 assert set(medians) == {f'r{r}-{c}' for r in range(3) for c in cases}, list(medians)
 for phase, queues in medians.items():
     assert set(queues) == {'Graphics','Compute'}, phase
     assert all(q['samples'] >= 4 for q in queues.values()), phase
     g = queues['Graphics']
+    if detail:
+        assert (g['ao_ms'] == 0) == phase.endswith('all-far'), phase
+        assert g['shading_ms'] > 0, phase
+        continue
     for category, absent in [('ao_ms', ('no-ao','volumes-off')), ('reflection_ms', ('native-reflection','volumes-off')),
                              ('outline_ms', ('no-outline','volumes-off'))]:
         case = phase.split('-',1)[1]

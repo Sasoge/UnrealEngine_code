@@ -12,7 +12,22 @@ p.add_argument('path',type=Path,help='Capture directory, or performance log with
 p.add_argument('--control',type=Path)
 p.add_argument('--perf',action='store_true')
 args=p.parse_args()
-if not args.perf:
+if not args.perf and (args.path / 'detail-preview-1.png').exists():
+    def image(name):
+        with Image.open(args.path / (name + '-1.png')) as im:
+            return np.asarray(im.convert('RGB'), dtype=np.int16)
+    near, mixed, far = (image(n) for n in ('all-near', 'mixed', 'all-far'))
+    assert np.array_equal(far, image('strength-zero')), 'All-far must neutralize hard AO'
+    red, green, blue = image('detail-preview').transpose(2, 0, 1)
+    different = np.any(near != far, axis=2)
+    for name, expected, mask in (
+        ('near', near, (green > red + 40) & (blue > red + 40)),
+        ('far', far, (red > blue + 40) & (red > green + 20)),
+    ):
+        assert (mask & different).sum() > 100, 'Empty ' + name + ' control'
+        assert np.array_equal(mixed[mask], expected[mask]), name
+        print(f'{name}: {mask.sum()} pixels match; {(mask & different).sum()} have a visible AO difference')
+elif not args.perf:
     root=args.path
     def read(path):return np.asarray(Image.open(path).convert('RGB')).astype(np.int16)
     result={}

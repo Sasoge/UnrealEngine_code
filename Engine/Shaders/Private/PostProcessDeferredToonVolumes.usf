@@ -775,10 +775,12 @@ void EvaluateToonVolume(
 	const float SurfaceMask = max(saturate(dot(GBufferData.WorldNormal, GBufferData.WorldNormal)),
         (OutputMode == 4u && bAdjustEmissive) ? 1.0f : 0.0f);
     float Coverage = saturate(BoxWeight * FalloffWeight * BlendWeight);
+    bool FarRegion = false;
     if (RegionStyleIndex != 0u)
     {
         const float2 Region = RegionSelectionTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rg;
-        Coverage = uint(Region.r + 0.5f) == RegionStyleIndex ? Region.g : 0.0f;
+        Coverage = uint(Region.r + 0.5f) == RegionStyleIndex ? abs(Region.g) : 0.0f;
+        FarRegion = Region.g < 0.0f;
     }
 	const float Weight = Coverage * SurfaceMask;
 
@@ -811,7 +813,8 @@ void EvaluateToonVolume(
     const float4 LumenBeforeShortAO = Cached.Lumen;
     const bool bValidLumenShortAO = bValidIndirect && bLumenShortAOAvailable != 0u && LumenBeforeShortAO.a >= 0.0f; // [DeferredToon]
     FDeferredToonOcclusion Occlusion = ResolveDeferredToonOcclusion(SkyBeforeAO, LumenBeforeShortAO, bValidIndirect); // [DeferredToon]
-    if (bFilteredAOAvailable != 0u && Occlusion.Source != 0u)
+    if (FarRegion) { Occlusion.HardVisibility = 1.0f; }
+    else if (bFilteredAOAvailable != 0u && Occlusion.Source != 0u)
     {
         Occlusion.HardVisibility = SampleVolumeAOMaskTexture(UV, 0).r;
     }
@@ -1257,7 +1260,7 @@ void EvaluateToonVolume(
             // Negative is unavailable; zero is a valid unlit/unoccluded band endpoint.
             const bool Grade = ValidSurface && OutputMode == 4u;
             const float AOStrength = Occlusion.Source == 1u ? LumenShortRangeAOStrength : SkyOcclusionStrength;
-            const bool AOActive = bHardIndirectOcclusion != 0u && AOStrength > 0.0f && Occlusion.Source != 0u
+            const bool AOActive = !FarRegion && bHardIndirectOcclusion != 0u && AOStrength > 0.0f && Occlusion.Source != 0u
                 && ((Occlusion.Source == 1u && bOverrideLumenShortRangeAO != 0u) || (Occlusion.Source == 2u && bOverrideSkyOcclusion != 0u));
             OutOutlineLayers = float4(
                 Grade && bStyleSpecular && DirectSpecularIntensity > 0.0f && MaterialAOAttenuation > 0.0f
@@ -1288,7 +1291,7 @@ uint RegionQuadShadingMask(float2 PixelPosition)
     {
         const uint2 Pixel = clamp(Quad + uint2(Lane & 1u, Lane >> 1u), Input_ViewportMin, Input_ViewportMax - 1u);
         const float2 Selection = RegionSelectionTexture.Load(int3(Pixel, 0)).rg;
-        Styles[Lane] = Selection.g > 0.0f ? uint(Selection.r + 0.5f) : 0u;
+        Styles[Lane] = Selection.g != 0.0f ? uint(Selection.r + 0.5f) : 0u;
     }
     uint Mask = 0u;
 #if TOON_BATCHED_VOLUMES

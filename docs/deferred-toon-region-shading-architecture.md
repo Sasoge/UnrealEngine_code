@@ -249,3 +249,32 @@ tile 原点按缓冲绝对像素的 16 倍数对齐，保持 2×2 导数 quad；
 - SM6 证据：`Project/test/Saved/Automation/ToonRegionHistory-sm6-220451/history-check.json`，日志 `region-history-sm6.log`；SM5：`ToonRegionHistory-sm5-220841/history-check.json`，日志 `region-history-sm5.log`。每次保存四张正常输出截图用于检查实际着色生效。
 - **验证口径是 CPU 历史查找/兼容性及实际 GPU 路径正常运行**；没有修改滤波 Shader，不把这些记录当作逐像素历史接受率、城市时域画质或 FPS 的完整验收。多视口、世界分区加载、城市移动画质仍需后续场景验证。
 - 未保存用户关卡/材质，未使用 Computer Use。启动时既有的两条 `Condition failed` 和三个城市材质警告与前一阶段日志一致；临时夹具阶段没有新增 Shader 或 Python 错误。
+
+### 区域距离分档（第一版，二分 AO）
+
+在盒体的组合方式中选择「区域划分（合并同风格）」。同一条街的多个盒体可以共用一个风格资产。以下控制台设置可用于试调，距离单位为厘米。
+
+```text
+r.Toon.DeferredVolumes.RegionDetailDistance 3000
+r.Toon.DeferredVolumes.RegionDetailHysteresis 300
+r.Toon.DeferredVolumes.RegionDetailDebug 1
+```
+
+- 距离默认 0，所有区域沿用原有细节。设为 3000 后，按每个相机到每个有向盒最近点的距离判档，盒内距离为 0。首次可见或切镜时使用 3000；已处于近档时超过 3300 才切远，远档回到 2700 以内切近。多个视图独立保留各自的上帧状态。
+- 正常输出下打开预览，青色为近区、橙色为远区、黑色为区域外。将 RegionDetailDebug 设为 0 回到正常画面。预览仅在有可见区域的视图中激活。普通叠加盒体沿用原行为。
+- 在风格合并之前逐盒判断。原有优先级决定重叠处的风格；同风格重叠时任一有效近区覆盖即可保留细节。归属纹理 G 的绝对值仍为覆盖权重，负值标记远档，颜色、轮廓归属及组数继续使用原有风格编号。
+- 远区把独立二分 AO 的可见度置为 1，并停用相应的 AO 色块描边。材质 AO、直接漫反射、高光、间接光分档和环境反射维持各自设置。该开关控制盒体滤波及合成；UE 原生 Lumen/天光仍按场景设置运行。
+- AO 工作矩形仅合并需要二分 AO 的近区和普通叠加盒体。某风格全远时跳过其二分历史掩码，全视图均无需求时跳过所有盒体 AO 阶段。近档矩形若覆盖全屏，仍需承担近区滤波的代价。相机进出档位是整盒切换，大盒边缘可能看见一次明暗变化。
+
+#### 城市场景验证
+
+在 Level_Day 的离屏 PIE 中，临时将两个街区设为同一风格。RTX 4060 Laptop，SM6 / D3D12，1920×1080 输出、TSR 67%。表中为三轮 ProfileGPU 的盒体 AO 阶段 GPU 耗时中位数，单位 ms。
+
+| 近区盒形 | 全近 | 一近一远 | 全远 |
+|---|---:|---:|---:|
+| 高盒体、保守投影范围大 | 1.449 | 1.447 | 0 |
+| 紧凑街区 | 1.533 | 0.995 | 0 |
+
+测量入口为 `profile_city_layers_editor.py -regiondetailperf`（附加 `-compactregion` 切换布局）和 `analyze_city_layers.py`。SM6 和 SM5 城市预览均检查了移出、折返和重新进入。固定非 Lumen 对照片用 `verify_ao_coverage_editor.py -regiondetailcheck` 生成，用 `check_ao_coverage.py` 检查。SM6 混合画面中，20536 个近区像素等于完整 AO 参考，6871 个远区像素等于无二分 AO 参考。两个区域分别有 9037 和 3620 个像素在两种参考之间可见地不同。验证只修改临时 PIE 场景。
+
+本轮原始记录在 `Project/test/Saved/Logs/RegionDetailCityFinal.log`、`RegionDetailCityCompact.log`、`RegionDetailCitySM5.log` 和 `RegionDetailParity.log`。

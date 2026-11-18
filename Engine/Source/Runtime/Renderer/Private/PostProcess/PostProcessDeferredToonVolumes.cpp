@@ -581,7 +581,7 @@ namespace
         const DeferredToonDebugPreview::FState& Preview,
         TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures,
         FRDGTextureRef* OutlineFeatures, uint32 OutlineOwnerIndex, FRDGTextureRef* OutlineLayers, FRDGTextureRef* OutlineTexture,
-        FRDGTextureRef RegionSelection, uint32 RegionStyleIndex)
+        FRDGTextureRef RegionSelection, uint32 RegionStyleIndex, bool bFarOnly)
     {
         const FScreenPassTextureViewport InputViewport(Input);
         const uint32 RequestedDebug = ResolveDebugView(Volume, Preview);
@@ -714,7 +714,7 @@ namespace
         PassParameters->IndirectOcclusionThreshold = Volume.IndirectOcclusionThreshold;
         FRDGTextureRef HardMask = nullptr;
         FDeferredToonAOTextures VolumeAO = SharedAO;
-        if (SharedAO.Moments && NeedsHardAO(Volume, DebugView))
+        if (!bFarOnly && SharedAO.Moments && NeedsHardAO(Volume, DebugView))
         {
             HardMask = AddAOHardMask(GraphBuilder, View, Input, SceneTextures, Volume, HistoryKey, VolumeAO, AOCache);
         }
@@ -926,6 +926,7 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
     // Preserve every original box before shared-style representatives replace them.
     const TArray<FDeferredToonVolumeSceneProxy*> AOCoverageVolumes = Volumes;
     FDeferredToonRegionPlan RegionPlan = BuildDeferredToonRegionPlan(Volumes, bAllowRegions);
+    ClassifyDeferredToonRegionDetail(RegionPlan, Volumes, View);
     Volumes = RegionPlan.ShadingVolumes;
     uint32 OutlineDebug = 0;
     bool bOtherDebug = false;
@@ -967,6 +968,10 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
 	// [DeferredToon] Resolve once, not once per box, to avoid repeated residual subtraction.
 	const FScreenPassTexture OriginalSceneColor = FScreenPassTexture::CopyFromSlice(GraphBuilder, Inputs.SceneColor);
     FRDGTextureRef RegionSelection = AddDeferredToonRegionSelection(GraphBuilder, View, OriginalSceneColor, RegionPlan);
+    if (RegionSelection && IsDeferredToonRegionDetailPreviewEnabled())
+    {
+        return DrawDeferredToonRegionDetail(GraphBuilder, View, OriginalSceneColor, RegionSelection);
+    }
     FIntRect AOCoverage = OriginalSceneColor.ViewRect;
     if (bAllowRegions && CVarToonAORegionCull.GetValueOnRenderThread() != 0)
     {
@@ -974,7 +979,7 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
         bool bAny = false;
         for (const auto* Volume : AOCoverageVolumes)
         {
-            if (!NeedsHardAO(*Volume, 0u)) { continue; }
+            if (RegionPlan.FarRegions.Contains(Volume) || !NeedsHardAO(*Volume, 0u)) { continue; }
             const FBox& Bounds = Volume->GetWorldBounds();
             const double MaxCoordinate = FMath::Max(Bounds.Min.GetAbsMax(), Bounds.Max.GetAbsMax());
             const FBox ConservativeBounds = Bounds.IsValid ? Bounds.ExpandBy(FMath::Max(1.0, MaxCoordinate * 2e-6)) : Bounds;
@@ -989,9 +994,10 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
     }
     // Shared continuous filtering is independent of a box's threshold/palette.
     FDeferredToonAOTextures SharedAO;
-    for (const FDeferredToonVolumeSceneProxy* Volume : Volumes)
+    for (int32 Index = 0; Index < Volumes.Num(); ++Index)
     {
-        if (Volume && NeedsHardAO(*Volume, IsDeferredToonOutlineDebug(ResolveDebugView(*Volume, Preview)) ? 0u : ResolveDebugView(*Volume, Preview)))
+        const auto* Volume = Volumes[Index];
+        if (!RegionPlan.FarOnlyStyles.Contains(RegionPlan.StyleIndices[Index]) && Volume && NeedsHardAO(*Volume, IsDeferredToonOutlineDebug(ResolveDebugView(*Volume, Preview)) ? 0u : ResolveDebugView(*Volume, Preview)))
         {
             SharedAO = AddAOFilter(GraphBuilder, View, OriginalSceneColor, Inputs.SceneTextures, AOCoverage);
             if (SharedAO.Geometry && View.ViewState && !View.bStatePrevViewInfoIsReadOnly
@@ -1016,7 +1022,7 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
             Parameters.Add(PrepareVolume(GraphBuilder, View, BatchInput, OriginalSceneColor, *Volumes[Index], SharedAO, AOCache,
                 Preview, Inputs.SceneTextures, bOutlineNeeded ? &OutlineFeatures : nullptr, uint32(Index + 1),
                 bOutlineLayers ? &OutlineLayers : nullptr, bOutlineLayers ? &OutlineTexture : nullptr,
-                RegionSelection, RegionPlan.StyleIndices[Index]));
+                RegionSelection, RegionPlan.StyleIndices[Index], RegionPlan.FarOnlyStyles.Contains(RegionPlan.StyleIndices[Index])));
         }
         Current = DrawVolumes(GraphBuilder, View, BatchInput, Parameters, bBatch && Parameters.Num() > 1,
             bOutlineNeeded ? &OutlineFeatures : nullptr, bOutlineLayers ? &OutlineLayers : nullptr, bOutlineLayers ? &OutlineTexture : nullptr);

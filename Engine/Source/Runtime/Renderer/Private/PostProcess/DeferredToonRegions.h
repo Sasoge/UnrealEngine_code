@@ -14,9 +14,16 @@ struct FDeferredToonRegionPlan
     TArray<uint32> StyleIndices; // 0 = ordinary overlay, otherwise one-based shading index.
     TArray<FVector4f> RegionRows;
     TArray<FVector4f> RegionBounds; // Conservative absolute-world min/max, two rows per region.
+    TSet<const FDeferredToonVolumeSceneProxy*> FarRegions;
+    TSet<uint32> FarOnlyStyles;
     uint32 LayoutHash = 0;
 };
 
 FDeferredToonRegionPlan BuildDeferredToonRegionPlan(TConstArrayView<FDeferredToonVolumeSceneProxy*> Volumes, bool bAllowRegions);
+void ClassifyDeferredToonRegionDetail(FDeferredToonRegionPlan& Plan, TConstArrayView<FDeferredToonVolumeSceneProxy*> Volumes,
+    const FViewInfo& View);
+bool IsDeferredToonRegionDetailPreviewEnabled();
+FScreenPassTextureSlice DrawDeferredToonRegionDetail(FRDGBuilder& GraphBuilder, const FViewInfo& View,
+    const FScreenPassTexture& Input, FRDGTextureRef Selection);
 FRDGTextureRef AddDeferredToonRegionSelection(FRDGBuilder& GraphBuilder, const FViewInfo& View,
     const FScreenPassTexture& Input, const FDeferredToonRegionPlan& Plan);

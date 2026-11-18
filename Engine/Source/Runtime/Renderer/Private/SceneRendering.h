@@ -1101,6 +1101,7 @@ struct FPreviousViewInfo
 	// History for the ambient occlusion
 	FScreenSpaceDenoiserHistory AmbientOcclusionHistory;
 
+    TMap<FObjectKey, bool> DeferredToonRegionFarState;
     TRefCountPtr<IPooledRenderTarget> DeferredToonAOGeometry;
     TMap<FDeferredToonHistoryKey, TSharedPtr<FDeferredToonAOHistory>> DeferredToonAOHistories;
     TMap<FDeferredToonHistoryKey, TSharedPtr<FDeferredToonReflectionHistory>> DeferredToonReflectionHistories;

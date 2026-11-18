@@ -32,6 +32,9 @@ cases = ['partial','two-regions','overlay','feather','rotated','full','debug','d
 phases = [(case,cull) for case in cases for cull in (0,1)]
 if perf: phases = [(f'r{r}-{case}',c) for r in range(3) for case in ('partial','full') for c in ((0,1) if r%2==0 else (1,0))]
 if motion: phases = [(case,cull) for cull in (0,1) for case in ('start','move-box','cut-after-box','move-camera','recovered')]
+detail_check = '-regiondetailcheck' in flags
+if detail_check:
+    phases = [(name, 1) for name in ('all-near', 'mixed', 'all-far', 'strength-zero', 'detail-preview')]
 active=[]
 
 def configure_case(case, cull):
@@ -40,8 +43,9 @@ def configure_case(case, cull):
         pc.player_camera_manager.set_game_camera_cut_this_frame()
         return
     if case in ('move-box','move-camera','recovered'): return
-    setup(2 if case == 'two-regions' else 1, overlay=case == 'overlay')
-    active = sorted(game_volumes, key=lambda c:c.get_path_name())[:2 if case=='two-regions' else 1]
+    count = 2 if detail_check or case == 'two-regions' else 1
+    setup(count, overlay=case == 'overlay')
+    active = sorted(game_volumes, key=lambda c:c.get_path_name())[:count]
     for i,c in enumerate(active):
         c.set_blend_weight(1.)
         c.set_world_location(unreal.Vector(-220 if i==0 else 500,0,40),False,False)
@@ -55,9 +59,19 @@ def configure_case(case, cull):
     for key,val in dict(output_mode=unreal.DeferredToonVolumeOutputMode.DIRECT_LIGHT_GRADE,
         enable_outline=False, other_lighting_weight=0., override_indirect_specular=True,
         indirect_specular_intensity=0., indirect_occlusion_mode=unreal.DeferredToonIndirectOcclusionMode.HARD_TWO_TONE,
-        indirect_occlusion_threshold=.8, indirect_occlusion_strength=0. if case=='disabled' else 1.).items():
+        indirect_occlusion_threshold=.8, indirect_occlusion_strength=0. if case in ('disabled','strength-zero') else 1.).items():
         p.set_editor_property(key,val)
     p.notify_shading_changed()
+    if detail_check:
+        distances = []
+        for c in active:
+            delta = position - c.get_world_location()
+            distances.append(sum(max(abs(d) - e, 0.)**2 for d,e in zip((delta.x,delta.y,delta.z),(180,250,90)))**.5)
+        assert abs(distances[0] - distances[1]) > 1
+        distance = sum(distances)*.5 if case in ('mixed','detail-preview') else 1. if case == 'all-far' else 0.
+        cmd('r.Toon.DeferredVolumes.RegionDetailDistance ' + str(distance))
+        cmd('r.Toon.DeferredVolumes.RegionDetailHysteresis 0')
+        cmd('r.Toon.DeferredVolumes.RegionDetailDebug ' + str(int(case == 'detail-preview')))
     debug(51 if case == 'debug' else 0)
     cmd('r.Toon.DeferredVolumes.AORegionCull '+str(0 if control else cull))
     cmd('r.Toon.DeferredVolumes.AOHysteresis '+('0' if case=='no-history' else '.04'))
@@ -94,7 +108,10 @@ def tick(dt):
             # Moving a box exposes previously uncomputed pixels. Their cold
             # hysteresis state need not equal an always-fullscreen warm state.
             # Compare equal history initialization after the cut, and camera motion.
-            (out/'pairs.json').write_text(json.dumps(cases if not motion else ['start','cut-after-box','move-camera','recovered']),encoding='utf-8')
+            if detail_check:
+                unreal.log('REGION_DETAIL_IMAGES: ' + str(out))
+            else:
+                (out/'pairs.json').write_text(json.dumps(cases if not motion else ['start','cut-after-box','move-camera','recovered']),encoding='utf-8')
             unreal.log('AO_COVERAGE_PASS: all phases rendered; no assets saved')
             finish(True,'AO coverage complete');return
         name,cull=phases[phase]

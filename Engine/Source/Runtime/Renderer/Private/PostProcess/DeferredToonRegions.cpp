@@ -13,6 +13,13 @@ namespace
         TEXT("0: full region scan; 1: tiled candidates for 8+ regions (default); 2: force tiles for comparison.\n")
         TEXT("Preserves region priority and coverage. Does not affect legacy overlays or MaxVisible."), ECVF_RenderThreadSafe);
 
+    TAutoConsoleVariable<float> CVarRegionDetailDistance(TEXT("r.Toon.DeferredVolumes.RegionDetailDistance"), 0.f,
+        TEXT("Distance in cm to the nearest point on a region box for hard AO detail. 0 disables distance LOD."), ECVF_RenderThreadSafe);
+    TAutoConsoleVariable<float> CVarRegionDetailHysteresis(TEXT("r.Toon.DeferredVolumes.RegionDetailHysteresis"), 300.f,
+        TEXT("Half width in cm of the hard AO near/far switching interval."), ECVF_RenderThreadSafe);
+    TAutoConsoleVariable<int32> CVarRegionDetailDebug(TEXT("r.Toon.DeferredVolumes.RegionDetailDebug"), 0,
+        TEXT("Preview region ownership in normal output: cyan near, orange far, black outside."), ECVF_RenderThreadSafe);
+
     class FDeferredToonRegionTilesCS : public FGlobalShader
     {
     public:
@@ -68,6 +75,80 @@ namespace
         END_SHADER_PARAMETER_STRUCT()
     };
     IMPLEMENT_GLOBAL_SHADER(FDeferredToonRegionPS, "/Engine/Private/DeferredToonRegions.usf", "MainPS", SF_Pixel);
+    class FDeferredToonRegionDetailPS : public FGlobalShader
+    {
+    public:
+        DECLARE_GLOBAL_SHADER(FDeferredToonRegionDetailPS);
+        SHADER_USE_PARAMETER_STRUCT(FDeferredToonRegionDetailPS, FGlobalShader);
+        static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+        {
+            return FDeferredToonRegionPS::ShouldCompilePermutation(Parameters);
+        }
+        BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+            SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
+            SHADER_PARAMETER_RDG_TEXTURE(Texture2D, DetailSelection)
+            RENDER_TARGET_BINDING_SLOTS()
+        END_SHADER_PARAMETER_STRUCT()
+    };
+    IMPLEMENT_GLOBAL_SHADER(FDeferredToonRegionDetailPS, "/Engine/Private/DeferredToonRegions.usf", "DetailPS", SF_Pixel);
+}
+
+bool IsDeferredToonRegionDetailPreviewEnabled()
+{
+    return CVarRegionDetailDebug.GetValueOnRenderThread() != 0;
+}
+
+FScreenPassTextureSlice DrawDeferredToonRegionDetail(FRDGBuilder& GraphBuilder, const FViewInfo& View,
+    const FScreenPassTexture& Input, FRDGTextureRef Selection)
+{
+    const auto Output = FScreenPassRenderTarget::CreateFromInput(GraphBuilder, Input, View.GetOverwriteLoadAction(), TEXT("DeferredToon.RegionDetail"));
+    auto* P = GraphBuilder.AllocParameters<FDeferredToonRegionDetailPS::FParameters>();
+    P->View = View.ViewUniformBuffer;
+    P->DetailSelection = Selection;
+    P->RenderTargets[0] = Output.GetRenderTargetBinding();
+    TShaderMapRef<FDeferredToonRegionDetailPS> Shader(View.ShaderMap);
+    const FScreenPassTextureViewport Viewport(Input);
+    AddDrawScreenPass(GraphBuilder, RDG_EVENT_NAME("DeferredToon Region Detail Preview"), View, Viewport, Viewport, Shader, P);
+    return FScreenPassTextureSlice::CreateFromScreenPassTexture(GraphBuilder, FScreenPassTexture(Output));
+}
+
+void ClassifyDeferredToonRegionDetail(FDeferredToonRegionPlan& Plan, TConstArrayView<FDeferredToonVolumeSceneProxy*> Volumes,
+    const FViewInfo& View)
+{
+    const double Distance = CVarRegionDetailDistance.GetValueOnRenderThread();
+    if (Distance <= 0 || Plan.RegionRows.IsEmpty()) { return; }
+    const double Margin = FMath::Clamp(double(CVarRegionDetailHysteresis.GetValueOnRenderThread()), 0., Distance);
+    const FVector Origin = View.ViewMatrices.GetViewOrigin();
+    TMap<FObjectKey, bool> NewState;
+    TSet<uint32> NearStyles;
+    int32 Offset = 5;
+    for (const auto* Volume : Volumes)
+    {
+        if (!Volume->bRegionComposition) { continue; }
+        const FTransform& Transform = Volume->GetWorldTransform();
+        const FVector Extent = Volume->LocalBoxExtent * Transform.GetScale3D().GetAbs();
+        const FVector Local = Transform.InverseTransformPositionNoScale(Origin);
+        const double DistanceSq = FBox(-Extent, Extent).ComputeSquaredDistanceToPoint(Local);
+        const bool* Previous = View.bCameraCut ? nullptr : View.PrevViewInfo.DeferredToonRegionFarState.Find(Volume->DebugPreviewKey);
+        const double Threshold = Previous ? (*Previous ? Distance - Margin : Distance + Margin) : Distance;
+        const bool bFar = DistanceSq > FMath::Square(Threshold);
+        NewState.Add(Volume->DebugPreviewKey, bFar);
+        FVector4f& Flags = Plan.RegionRows[Offset];
+        Flags.Z = bFar ? 1.f : 0.f;
+        const uint32 Style = uint32(Flags.X);
+        if (bFar)
+        {
+            Plan.FarRegions.Add(Volume);
+            Plan.FarOnlyStyles.Add(Style);
+        }
+        else { NearStyles.Add(Style); }
+        Offset += RegionStride;
+    }
+    for (uint32 Style : NearStyles) { Plan.FarOnlyStyles.Remove(Style); }
+    if (View.ViewState && !View.bStatePrevViewInfoIsReadOnly)
+    {
+        View.ViewState->PrevFrameViewInfo.DeferredToonRegionFarState = MoveTemp(NewState);
+    }
 }
 
 FDeferredToonRegionPlan BuildDeferredToonRegionPlan(TConstArrayView<FDeferredToonVolumeSceneProxy*> Volumes, bool bAllowRegions)
