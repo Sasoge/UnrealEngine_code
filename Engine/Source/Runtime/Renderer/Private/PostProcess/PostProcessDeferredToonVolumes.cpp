@@ -2,6 +2,7 @@
 #include "PostProcess/DeferredToonOutline.h"
 #include "PostProcess/DeferredToonReflectionStabilization.h"
 #include "PostProcess/DeferredToonRegions.h"
+#include "PostProcess/DeferredToonAOViewport.h"
 
 #include "DeferredToonVolumeSceneProxy.h"
 #include "DeferredToonDebugViews.h"
@@ -33,6 +34,8 @@ namespace
         TEXT("Combine consecutive volumes in one ordered SM6 shading pass. SM5 keeps legacy draws. 0 disables batching for comparison."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonBatchSize(TEXT("r.Toon.DeferredVolumes.BatchSize"), 4,
         TEXT("Maximum volumes per shading draw (2-4, default 4). Larger batches reduce draws but can increase shader register pressure."), ECVF_RenderThreadSafe);
+    TAutoConsoleVariable<int32> CVarToonAORegionCull(TEXT("r.Toon.DeferredVolumes.AORegionCull"), 1,
+        TEXT("Restrict AO filtering to the union of AO volume screen bounds with filter/history guards. Fullscreen diagnostics and uncertain projections retain full coverage. 0 is the fullscreen reference."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonShareAO(TEXT("r.Toon.DeferredVolumes.ShareAO"), 1,
         TEXT("Reuse hard AO for equal settings AND compatible temporal history. 0 keeps separate evaluation."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonCullVolumes(TEXT("r.Toon.DeferredVolumes.CullVolumes"), 1,
@@ -120,6 +123,9 @@ namespace
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, AOHistoryGeometryTexture)
             SHADER_PARAMETER(uint32, bAOHistoryValid)
             SHADER_PARAMETER(uint32, bAOIdentityCull)
+            SHADER_PARAMETER(uint32, bAORectCull)
+            SHADER_PARAMETER(FVector4f, AOComputeRect)
+            SHADER_PARAMETER(FVector4f, AOHistoryValidRect)
             SHADER_PARAMETER(float, AOHysteresis)
             SHADER_PARAMETER(float, AOTemporalWeight)
             SHADER_PARAMETER(uint32, AODarkConfirmationFrames)
@@ -136,6 +142,7 @@ namespace
     {
         FRDGTextureRef Geometry = nullptr;
         FRDGTextureRef Moments = nullptr;
+        DeferredToonAOViewport::FWorkRects WorkRects;
     };
 
     static FRDGTextureRef AddAOStage(FRDGBuilder& GraphBuilder, const FViewInfo& View,
@@ -160,6 +167,11 @@ namespace
         P->AOMomentsTexture = AO.Moments ? AO.Moments : Black;
         P->AOMaskTexture = Mask ? Mask : Black;
         P->bAOHistoryValid = History != nullptr;
+        const FIntRect ComputeRect = AO.WorkRects.ForStage(Stage, Direction, Input.ViewRect);
+        const auto RectVector = [](const FIntRect& Rect) { return FVector4f(Rect.Min.X, Rect.Min.Y, Rect.Max.X, Rect.Max.Y); };
+        P->bAORectCull = ComputeRect != Input.ViewRect;
+        P->AOComputeRect = RectVector(ComputeRect);
+        P->AOHistoryValidRect = RectVector(History ? History->ValidRect : Input.ViewRect);
         P->bAOIdentityCull = CVarDeferredToonAOIdentityCull.GetValueOnRenderThread() != 0;
         P->AODarkConfirmationFrames = FMath::Clamp(CVarDeferredToonAODarkConfirmationFrames.GetValueOnRenderThread(), 1, 8);
         P->AOMinDarkSupport = FMath::Clamp(CVarDeferredToonAOMinDarkSupport.GetValueOnRenderThread(), 0, 9);
@@ -187,9 +199,11 @@ namespace
     }
 
     static FDeferredToonAOTextures AddAOFilter(FRDGBuilder& GraphBuilder, const FViewInfo& View,
-        const FScreenPassTexture& Input, TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures)
+        const FScreenPassTexture& Input, TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures, const FIntRect& Coverage)
     {
         FDeferredToonAOTextures AO;
+        AO.WorkRects = DeferredToonAOViewport::FWorkRects(Coverage, Input.ViewRect,
+            FMath::CeilToInt(FMath::Clamp(CVarDeferredToonAOFilterRadius.GetValueOnRenderThread(), 0.0f, 8.0f)));
         const auto& Textures = View.GetSceneTextures();
         if (CVarDeferredToonAOFilterRadius.GetValueOnRenderThread() <= 0 || !Textures.ToonIndirectDiffuse
             || !HasBeenProduced(Textures.ToonIndirectDiffuse)) { return AO; }
@@ -298,6 +312,7 @@ namespace
         {
             Next = MakeShared<FDeferredToonAOHistory>();
             Next->ViewRect = Input.ViewRect;
+            Next->ValidRect = AO.WorkRects.Valid;
             Next->FilterSettings = Settings;
             Next->Threshold = Volume.IndirectOcclusionThreshold;
             Next->TemporalWeight = TemporalWeight;
@@ -908,6 +923,8 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
         const uint32 Debug = ResolveDebugView(*V, Preview);
         return Debug != 0u && !IsDeferredToonOutlineDebug(Debug);
     });
+    // Preserve every original box before shared-style representatives replace them.
+    const TArray<FDeferredToonVolumeSceneProxy*> AOCoverageVolumes = Volumes;
     FDeferredToonRegionPlan RegionPlan = BuildDeferredToonRegionPlan(Volumes, bAllowRegions);
     Volumes = RegionPlan.ShadingVolumes;
     uint32 OutlineDebug = 0;
@@ -950,13 +967,33 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
 	// [DeferredToon] Resolve once, not once per box, to avoid repeated residual subtraction.
 	const FScreenPassTexture OriginalSceneColor = FScreenPassTexture::CopyFromSlice(GraphBuilder, Inputs.SceneColor);
     FRDGTextureRef RegionSelection = AddDeferredToonRegionSelection(GraphBuilder, View, OriginalSceneColor, RegionPlan);
+    FIntRect AOCoverage = OriginalSceneColor.ViewRect;
+    if (bAllowRegions && CVarToonAORegionCull.GetValueOnRenderThread() != 0)
+    {
+        FIntRect Union(OriginalSceneColor.ViewRect.Max, OriginalSceneColor.ViewRect.Min);
+        bool bAny = false;
+        for (const auto* Volume : AOCoverageVolumes)
+        {
+            if (!NeedsHardAO(*Volume, 0u)) { continue; }
+            const FBox& Bounds = Volume->GetWorldBounds();
+            const double MaxCoordinate = FMath::Max(Bounds.Min.GetAbsMax(), Bounds.Max.GetAbsMax());
+            const FBox ConservativeBounds = Bounds.IsValid ? Bounds.ExpandBy(FMath::Max(1.0, MaxCoordinate * 2e-6)) : Bounds;
+            const FIntRect Rect = DeferredToonAOViewport::Project(ConservativeBounds,
+                View.ViewMatrices.GetViewProjectionMatrix(), OriginalSceneColor.ViewRect);
+            if (Rect.Area() <= 0) { continue; }
+            Union.Min.X = FMath::Min(Union.Min.X, Rect.Min.X); Union.Min.Y = FMath::Min(Union.Min.Y, Rect.Min.Y);
+            Union.Max.X = FMath::Max(Union.Max.X, Rect.Max.X); Union.Max.Y = FMath::Max(Union.Max.Y, Rect.Max.Y);
+            bAny = true;
+        }
+        if (bAny) { AOCoverage = Union; }
+    }
     // Shared continuous filtering is independent of a box's threshold/palette.
     FDeferredToonAOTextures SharedAO;
     for (const FDeferredToonVolumeSceneProxy* Volume : Volumes)
     {
         if (Volume && NeedsHardAO(*Volume, IsDeferredToonOutlineDebug(ResolveDebugView(*Volume, Preview)) ? 0u : ResolveDebugView(*Volume, Preview)))
         {
-            SharedAO = AddAOFilter(GraphBuilder, View, OriginalSceneColor, Inputs.SceneTextures);
+            SharedAO = AddAOFilter(GraphBuilder, View, OriginalSceneColor, Inputs.SceneTextures, AOCoverage);
             if (SharedAO.Geometry && View.ViewState && !View.bStatePrevViewInfoIsReadOnly
                 && CVarDeferredToonAOHysteresis.GetValueOnRenderThread() > 0)
             {

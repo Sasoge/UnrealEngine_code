@@ -26,6 +26,9 @@ uint AOMinDarkSupport;
 Texture2D AOCurrentVisibilityTexture;
 uint bAOHistoryValid;
 uint bAOIdentityCull;
+uint bAORectCull;
+float4 AOComputeRect;
+float4 AOHistoryValidRect;
 float AOHysteresis;
 
 bool Inside(float2 UV)
@@ -157,6 +160,9 @@ bool PreviousMask(float2 UV, float DeviceZ, float4 G, out float Mask, out float2
             const float2 TapUV = (Base + float2(X,Y) + 0.5f) * Input_ExtentInverse;
             const float Weight = (X == 0 ? 1-Fraction.x : Fraction.x) * (Y == 0 ? 1-Fraction.y : Fraction.y);
             if (Weight <= 1e-5f || !Inside(TapUV)) { continue; }
+            // Reject newly exposed coverage before reading any previous state.
+            const float2 TapPixel = Base + float2(X,Y);
+            if (any(TapPixel < AOHistoryValidRect.xy) || any(TapPixel >= AOHistoryValidRect.zw)) { continue; }
             const float4 Old = AOHistoryTexture.SampleLevel(GlobalPointClampedSampler, TapUV, 0);
             const float4 OldG = AOHistoryGeometryTexture.SampleLevel(GlobalPointClampedSampler, TapUV, 0);
             if (Old.a != G.a || OldG.a != G.a) { continue; }
@@ -190,6 +196,24 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
 )
 {
     const float2 UV = SvPosition.xy * Input_ExtentInverse;
+#if AO_FILTER_STAGE != 0
+    [branch] if (bAORectCull != 0 && (any(SvPosition.xy < AOComputeRect.xy) || any(SvPosition.xy >= AOComputeRect.zw)))
+    {
+        // Defined neutral writes retain full RT coverage without an extra clear.
+        // Geometry remains full-view; source=0 prevents cropped state reuse.
+#if AO_FILTER_STAGE == 1 || AO_FILTER_STAGE == 6
+        OutColor = float4(1,1,0,0);
+#elif AO_FILTER_STAGE == 5
+        OutColor = float4(1,0,2,0);
+#else
+        OutColor = 1;
+#endif
+#if AO_FILTER_STAGE == 5 || AO_FILTER_STAGE == 6
+        OutMoments = float4(1,1,0,0);
+#endif
+        return;
+    }
+#endif
 #if AO_FILTER_STAGE == 0
     float Visibility = 1;
     uint Source = 0;

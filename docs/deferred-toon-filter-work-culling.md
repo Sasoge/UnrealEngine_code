@@ -76,3 +76,7 @@
 - 上述目录均位于 `Project/test/Saved/Automation/`。每个平台 10 组、20 张主验证截图，相同序列位置与控制组**逐像素一致**，详见各主验证目录 `comparison.json`。检查器也通过非空 AO、贴花部分透明、有/无反射负对照。
 - Python 脚本语法检查及 `git diff --check` 通过。测试日志仍只有原先两条启动 `Condition failed`；城市启动的三个既有材质编译警告也与基线一致，没有新增本次滤波 Shader 或运行脚本错误。
 - 未保存用户关卡/材质，未启动 Computer Use，未增加组件界面参数。
+
+## 2026-11-18 后续
+
+连续 AO 滤波及历史处理已加入保守范围裁剪，见 [AO 范围裁剪记录](deferred-toon-ao-coverage-culling.md)。上文的全视图限制是本阶段基线，不代表后续实现；原尺寸 RT 和 Stage 0 全视图种子仍保留。

@@ -68,7 +68,8 @@ for key, queues in samples.items():
             ('scene_queue_ms','ao_ms','ao_cleanup_ms','reflection_ms','shading_ms','outline_ms','toon_named_ms','tsr_ms','lumen_gi_ms','lumen_reflection_ms','post_ms')}}
 cases = sorted({p.split('-',1)[1] for p in medians})
 assert set(cases) in ({'baseline','no-ao','native-reflection','no-outline','volumes-off'},
-                      {'reference','ao-cull','reflection-cull','optimized'}), cases
+                      {'reference','ao-cull','reflection-cull','optimized'},
+                      {'reference','ao-region'}), cases
 assert set(medians) == {f'r{r}-{c}' for r in range(3) for c in cases}, list(medians)
 for phase, queues in medians.items():
     assert set(queues) == {'Graphics','Compute'}, phase

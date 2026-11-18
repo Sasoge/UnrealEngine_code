@@ -4,6 +4,7 @@ Ordinary offscreen PIE draws, 1920x1080 output / TSR 67%. Three repeats of
 individual layer bypasses. Native lighting exports remain enabled even in
 the volumes-off case, so this is not an unmodified-engine comparison.
 Use -filterperf for paired AOIdentityCull / ReflectionReceiverCull measurements.
+Use -aocoverageperf for paired full-view / AO work-rectangle measurements.
 """
 from pathlib import Path
 import json
@@ -33,12 +34,17 @@ cases = ['baseline', 'no-ao', 'native-reflection', 'no-outline', 'volumes-off']
 filter_perf = '-filterperf' in unreal.SystemLibrary.get_command_line().lower()
 if filter_perf:
     cases = ['reference', 'ao-cull', 'reflection-cull', 'optimized']
+coverage_perf = '-aocoverageperf' in unreal.SystemLibrary.get_command_line().lower()
+if coverage_perf:
+    cases = ['reference', 'ao-region']
 phases = [(r, name) for r in range(3) for name in (cases if r % 2 == 0 else cases[::-1])]
 
 def cmd(value): unreal.SystemLibrary.execute_console_command(world, value, pc)
 
 def configure(name):
     cmd('r.Toon.DeferredVolumes ' + ('0' if name == 'volumes-off' else '1'))
+    if coverage_perf:
+        cmd('r.Toon.DeferredVolumes.AORegionCull ' + str(int(name == 'ao-region')))
     if filter_perf:
         cmd('r.Toon.DeferredVolumes.AOIdentityCull ' + str(int(name in ('ao-cull', 'optimized'))))
         cmd('r.Toon.DeferredVolumes.ReflectionReceiverCull ' + str(int(name in ('reflection-cull', 'optimized'))))

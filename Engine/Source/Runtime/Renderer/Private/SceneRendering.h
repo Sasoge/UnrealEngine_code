@@ -985,6 +985,7 @@ struct FDeferredToonAOHistory
     FVector2f ConfirmationSettings = FVector2f(0,0);
     float TemporalWeight = 0;
     FIntRect ViewRect;
+    FIntRect ValidRect; // Only these pixels contain reusable filtered state.
     FVector4f FilterSettings = FVector4f(0,0,0,0);
     float Threshold = 0;
     FIntVector SourceSettings = FIntVector::ZeroValue;
