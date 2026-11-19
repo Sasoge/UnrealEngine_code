@@ -95,7 +95,8 @@ float RegionWeight(uint Offset, float3 Position)
     return saturate(Box * RegionCurve(Offset, Box) * RegionData[Offset+5u].y);
 }
 
-void AccumulateRegion(uint Region, float3 World, float3 WorldDx, float3 WorldDy, inout float Winner, inout bool HasNear, inout float4 Coverage)
+void AccumulateRegion(uint Region, float3 World, float3 WorldDx, float3 WorldDy, inout float Winner, inout bool HasNear,
+    inout float4 Coverage, inout float HardWinnerWeight, inout float4 OtherHardCoverage)
 {
         uint Offset = Region * 10u;
         float4x4 Inverse = float4x4(RegionData[Offset], RegionData[Offset+1u], RegionData[Offset+2u], RegionData[Offset+3u]);
@@ -111,6 +112,14 @@ void AccumulateRegion(uint Region, float3 World, float3 WorldDx, float3 WorldDy,
             Winner = Style;
             HasNear = HasNear || RegionData[Offset+5u].z == 0.0;
             Coverage = max(Coverage, Weight);
+            if (RegionData[Offset+4u].w == 0)
+            {
+                HardWinnerWeight = max(HardWinnerWeight, max(max(Weight.x, Weight.y), max(Weight.z, Weight.w)));
+            }
+        }
+        else if (Winner != 0 && Style != Winner && RegionData[Offset+4u].w == 0)
+        {
+            OtherHardCoverage = max(OtherHardCoverage, Weight);
         }
 }
 
@@ -124,6 +133,8 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
     bool HasNear = false;
     float Winner = 0.0;
     float4 Coverage = 0.0;
+    float HardWinnerWeight = 0.0;
+    float4 OtherHardCoverage = 0.0;
     // Derivatives remain before divergent list traversal. Union coverage before
     // averaging, as in the reference full scan; do not antialias each box first.
 #if TOON_REGION_TILES
@@ -138,16 +149,20 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
         {
             uint Region = Word*32u + firstbitlow(Candidates);
             Candidates &= Candidates - 1u;
-            AccumulateRegion(Region, World, WorldDx, WorldDy, Winner, HasNear, Coverage);
+            AccumulateRegion(Region, World, WorldDx, WorldDy, Winner, HasNear, Coverage, HardWinnerWeight, OtherHardCoverage);
         }
     }
 #else
     [loop]
     for (uint Region = 0u; Region < RegionCount; ++Region)
     {
-        AccumulateRegion(Region, World, WorldDx, WorldDy, Winner, HasNear, Coverage);
+        AccumulateRegion(Region, World, WorldDx, WorldDy, Winner, HasNear, Coverage, HardWinnerWeight, OtherHardCoverage);
     }
 #endif
+    // A hard region boundary inside another hard region still covers the
+    // scene. Keep one priority-selected style and fill only its missing taps.
+    // Open edges, feathering and authored opacity retain their original blend.
+    Coverage += (Coverage == 0) * min(HardWinnerWeight, OtherHardCoverage);
     // Preserve union coverage in the magnitude. Its sign selects the AO detail
     // tier of the winning style without an extra render target or shading pass.
     OutSelection = DeviceZ > 0.0 ? float2(Winner, dot(Coverage, 0.25.xxxx) * (HasNear ? 1.0 : -1.0)) : 0.0;

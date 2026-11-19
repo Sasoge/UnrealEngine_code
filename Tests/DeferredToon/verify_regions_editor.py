@@ -121,6 +121,26 @@ phases = [
     ('feather-overlay',1,lambda:feather(True),False),
 ]
 
+def hard_overlap(count, front=0):
+    setup(count)
+    for i, c in enumerate(sorted(game_volumes, key=lambda c:c.get_path_name())[:count]):
+        c.set_blend_weight(1.)
+        c.set_shared_shading_profile(profiles[i if count == 2 else front])
+        profiles[i if count == 2 else front].set_editor_property('enable_outline', False)
+        profiles[i if count == 2 else front].notify_shading_changed()
+        c.set_priority(10 if i == front else 0)
+        if count == 2:
+            c.set_world_location(unreal.Vector(-1800 if i == 0 else 1800, 0, 0), False, False)
+            c.set_box_extent(unreal.Vector(2000, 4000, 4000))
+
+if '-regionseam' in unreal.SystemLibrary.get_command_line().lower():
+    phases = [
+        ('seam-blue', 1, lambda:hard_overlap(1, 0), False),
+        ('seam-red', 1, lambda:hard_overlap(1, 1), False),
+        ('seam-blue-front', 1, lambda:hard_overlap(2, 0), False),
+        ('seam-red-front', 1, lambda:hard_overlap(2, 1), False),
+    ]
+
 if '-regiontsr' in unreal.SystemLibrary.get_command_line().lower():
     def tsr_setup(touch):
         if touch: touching()

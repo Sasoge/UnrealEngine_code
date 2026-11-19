@@ -29,7 +29,25 @@ def difference(a, b, sample=0):
     return result
 
 
-if args.tsr:
+if (args.images / 'seam-blue-000.png').exists():
+    def read(name):
+        with Image.open(args.images / f'seam-{name}-000.png') as image:
+            return np.asarray(image.convert('RGB'))
+    blue, red = read('blue'), read('red')
+    distinct = np.any(blue != red, axis=2)
+    owners = []
+    for name in ('blue-front', 'red-front'):
+        pixels = read(name)
+        is_blue = np.all(pixels == blue, axis=2)
+        is_red = np.all(pixels == red, axis=2)
+        assert (is_blue & distinct).sum() > 1000 and (is_red & distinct).sum() > 1000
+        errors = int((~(is_blue | is_red)).sum())
+        results[name] = {'pixels_matching_neither_style': errors}
+        owners.append(is_blue)
+    assert np.sum(owners[0] != owners[1]) > 1000, 'Priority did not move the boundary'
+    print(results)
+    assert not any(v['pixels_matching_neither_style'] for v in results.values()), results
+elif args.tsr:
     # TSR sequences start at different jitter phases. Compare the shared-frame
     # result with the single-region reference, allowing reconstruction noise.
     pairs = [('tsr-single', 'tsr-touching', 0)] + [
