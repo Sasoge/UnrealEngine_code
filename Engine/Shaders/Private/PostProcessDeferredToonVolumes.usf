@@ -683,12 +683,17 @@ float3 RegionDirectColor(float3 Base, float4 Effective, float ArtisticShadow, bo
 
 // Group similar luminance samples before trimming. A one-pixel mortar line or
 // glint should not determine which colors can contribute to its own filter.
-uint FarDiffuseBand(float Luminance)
+float FarDiffuseBandPosition(float Luminance)
 {
-    return uint(floor(sqrt(saturate(Luminance / RegionFarFilter.y)) * 4.0f + 0.5f));
+    return sqrt(saturate(Luminance / RegionFarFilter.y)) * 4.0f;
 }
 
-float3 FilterFarRegion(float2 UV, float3 Center, FGBufferData Surface, float Depth, float RegionKey, out uint BandIndex)
+uint FarDiffuseBand(float Luminance)
+{
+    return uint(floor(FarDiffuseBandPosition(Luminance) + 0.5f));
+}
+
+float3 FilterFarRegion(float2 UV, float3 Center, FGBufferData Surface, float Depth, float RegionKey, out float BandPosition)
 {
     const float3 LumaWeights = float3(0.2126f, 0.7152f, 0.0722f);
     float3 Filtered = Center;
@@ -736,7 +741,7 @@ float3 FilterFarRegion(float2 UV, float3 Center, FGBufferData Surface, float Dep
     }
     // Keep the authored diffuse RGB, including highlights above the classification range.
     // The five bins guide detail filtering and ink; they are not output brightness levels.
-    BandIndex = FarDiffuseBand(dot(Filtered, LumaWeights));
+    BandPosition = FarDiffuseBandPosition(dot(Filtered, LumaWeights));
     return Filtered;
 }
 
@@ -1189,7 +1194,7 @@ void EvaluateToonVolume(
 		// [DeferredToon] Retain whole-scene tint as an explicit auxiliary policy.
 		// Diffuse reconstruction no longer multiplies material BaseColor twice.
 		float3 OutputColor = SceneColor.rgb;
-        uint FarBandIndex = 0u;
+        float FarBandPosition = 0.0f;
 		if (OutputMode != 2u && bEffectiveLightAvailable == 0u)
 		{
 			// Missing lighting data is not evidence of shadow. Preserve the scene.
@@ -1213,7 +1218,7 @@ void EvaluateToonVolume(
             float3 Direct = RegionDirectColor(GBufferData.BaseColor, EffectiveLight, ShadowChannelMask, GBufferData.ShadingModelID == SHADINGMODELID_UNLIT);
             [branch] if (DetailTier == 2 && Weight > 0)
             {
-                Direct = FilterFarRegion(UV, Direct, GBufferData, SceneDepth, RegionKey, FarBandIndex);
+                Direct = FilterFarRegion(UV, Direct, GBufferData, SceneDepth, RegionKey, FarBandPosition);
             }
             float3 Result = Direct * PrimaryView.PreExposure;
             if (DetailTier == 1 && OutputMode == 4u)
@@ -1355,8 +1360,8 @@ void EvaluateToonVolume(
                 && GBufferData.ShadingModelID != SHADINGMODELID_SINGLELAYERWATER;
             const bool ValidBand = ValidSurface && (OutputMode == 3u || OutputMode == 4u) && bEffectiveLightAvailable != 0u;
             const uint RegionIndex = LightBandCount > 0u ? SelectedLightBand : (ToonBinaryShadowMask > 0.5f ? 0u : 1u);
-            // Positive labels identify authored light regions. Negative labels identify filtered far bands.
-            const float BandLabel = Simplified && DetailTier == 2 ? -(1.0f + float(FarBandIndex))
+            // Keep the sub-band contrast for distant ink. Positive authored labels remain discrete.
+            const float BandLabel = Simplified && DetailTier == 2 ? -(1.0f + FarBandPosition)
                 : float(TOON_SCALAR(OutlineRegionLabels, min(RegionIndex, 7u)));
             OutOutlineFeatures = float4(ValidBand ? BandLabel : 0.0f,
                 OutlineOwnerIndex, Weight, ValidSurface ? (bValidEmissive && IsToonOutlineCluster(EmissiveSample.a) ? 2.0f : 1.0f) : 0.0f);
