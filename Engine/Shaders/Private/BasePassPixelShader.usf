@@ -9,6 +9,7 @@
 #endif
 
 #include "Common.ush"
+#include "DeferredToonSurfaceMetadata.ush"
 
 #ifndef ADAPTIVE_VOLUMETRIC_SHADOW_MAP
 #define ADAPTIVE_VOLUMETRIC_SHADOW_MAP 0
@@ -2378,10 +2379,12 @@ void FPixelShaderInOut_MainPS(
     const bool bToonEmissionValid = GBuffer.ShadingModelID != SHADINGMODELID_HAIR
         && GBuffer.ShadingModelID != SHADINGMODELID_SINGLELAYERWATER && !UseSubsurfaceProfile(GBuffer.ShadingModelID);
     const bool bToonReflectionReceiver = (GetPrimitiveData(MaterialParameters).Flags & PRIMITIVE_SCENE_DATA_FLAG_TOON_REFLECTION_RECEIVER) != 0;
-    const float ToonSurfaceMetadata = (1.0f + saturate(MaterialAO)) * (bToonReflectionReceiver ? -1.0f : 1.0f);
+    bool bToonOutlineCluster = false;
+#if NUM_MATERIAL_OUTPUTS_GETTOONOUTLINECLUSTER > 0
+    bToonOutlineCluster = GetToonOutlineCluster0(MaterialParameters) >= 0.5f;
+#endif
+    const float ToonSurfaceMetadata = EncodeToonSurfaceMetadata(MaterialAO, bToonReflectionReceiver, bToonOutlineCluster);
     Out.MRT[TOON_EMISSIVE_MRT_INDEX] = bToonEmissionValid
-        // Alpha: 0 = invalid; abs(A) = 1 + material AO; negative = ToonReflection receiver.
-        // The sign preserves FP16 AO precision without adding a target or touching Custom Stencil.
         // Capture the input, not GBufferAO (which may hold bent-normal/specular AO or irradiance).
         ? float4(min(max(ToonMaterialEmissive * View.PreExposure, 0.0f), View.MaterialMaxEmissiveValue.xxx), ToonSurfaceMetadata) : 0.0f;
 #endif

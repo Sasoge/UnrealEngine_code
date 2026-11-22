@@ -1,0 +1,19 @@
+// Toon emissive MRT alpha. Zero is invalid. The sign tags reflection receivers.
+// The two magnitude ranges [1,2] and [4,8] retain identical relative AO precision in FP16.
+#pragma once
+
+float EncodeToonSurfaceMetadata(float MaterialAO, bool ReflectionReceiver, bool OutlineCluster)
+{
+    float Magnitude = (1.0f + saturate(MaterialAO)) * (OutlineCluster ? 4.0f : 1.0f);
+    return ReflectionReceiver ? -Magnitude : Magnitude;
+}
+
+bool IsToonOutlineCluster(float Metadata)
+{
+    return abs(Metadata) >= 4.0f;
+}
+
+float DecodeToonMaterialAO(float Metadata)
+{
+    return saturate(abs(Metadata) * (IsToonOutlineCluster(Metadata) ? 0.25f : 1.0f) - 1.0f);
+}

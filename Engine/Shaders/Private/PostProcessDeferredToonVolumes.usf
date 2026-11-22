@@ -1,4 +1,5 @@
 #include "Common.ush"
+#include "DeferredToonSurfaceMetadata.ush"
 #include "DeferredShadingCommon.ush"
 #include "PostProcessCommon.ush"
 #include "ScreenPass.ush"
@@ -739,10 +740,10 @@ void EvaluateToonVolume(
         OutColor = float4(DebugView == 51u ? Styled : Band.xxx * PrimaryView.PreExposure, 1.0f);
         return;
     }
-    // The emissive MRT alpha magnitude carries the original material AO input (1 + AO).
+    // Both tagged and untagged surfaces carry the original material AO.
     // No GI dependency, source selection, spatial filter or AO history on this path.
     const bool bValidMaterialAO = bValidEmissive && GBufferData.ShadingModelID != SHADINGMODELID_UNLIT;
-    const float MaterialAO = bValidMaterialAO ? saturate(abs(EmissiveSample.a) - 1.0f) : 1.0f;
+    const float MaterialAO = bValidMaterialAO ? DecodeToonMaterialAO(EmissiveSample.a) : 1.0f;
     const float MaterialAOMask = MaterialOcclusionMode == 2u ? step(MaterialOcclusionThreshold, MaterialAO) : MaterialAO;
     const float MaterialAOAttenuation = bValidMaterialAO && MaterialOcclusionMode != 0u
         ? lerp(1.0f, MaterialAOMask, saturate(MaterialOcclusionStrength)) : 1.0f;
@@ -1255,7 +1256,7 @@ void EvaluateToonVolume(
             const bool ValidBand = ValidSurface && (OutputMode == 3u || OutputMode == 4u) && bEffectiveLightAvailable != 0u;
             const uint RegionIndex = LightBandCount > 0u ? SelectedLightBand : (ToonBinaryShadowMask > 0.5f ? 0u : 1u);
             OutOutlineFeatures = float4(ValidBand ? TOON_SCALAR(OutlineRegionLabels, min(RegionIndex, 7u)) : 0u,
-                OutlineOwnerIndex, Weight, ValidSurface ? 1.0f : 0.0f);
+                OutlineOwnerIndex, Weight, ValidSurface ? (bValidEmissive && IsToonOutlineCluster(EmissiveSample.a) ? 2.0f : 1.0f) : 0.0f);
 #if TOON_OUTLINE_LAYERS
             // Negative is unavailable; zero is a valid unlit/unoccluded band endpoint.
             const bool Grade = ValidSurface && OutputMode == 4u;

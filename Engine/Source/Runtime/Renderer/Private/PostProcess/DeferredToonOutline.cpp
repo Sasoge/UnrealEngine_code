@@ -12,6 +12,8 @@
 
 namespace
 {
+TAutoConsoleVariable<int32> CVarOutlineMaterialClusters(TEXT("r.Toon.DeferredVolumes.OutlineMaterialClusters"), 1,
+    TEXT("Merge depth outlines between pixels marked by the Toon Outline Cluster material output. 0 disables merging."), ECVF_RenderThreadSafe);
 TAutoConsoleVariable<int32> CVarOutlineLateInk(TEXT("r.Toon.DeferredVolumes.OutlineLateInk"), 1,
     TEXT("TSR: reconstruct outline coverage with the main history update and apply ink after post processing. 0 restores early composition for comparison."), ECVF_RenderThreadSafe);
 TAutoConsoleVariable<float> CVarOutlineHistoryWeight(TEXT("r.Toon.DeferredVolumes.OutlineTemporalWeight"), 0.65f,
@@ -43,6 +45,7 @@ public:
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, OutlineHistoryGeometry)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, OutlineHistoryFeatures)
         SHADER_PARAMETER(uint32, bOutlineHistoryValid)
+        SHADER_PARAMETER(uint32, bOutlineMaterialClusters)
         SHADER_PARAMETER(float, OutlineTemporalWeight)
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, OutlineStyleBuffer)
         SHADER_PARAMETER(uint32, OutlineStyleCount)
@@ -163,6 +166,8 @@ FScreenPassTextureSlice AddDeferredToonOutlinePasses(
         }
     }
     SettingsHash = FCrc::MemCrc32(&Scale, sizeof(Scale), SettingsHash);
+    const uint32 bOutlineMaterialClusters = CVarOutlineMaterialClusters.GetValueOnRenderThread() != 0;
+    SettingsHash = HashCombineFast(SettingsHash, bOutlineMaterialClusters);
     SettingsHash = FCrc::MemCrc32(Styles.GetData(), Styles.Num() * sizeof(FVector4f), SettingsHash);
     const float TemporalWeight = FMath::Clamp(CVarOutlineHistoryWeight.GetValueOnRenderThread(), 0.0f, 0.85f);
     bTemporal &= TemporalWeight > 0 && View.ViewState && !View.bIsSceneCapture && !View.bStatePrevViewInfoIsReadOnly;
@@ -213,6 +218,7 @@ FScreenPassTextureSlice AddDeferredToonOutlinePasses(
         P->OutlineHistoryGeometry = History ? GraphBuilder.RegisterExternalTexture(History->Geometry) : Black;
         P->OutlineHistoryFeatures = History ? GraphBuilder.RegisterExternalTexture(History->Features) : Black;
         P->bOutlineHistoryValid = History != nullptr;
+        P->bOutlineMaterialClusters = bOutlineMaterialClusters;
         P->OutlineTemporalWeight = TemporalWeight;
         P->OutlineStyleBuffer = GraphBuilder.CreateSRV(StyleBuffer);
         P->OutlineStyleCount = Volumes.Num();
