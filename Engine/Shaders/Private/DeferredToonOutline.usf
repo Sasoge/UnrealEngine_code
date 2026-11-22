@@ -76,6 +76,12 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
 {
     float CenterDepth = InverseDepth(UV);
     if (CenterFeature.a < 0.5 || CenterDepth <= 0.0) { return 0.0; }
+    // CenterDepth is reciprocal view-space Z. Scale the authored width with
+    // projected size (12 m reference at 90 degrees horizontal FOV). In an
+    // orthographic view only zoom changes apparent size.
+    float ProjectionScale = abs(View.ViewToClip[0][0]) * (IsOrthoProjection() ? 1.0 : CenterDepth);
+    float Width = Style.x * clamp(1200.0 * ProjectionScale, 0.25, 1.0);
+    float2 EdgeWidths = float2(Width, Width * 0.5);
     const bool ClusterDepth = bOutlineMaterialClusters != 0u && CenterFeature.a > 1.5f;
     float3 Result = 0.0;
     const bool HasLayers = any(Sources > 0.0) || any(Extra.xy > 0.0);
@@ -93,7 +99,7 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
         float DisplayStep = length(Axis / max(RenderToDisplayScale, 0.01));
         [loop] for (int Radius = 1; Radius <= 3; ++Radius)
         {
-            float2 Coverage = saturate((float2(Style.x, Style.x * 0.5) / DisplayStep) - float(Radius - 1));
+            float2 Coverage = saturate(EdgeWidths / DisplayStep - float(Radius - 1));
             if (max(Coverage.x, Coverage.y) <= 0.0) { break; }
             float2 NeighborUV = UV + Axis * float(Radius) * Input_ExtentInverse;
             float2 OppositeUV = UV - Axis * float(Radius) * Input_ExtentInverse;
