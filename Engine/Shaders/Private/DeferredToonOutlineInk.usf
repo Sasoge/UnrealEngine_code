@@ -50,6 +50,9 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
     }
     else { Payload = SampleInk(UV); }
     float Coverage = saturate(Payload.a);
+    // Darken partial line cores after TSR resolves coverage. Leave the faint
+    // antialiased fringe and the premultiplied history samples untouched.
+    Coverage += smoothstep(0.12, 0.60, Coverage) * Coverage * (1.0 - Coverage);
     if (bPreviewCoverage != 0u) { OutColor = float4(Coverage.xxx, 1.0); return; }
     float4 SceneColor = SceneTexture.Load(int3(SvPosition.xy, 0));
     float3 Color = Payload.rgb / max(Payload.a, 1e-5);
