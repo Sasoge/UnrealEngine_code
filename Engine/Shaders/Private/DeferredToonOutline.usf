@@ -113,7 +113,10 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
                 float4 NeighborFeature = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0);
                 bool SameOwner = NeighborFeature.g == CenterFeature.g;
                 bool DifferentRegion = CenterFeature.r > 0.0 && NeighborFeature.r > 0.0 && NeighborFeature.r != CenterFeature.r;
-                if (NeighborFeature.a > 0.5 && SameOwner && DifferentRegion)
+                // Ink only the darker side of a filtered far-band edge. Comparing like label types
+                // keeps a change in distance tier from drawing a line across a continuous wall.
+                bool FarBandEdge = CenterFeature.r < 0.0 && NeighborFeature.r < CenterFeature.r;
+                if (NeighborFeature.a > 0.5 && SameOwner && (DifferentRegion || FarBandEdge))
                 {
                     Result.y = max(Result.y, Coverage.y);
                 }
@@ -254,7 +257,7 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
         if (OutlineDebugView == 54u) { Debug = max3(Mask.r, Mask.g, Mask.b); }
         else if (OutlineDebugView == 55u) { Debug = Mask.r; }
         else if (OutlineDebugView == 56u) { Debug = Mask.g; }
-        else if (OutlineDebugView == 57u) { Debug = HasOwner && Feature.r > 0.0 ? LabelColor(Feature.r) : 0.0; }
+        else if (OutlineDebugView == 57u) { Debug = HasOwner && Feature.r != 0.0 ? LabelColor(abs(Feature.r)) : 0.0; }
         else if (OutlineDebugView == 58u) { Debug = HasOwner ? LabelColor(float(Owner)) * saturate(Feature.b) : 0.0; }
         else if (OutlineDebugView == 65u) { Debug = max3(Mask.r,Mask.g,Mask.b); }
         else if (OutlineDebugView == 66u) { Debug = Mask.a; }
