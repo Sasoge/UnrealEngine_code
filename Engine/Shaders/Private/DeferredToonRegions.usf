@@ -95,7 +95,7 @@ float RegionWeight(uint Offset, float3 Position)
     return saturate(Box * RegionCurve(Offset, Box) * RegionData[Offset+5u].y);
 }
 
-void AccumulateRegion(uint Region, float3 World, float3 WorldDx, float3 WorldDy, inout float Winner, inout bool HasNear,
+void AccumulateRegion(uint Region, float3 World, float3 WorldDx, float3 WorldDy, inout float Winner, inout float WinnerTier,
     inout float4 Coverage, inout float HardWinnerWeight, inout float4 OtherHardCoverage)
 {
         uint Offset = Region * 10u;
@@ -109,8 +109,18 @@ void AccumulateRegion(uint Region, float3 World, float3 WorldDx, float3 WorldDy,
         float Style = RegionData[Offset+5u].x;
         if (any(Weight > 0.0) && (Winner == 0.0 || Winner == Style))
         {
+            if (Winner == 0.0)
+            {
+                float Tier = RegionData[Offset+5u].z;
+                if (Tier < 0.0)
+                {
+                    float Distance = length(World - DFDemote(PrimaryView.WorldCameraOrigin));
+                    Tier = Distance > RegionData[Offset+5u].w ? 2 : Distance > -Tier ? 1 : 0;
+                }
+                WinnerTier = Tier;
+            }
+            else if (WinnerTier == 3 && RegionData[Offset+5u].z == 0) { WinnerTier = 0; }
             Winner = Style;
-            HasNear = HasNear || RegionData[Offset+5u].z == 0.0;
             Coverage = max(Coverage, Weight);
             if (RegionData[Offset+4u].w == 0)
             {
@@ -130,7 +140,7 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
     float3 World = RegionWorldPosition(UV, UVAndScreenPos.zw);
     float3 WorldDx = ddx(World);
     float3 WorldDy = ddy(World);
-    bool HasNear = false;
+    float WinnerTier = 0;
     float Winner = 0.0;
     float4 Coverage = 0.0;
     float HardWinnerWeight = 0.0;
@@ -149,14 +159,14 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
         {
             uint Region = Word*32u + firstbitlow(Candidates);
             Candidates &= Candidates - 1u;
-            AccumulateRegion(Region, World, WorldDx, WorldDy, Winner, HasNear, Coverage, HardWinnerWeight, OtherHardCoverage);
+            AccumulateRegion(Region, World, WorldDx, WorldDy, Winner, WinnerTier, Coverage, HardWinnerWeight, OtherHardCoverage);
         }
     }
 #else
     [loop]
     for (uint Region = 0u; Region < RegionCount; ++Region)
     {
-        AccumulateRegion(Region, World, WorldDx, WorldDy, Winner, HasNear, Coverage, HardWinnerWeight, OtherHardCoverage);
+        AccumulateRegion(Region, World, WorldDx, WorldDy, Winner, WinnerTier, Coverage, HardWinnerWeight, OtherHardCoverage);
     }
 #endif
     // A hard region boundary inside another hard region still covers the
@@ -165,14 +175,15 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
     Coverage += (Coverage == 0) * min(HardWinnerWeight, OtherHardCoverage);
     // Preserve union coverage in the magnitude. Its sign selects the AO detail
     // tier of the winning style without an extra render target or shading pass.
-    OutSelection = DeviceZ > 0.0 ? float2(Winner, dot(Coverage, 0.25.xxxx) * (HasNear ? 1.0 : -1.0)) : 0.0;
+    OutSelection = DeviceZ > 0.0 ? float2(Winner + 0.25 * WinnerTier, dot(Coverage, 0.25.xxxx) * (WinnerTier > 0 ? -1.0 : 1.0)) : 0.0;
 }
 #endif
 
 Texture2D DetailSelection;
 void DetailPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : SV_Target0)
 {
-    float Weight = DetailSelection.SampleLevel(GlobalPointClampedSampler, UVAndScreenPos.xy, 0).g;
-    float3 Tint = Weight < 0 ? float3(1, 0.22, 0) : float3(0, 0.8, 1);
+    float2 Selection = DetailSelection.SampleLevel(GlobalPointClampedSampler, UVAndScreenPos.xy, 0).rg;
+    float Weight = Selection.g;
+    float3 Tint = frac(Selection.r) == 0.25 ? float3(0.2, 1, 0.1) : Weight < 0 ? float3(1, 0.22, 0) : float3(0, 0.8, 1);
     Color = float4(Tint * abs(Weight) * PrimaryView.PreExposure, 1);
 }

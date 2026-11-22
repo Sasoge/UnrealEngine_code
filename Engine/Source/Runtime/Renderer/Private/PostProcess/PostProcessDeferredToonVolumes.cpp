@@ -93,6 +93,11 @@ namespace
         TEXT("r.Toon.DeferredVolumes.AOMinDarkSupport"), 5,
         TEXT("Minimum dark same-surface taps in a 3x3 neighborhood (0-9, default 5), also requiring 50 percent coverage. Zero disables the conservative fringe gate. Requires temporal stabilization."), ECVF_RenderThreadSafe);
 
+    TAutoConsoleVariable<float> CVarFarRadius(TEXT("r.Toon.DeferredVolumes.RegionFarRadius"), 2.f,
+        TEXT("Far diffuse filter radius in input pixels."), ECVF_RenderThreadSafe);
+    TAutoConsoleVariable<float> CVarFarTop(TEXT("r.Toon.DeferredVolumes.RegionFarTop"), 1.f,
+        TEXT("Scene-linear luminance of the brightest far diffuse band."), ECVF_RenderThreadSafe);
+
     class FDeferredToonAOFilterPS : public FGlobalShader
     {
     public:
@@ -382,6 +387,7 @@ namespace
             SHADER_PARAMETER(FMatrix44f, WorldToRegionTexture)
             SHADER_PARAMETER(uint32, bWorldTextureMapping)
             SHADER_PARAMETER(uint32, RegionStyleIndex)
+            SHADER_PARAMETER(FVector2f, RegionFarFilter)
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, RegionSelectionTexture)
 			SHADER_PARAMETER(FVector3f, LocalBoxExtent)
 			SHADER_PARAMETER(float, EdgeFalloff)
@@ -612,6 +618,8 @@ namespace
         PassParameters->WorldToRegionTexture = Volume.WorldToRegionTexture;
         PassParameters->bWorldTextureMapping = Volume.bRegionComposition ? 1u : 0u;
         PassParameters->RegionStyleIndex = RegionStyleIndex;
+        PassParameters->RegionFarFilter = FVector2f(FMath::Clamp(CVarFarRadius.GetValueOnRenderThread(), 0.f, 12.f),
+            FMath::Max(CVarFarTop.GetValueOnRenderThread(), 0.0001f));
         PassParameters->RegionSelectionTexture = RegionSelection ? RegionSelection : GSystemTextures.GetBlackDummy(GraphBuilder);
 		PassParameters->LocalBoxExtent = FVector3f(Volume.LocalBoxExtent);
 		PassParameters->EdgeFalloff = Volume.EdgeFalloff;

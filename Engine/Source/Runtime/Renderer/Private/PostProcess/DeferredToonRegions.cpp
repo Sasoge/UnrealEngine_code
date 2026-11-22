@@ -20,6 +20,13 @@ namespace
     TAutoConsoleVariable<int32> CVarRegionDetailDebug(TEXT("r.Toon.DeferredVolumes.RegionDetailDebug"), 0,
         TEXT("Preview region ownership in normal output: cyan near, orange far, black outside."), ECVF_RenderThreadSafe);
 
+    TAutoConsoleVariable<float> CVarRegionFarDistance(TEXT("r.Toon.DeferredVolumes.RegionFarDistance"), 0.f,
+        TEXT("Far stylization starts at this box distance in cm. 0 preserves legacy AO LOD. Set above RegionDetailDistance."), ECVF_RenderThreadSafe);
+    TAutoConsoleVariable<int32> CVarForceTier(TEXT("r.Toon.DeferredVolumes.RegionForceTier"), -1,
+        TEXT("-1: by distance, 0: full detail, 1: flat shadows and highlights, 2: filtered five-band diffuse."), ECVF_RenderThreadSafe);
+    TAutoConsoleVariable<float> CVarSurfaceBoxSize(TEXT("r.Toon.DeferredVolumes.RegionSurfaceBoxSize"), 0.f,
+        TEXT("Use surface distance inside regions with both horizontal sides at least this long (cm). 0 disables."), ECVF_RenderThreadSafe);
+
     class FDeferredToonRegionTilesCS : public FGlobalShader
     {
     public:
@@ -115,11 +122,16 @@ FScreenPassTextureSlice DrawDeferredToonRegionDetail(FRDGBuilder& GraphBuilder, 
 void ClassifyDeferredToonRegionDetail(FDeferredToonRegionPlan& Plan, TConstArrayView<FDeferredToonVolumeSceneProxy*> Volumes,
     const FViewInfo& View)
 {
-    const double Distance = CVarRegionDetailDistance.GetValueOnRenderThread();
+    double Distance = CVarRegionDetailDistance.GetValueOnRenderThread();
+    const double Far = CVarRegionFarDistance.GetValueOnRenderThread();
+    const int32 Force = FMath::Clamp(CVarForceTier.GetValueOnRenderThread(), -1, 2);
+    if (Distance <= 0 && (Far > 0 || Force >= 0)) { Distance = 2500.; }
+    const bool bThreeTiers = Far > Distance || Force >= 0;
+    const double SurfaceSize = CVarSurfaceBoxSize.GetValueOnRenderThread();
     if (Distance <= 0 || Plan.RegionRows.IsEmpty()) { return; }
-    const double Margin = FMath::Clamp(double(CVarRegionDetailHysteresis.GetValueOnRenderThread()), 0., Distance);
+    const double Margin = FMath::Clamp(double(CVarRegionDetailHysteresis.GetValueOnRenderThread()), 0., Far > Distance ? FMath::Min(Distance, (Far - Distance) * 0.49) : Distance);
     const FVector Origin = View.ViewMatrices.GetViewOrigin();
-    TMap<FObjectKey, bool> NewState;
+    TMap<FObjectKey, uint8> NewState;
     TSet<uint32> NearStyles;
     int32 Offset = 5;
     for (const auto* Volume : Volumes)
@@ -129,12 +141,20 @@ void ClassifyDeferredToonRegionDetail(FDeferredToonRegionPlan& Plan, TConstArray
         const FVector Extent = Volume->LocalBoxExtent * Transform.GetScale3D().GetAbs();
         const FVector Local = Transform.InverseTransformPositionNoScale(Origin);
         const double DistanceSq = FBox(-Extent, Extent).ComputeSquaredDistanceToPoint(Local);
-        const bool* Previous = View.bCameraCut ? nullptr : View.PrevViewInfo.DeferredToonRegionFarState.Find(Volume->DebugPreviewKey);
-        const double Threshold = Previous ? (*Previous ? Distance - Margin : Distance + Margin) : Distance;
-        const bool bFar = DistanceSq > FMath::Square(Threshold);
-        NewState.Add(Volume->DebugPreviewKey, bFar);
+        const uint8* Previous = View.bCameraCut ? nullptr : View.PrevViewInfo.DeferredToonRegionDetailState.Find(Volume->DebugPreviewKey);
+        auto Beyond = [&](double Boundary, uint8 Tier)
+        {
+            const double Adjusted = Boundary + (Previous ? (*Previous >= Tier ? -Margin : Margin) : 0.);
+            return DistanceSq > FMath::Square(Adjusted);
+        };
+        const uint8 Tier = Force >= 0 ? uint8(Force) : (Far > Distance && Beyond(Far, 2)) ? 2 : Beyond(Distance, 1) ? 1 : 0;
+        NewState.Add(Volume->DebugPreviewKey, Tier);
         FVector4f& Flags = Plan.RegionRows[Offset];
-        Flags.Z = bFar ? 1.f : 0.f;
+        // A negative near threshold marks a large fallback region classified per surface.
+        const bool bSurface = Far > Distance && Force < 0 && SurfaceSize > 0 && 2 * FMath::Min(Extent.X, Extent.Y) >= SurfaceSize;
+        Flags.Z = bSurface ? -float(Distance) : (bThreeTiers ? Tier : Tier ? 3 : 0);
+        Flags.W = bSurface ? float(Far) : 0.f;
+        const bool bFar = Tier > 0 && !bSurface;
         const uint32 Style = uint32(Flags.X);
         if (bFar)
         {
@@ -147,7 +167,7 @@ void ClassifyDeferredToonRegionDetail(FDeferredToonRegionPlan& Plan, TConstArray
     for (uint32 Style : NearStyles) { Plan.FarOnlyStyles.Remove(Style); }
     if (View.ViewState && !View.bStatePrevViewInfoIsReadOnly)
     {
-        View.ViewState->PrevFrameViewInfo.DeferredToonRegionFarState = MoveTemp(NewState);
+        View.ViewState->PrevFrameViewInfo.DeferredToonRegionDetailState = MoveTemp(NewState);
     }
 }
 
