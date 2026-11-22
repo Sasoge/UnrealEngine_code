@@ -734,10 +734,10 @@ float3 FilterFarRegion(float2 UV, float3 Center, FGBufferData Surface, float Dep
         }
         Filtered = Sum / (0.5f * TotalWeight);
     }
-    float Luma = dot(Filtered, LumaWeights);
-    BandIndex = FarDiffuseBand(Luma);
-    float Band = float(BandIndex) * 0.25f;
-    return Filtered * (Band * Band * RegionFarFilter.y / max(Luma, 1e-6f));
+    // Keep the authored diffuse RGB, including highlights above the classification range.
+    // The five bins guide detail filtering and ink; they are not output brightness levels.
+    BandIndex = FarDiffuseBand(dot(Filtered, LumaWeights));
+    return Filtered;
 }
 
 void EvaluateToonVolume(
