@@ -1195,6 +1195,14 @@ void EvaluateToonVolume(
 		// Diffuse reconstruction no longer multiplies material BaseColor twice.
 		float3 OutputColor = SceneColor.rgb;
         float FarBandPosition = 0.0f;
+        // Stencil 237 opts a building into the city skyline. Match depth so an
+        // unmarked foreground surface cannot inherit the building behind it.
+        float Skyline = 0;
+        if (RegionStyleIndex != 0u && (OutputMode == 3u || OutputMode == 4u) &&
+            GBufferData.CustomStencil == 237u && abs(GBufferData.CustomDepth - SceneDepth) < max(0.5f, SceneDepth * 0.0001f))
+        {
+            Skyline = smoothstep(3500.0f, 5500.0f, length(WorldPosition - DFDemote(PrimaryView.WorldCameraOrigin)));
+        }
 		if (OutputMode != 2u && bEffectiveLightAvailable == 0u)
 		{
 			// Missing lighting data is not evidence of shadow. Preserve the scene.
@@ -1216,7 +1224,7 @@ void EvaluateToonVolume(
 		else if (Simplified)
         {
             float3 Direct = RegionDirectColor(GBufferData.BaseColor, EffectiveLight, ShadowChannelMask, GBufferData.ShadingModelID == SHADINGMODELID_UNLIT);
-            [branch] if (DetailTier == 2 && Weight > 0)
+            [branch] if (DetailTier == 2 && Weight > 0 && Skyline < 1.0f)
             {
                 Direct = FilterFarRegion(UV, Direct, GBufferData, SceneDepth, RegionKey, FarBandPosition);
             }
@@ -1365,6 +1373,7 @@ void EvaluateToonVolume(
                 : float(TOON_SCALAR(OutlineRegionLabels, min(RegionIndex, 7u)));
             OutOutlineFeatures = float4(ValidBand ? BandLabel : 0.0f,
                 OutlineOwnerIndex, Weight, ValidSurface ? (bValidEmissive && IsToonOutlineCluster(EmissiveSample.a) ? 2.0f : 1.0f) : 0.0f);
+            if (ValidSurface && Skyline > 0) { OutOutlineFeatures.a = 3.0f + Skyline; }
 #if TOON_OUTLINE_LAYERS
             // Negative is unavailable; zero is a valid unlit/unoccluded band endpoint.
             const bool Grade = ValidSurface && OutputMode == 4u;
@@ -1383,6 +1392,11 @@ void EvaluateToonVolume(
 #endif
         }
 #endif
+        if (Skyline > 0)
+        {
+            float3 Flat = float3(0.018, 0.033, 0.115) * PrimaryView.PreExposure;
+            OutputColor = lerp(OutputColor, lerp(SceneColor.rgb, Flat, Weight), Skyline);
+        }
 		OutColor = float4(OutputColor, SceneColor.a);
 	}
 }
