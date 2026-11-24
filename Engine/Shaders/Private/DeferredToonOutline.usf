@@ -84,7 +84,9 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
     // Only the winning region's far tier writes negative light-band labels.
     // Test the foreground surface so a box boundary alone never creates ink.
     const bool FarContour = CenterFeature.r < 0.0;
-    float2 EdgeWidths = float2(Width, FarContour ? 0.0 : Width * 0.5);
+    // Keep major far silhouettes legible in display pixels after TSR.
+    float DepthWidth = FarContour ? max(Width, min(Style.x, 1.25)) : Width;
+    float2 EdgeWidths = float2(DepthWidth, FarContour ? 0.0 : Width * 0.5);
     float DepthThreshold = FarContour ? max(Style.y, 0.12) : Style.y;
     const bool ClusterDepth = bOutlineMaterialClusters != 0u && CenterFeature.a > 1.5f;
     float3 Result = 0.0;
