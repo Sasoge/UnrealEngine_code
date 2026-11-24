@@ -87,6 +87,8 @@
 城市场景在项目 `DefaultEngine.ini` 的 `[ConsoleVariables]` 中使用以下设置。每个区域按相机到盒体最近点的距离整体分档。相机在盒内时距离为零。城市大盒体同样使用这条规则，较高优先级的小盒体在重叠范围内使用自己的档位。近、中、远两处分界分别为 15 米和 40 米，默认切换回差为 3 米。
 
 ```ini
+r.Toon.LightingShadowBuffers=1
+r.Toon.DeferredVolumes.RegionForceTier=-1
 r.Toon.DeferredVolumes.RegionDetailDistance=1500
 r.Toon.DeferredVolumes.RegionFarDistance=4000
 r.Toon.DeferredVolumes.RegionSurfaceBoxSize=0
