@@ -84,12 +84,12 @@
 
 远景着色先从有效直接漫反射中消除逐材质漫反射率的主要差异，再以统一反射率、当前受光响应和胜出盒体的色板着色。同一盒体风格与档位、深度相近的邻域样本共同决定墙面的代表色。
 
-城市场景在项目 `DefaultEngine.ini` 的 `[ConsoleVariables]` 中使用以下设置。普通区域按相机到盒体最近点的距离分档，水平两边均达到 80 米的兜底盒体沿用逐表面距离分档。
+城市场景在项目 `DefaultEngine.ini` 的 `[ConsoleVariables]` 中使用以下设置。每个区域按相机到盒体最近点的距离整体分档。相机在盒内时距离为零。城市大盒体同样使用这条规则，较高优先级的小盒体在重叠范围内使用自己的档位。近、中、远两处分界分别为 15 米和 40 米，默认切换回差为 3 米。
 
 ```ini
 r.Toon.DeferredVolumes.RegionDetailDistance=1500
 r.Toon.DeferredVolumes.RegionFarDistance=4000
-r.Toon.DeferredVolumes.RegionSurfaceBoxSize=8000
+r.Toon.DeferredVolumes.RegionSurfaceBoxSize=0
 r.Toon.DeferredVolumes.RegionFarRadius=4
 ```
 
