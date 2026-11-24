@@ -80,11 +80,11 @@
 
 ## 提取与稳定
 
-区域划分模式沿用胜出盒体的距离档。远景档只在前景一侧绘制深度轮廓。远景轮廓的线宽下限取 1.25 个显示像素与盒体设定线宽中的较小值。相对逆深度断差先扣除表面坡度，再与盒体深度阈值及 0.12 下限比较。漫反射分档、高光、纹理和 AO 的边界在此档位没有墨线。可用视图 121 检查遮挡轮廓，用 122 检查漫反射内部线。
+区域划分模式沿用区域选择阶段输出的距离档。远景档只在前景一侧绘制深度轮廓。远景轮廓的线宽下限取 1.25 个显示像素与盒体设定线宽中的较小值。相对逆深度断差先扣除表面坡度，再与盒体深度阈值及 0.12 下限比较。漫反射分档、高光、纹理和 AO 的边界在此档位没有墨线。可用视图 121 检查遮挡轮廓，用 122 检查漫反射内部线。
 
 远景着色先从有效直接漫反射中消除逐材质漫反射率的主要差异，再以统一反射率、当前受光响应和胜出盒体的色板着色。同一盒体风格与档位、深度相近的邻域样本共同决定墙面的代表色。
 
-城市场景在项目 `DefaultEngine.ini` 的 `[ConsoleVariables]` 中使用以下设置。每个区域按相机到盒体最近点的距离整体分档。相机在盒内时距离为零。城市大盒体同样使用这条规则，较高优先级的小盒体在重叠范围内使用自己的档位。近、中、远两处分界分别为 15 米和 40 米，默认切换回差为 3 米。
+城市场景在项目 `DefaultEngine.ini` 的 `[ConsoleVariables]` 中使用以下设置。盒体决定风格和覆盖范围。城市场景把逐表面分档的盒体尺寸门槛设为 1 厘米，覆盖大盒体和各房屋盒体。每个可见表面像素按其世界位置到相机的直线距离选择近、中、远档，分界为 15 米和 40 米。相机进入盒体或重叠区更换风格归属时仍使用同一距离规则。逐表面分档使用硬阈值，盒体分档的回差参数不参与计算。
 
 ```ini
 r.Toon.LightingShadowBuffers=1
@@ -92,7 +92,7 @@ r.Toon.DeferredVolumes.MaxVisible=16
 r.Toon.DeferredVolumes.RegionForceTier=-1
 r.Toon.DeferredVolumes.RegionDetailDistance=1500
 r.Toon.DeferredVolumes.RegionFarDistance=4000
-r.Toon.DeferredVolumes.RegionSurfaceBoxSize=0
+r.Toon.DeferredVolumes.RegionSurfaceBoxSize=1
 r.Toon.DeferredVolumes.RegionFarRadius=4
 ```
 
