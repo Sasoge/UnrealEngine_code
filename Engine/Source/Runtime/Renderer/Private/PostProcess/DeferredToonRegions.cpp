@@ -1,5 +1,6 @@
 #include "PostProcess/DeferredToonRegions.h"
 #include "DeferredToonVolumeSceneProxy.h"
+#include "DeferredToonDistanceViewData.h"
 #include "GlobalShader.h"
 #include "RenderGraphUtils.h"
 #include "ScenePrivate.h"
@@ -18,12 +19,12 @@ namespace
     TAutoConsoleVariable<float> CVarRegionDetailHysteresis(TEXT("r.Toon.DeferredVolumes.RegionDetailHysteresis"), 300.f,
         TEXT("Half width in cm of the hard AO near/far switching interval."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarRegionDetailDebug(TEXT("r.Toon.DeferredVolumes.RegionDetailDebug"), 0,
-        TEXT("Preview region ownership in normal output: cyan near, orange far, black outside."), ECVF_RenderThreadSafe);
+        TEXT("Preview region ownership in normal output: cyan near, green middle, orange far, violet silhouette, black outside."), ECVF_RenderThreadSafe);
 
     TAutoConsoleVariable<float> CVarRegionFarDistance(TEXT("r.Toon.DeferredVolumes.RegionFarDistance"), 0.f,
         TEXT("Far stylization starts at this box distance in cm. 0 preserves legacy AO LOD. Set above RegionDetailDistance."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarForceTier(TEXT("r.Toon.DeferredVolumes.RegionForceTier"), -1,
-        TEXT("-1: by distance, 0: full detail, 1: flat shadows and highlights, 2: filtered five-band diffuse."), ECVF_RenderThreadSafe);
+        TEXT("-1: by distance, 0: full detail, 1: flat shadows and highlights, 2: filtered diffuse, 3: solid silhouette with an active distance profile."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<float> CVarSurfaceBoxSize(TEXT("r.Toon.DeferredVolumes.RegionSurfaceBoxSize"), 0.f,
         TEXT("Use surface distance inside regions with both horizontal sides at least this long (cm). 0 disables."), ECVF_RenderThreadSafe);
 
@@ -72,6 +73,7 @@ namespace
             SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
             SHADER_PARAMETER_STRUCT(FScreenPassTextureViewportParameters, Input)
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, DepthTexture)
+            SHADER_PARAMETER(FVector4f, ProfileDistances)
             SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, RegionData)
             SHADER_PARAMETER(uint32, RegionCount)
             SHADER_PARAMETER(FIntPoint, TileOrigin)
@@ -124,7 +126,18 @@ void ClassifyDeferredToonRegionDetail(FDeferredToonRegionPlan& Plan, TConstArray
 {
     double Distance = CVarRegionDetailDistance.GetValueOnRenderThread();
     const double Far = CVarRegionFarDistance.GetValueOnRenderThread();
-    const int32 Force = FMath::Clamp(CVarForceTier.GetValueOnRenderThread(), -1, 2);
+    const auto* Profile = View.Family->GetExtentionData<FDeferredToonDistanceViewData>();
+    const int32 Force = FMath::Clamp(CVarForceTier.GetValueOnRenderThread(), -1, Profile ? 3 : 2);
+    if (Profile)
+    {
+        Plan.DistanceProfile = Profile;
+        if (Force < 0)
+        {
+            Plan.ProfileDistances = FVector4f(Profile->DistancesCm, 1.f);
+            // An individual region can span all four tiers. Keep its near inputs available.
+            return;
+        }
+    }
     if (Distance <= 0 && (Far > 0 || Force >= 0)) { Distance = 2500.; }
     const bool bThreeTiers = Far > Distance || Force >= 0;
     const double SurfaceSize = CVarSurfaceBoxSize.GetValueOnRenderThread();
@@ -152,7 +165,7 @@ void ClassifyDeferredToonRegionDetail(FDeferredToonRegionPlan& Plan, TConstArray
         FVector4f& Flags = Plan.RegionRows[Offset];
         // A negative near threshold marks a large fallback region classified per surface.
         const bool bSurface = Far > Distance && Force < 0 && SurfaceSize > 0 && 2 * FMath::Min(Extent.X, Extent.Y) >= SurfaceSize;
-        Flags.Z = bSurface ? -float(Distance) : (bThreeTiers ? Tier : Tier ? 3 : 0);
+        Flags.Z = bSurface ? -float(Distance) : (bThreeTiers ? Tier : Tier ? 4 : 0);
         Flags.W = bSurface ? float(Far) : 0.f;
         const bool bFar = Tier > 0 && !bSurface;
         const uint32 Style = uint32(Flags.X);
@@ -230,6 +243,7 @@ FRDGTextureRef AddDeferredToonRegionSelection(FRDGBuilder& GraphBuilder, const F
     P->Input = GetScreenPassTextureViewportParameters(Viewport);
     P->DepthTexture = View.GetSceneTextures().Depth.Resolve;
     P->RegionCount = Plan.RegionRows.Num() / RegionStride;
+    P->ProfileDistances = Plan.ProfileDistances;
     P->RegionData = GraphBuilder.CreateSRV(CreateStructuredBuffer(GraphBuilder, TEXT("DeferredToon.RegionData"),
         sizeof(FVector4f), Plan.RegionRows.Num(), Plan.RegionRows.GetData(), Plan.RegionRows.Num() * sizeof(FVector4f)));
     const int32 TileMode = CVarRegionTiles.GetValueOnRenderThread();

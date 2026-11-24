@@ -1,4 +1,5 @@
 #include "PostProcess/PostProcessDeferredToonVolumes.h"
+#include "DeferredToonDistanceViewData.h"
 #include "PostProcess/DeferredToonOutline.h"
 #include "PostProcess/DeferredToonReflectionStabilization.h"
 #include "PostProcess/DeferredToonRegions.h"
@@ -387,6 +388,7 @@ namespace
             SHADER_PARAMETER(FMatrix44f, WorldToRegionTexture)
             SHADER_PARAMETER(uint32, bWorldTextureMapping)
             SHADER_PARAMETER(uint32, RegionStyleIndex)
+            SHADER_PARAMETER(FVector3f, RegionSilhouetteColor)
             SHADER_PARAMETER(FVector2f, RegionFarFilter)
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, RegionSelectionTexture)
 			SHADER_PARAMETER(FVector3f, LocalBoxExtent)
@@ -587,7 +589,7 @@ namespace
         const DeferredToonDebugPreview::FState& Preview,
         TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures,
         FRDGTextureRef* OutlineFeatures, uint32 OutlineOwnerIndex, FRDGTextureRef* OutlineLayers, FRDGTextureRef* OutlineTexture,
-        FRDGTextureRef RegionSelection, uint32 RegionStyleIndex, bool bFarOnly)
+        FRDGTextureRef RegionSelection, uint32 RegionStyleIndex, bool bFarOnly, const FDeferredToonDistanceViewData* DistanceProfile)
     {
         const FScreenPassTextureViewport InputViewport(Input);
         const uint32 RequestedDebug = ResolveDebugView(Volume, Preview);
@@ -618,7 +620,9 @@ namespace
         PassParameters->WorldToRegionTexture = Volume.WorldToRegionTexture;
         PassParameters->bWorldTextureMapping = Volume.bRegionComposition ? 1u : 0u;
         PassParameters->RegionStyleIndex = RegionStyleIndex;
-        PassParameters->RegionFarFilter = FVector2f(FMath::Clamp(CVarFarRadius.GetValueOnRenderThread(), 0.f, 12.f),
+        const FLinearColor SilhouetteColor = DistanceProfile ? DistanceProfile->SilhouetteColor : FLinearColor::Black;
+        PassParameters->RegionSilhouetteColor = FVector3f(SilhouetteColor.R, SilhouetteColor.G, SilhouetteColor.B);
+        PassParameters->RegionFarFilter = DistanceProfile ? DistanceProfile->FarFilter : FVector2f(FMath::Clamp(CVarFarRadius.GetValueOnRenderThread(), 0.f, 12.f),
             FMath::Max(CVarFarTop.GetValueOnRenderThread(), 0.0001f));
         PassParameters->RegionSelectionTexture = RegionSelection ? RegionSelection : GSystemTextures.GetBlackDummy(GraphBuilder);
 		PassParameters->LocalBoxExtent = FVector3f(Volume.LocalBoxExtent);
@@ -1030,7 +1034,7 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
             Parameters.Add(PrepareVolume(GraphBuilder, View, BatchInput, OriginalSceneColor, *Volumes[Index], SharedAO, AOCache,
                 Preview, Inputs.SceneTextures, bOutlineNeeded ? &OutlineFeatures : nullptr, uint32(Index + 1),
                 bOutlineLayers ? &OutlineLayers : nullptr, bOutlineLayers ? &OutlineTexture : nullptr,
-                RegionSelection, RegionPlan.StyleIndices[Index], RegionPlan.FarOnlyStyles.Contains(RegionPlan.StyleIndices[Index])));
+                RegionSelection, RegionPlan.StyleIndices[Index], RegionPlan.FarOnlyStyles.Contains(RegionPlan.StyleIndices[Index]), RegionPlan.DistanceProfile));
         }
         Current = DrawVolumes(GraphBuilder, View, BatchInput, Parameters, bBatch && Parameters.Num() > 1,
             bOutlineNeeded ? &OutlineFeatures : nullptr, bOutlineLayers ? &OutlineLayers : nullptr, bOutlineLayers ? &OutlineTexture : nullptr);

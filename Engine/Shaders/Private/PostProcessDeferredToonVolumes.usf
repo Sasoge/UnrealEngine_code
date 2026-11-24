@@ -51,6 +51,7 @@ Texture2D AOGeometryTexture;
 // global shader compilation fail before the editor could start.
 
 float2 RegionFarFilter;
+float3 RegionSilhouetteColor;
 #if !TOON_BATCHED_VOLUMES
 Texture3D ShadowColorVolume;
 float4x4 WorldToLocal;
@@ -874,7 +875,7 @@ void EvaluateToonVolume(
     {
         const float2 Region = RegionSelectionTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rg;
         RegionKey = Region.r;
-        DetailTier = uint(frac(RegionKey) * 4);
+        DetailTier = uint(frac(RegionKey) * 8);
         Coverage = uint(Region.r) == RegionStyleIndex ? abs(Region.g) : 0.0f;
         FarRegion = Region.g < 0.0f;
     }
@@ -935,7 +936,8 @@ void EvaluateToonVolume(
     ProjectionWeight /= max(max(ProjectionWeight.x, max(ProjectionWeight.y, ProjectionWeight.z)), 1e-8f);
     ProjectionWeight = pow(ProjectionWeight, 4.0f);
     ProjectionWeight /= max(dot(ProjectionWeight, 1.0f.xxx), 1e-8f);
-    const bool Simplified = (OutputMode == 3u || OutputMode == 4u) && (DetailTier == 1 || DetailTier == 2);
+    const bool Simplified = (OutputMode == 3u || OutputMode == 4u) && (DetailTier >= 1 && DetailTier <= 3);
+    const bool Silhouette = Simplified && DetailTier == 3;
     float3 TextureDx = ddx(TexturePosition);
     float3 TextureDy = ddy(TexturePosition);
     float4 ShadowTexel = 0.0f;
@@ -1204,7 +1206,7 @@ void EvaluateToonVolume(
 		// Diffuse reconstruction no longer multiplies material BaseColor twice.
 		float3 OutputColor = SceneColor.rgb;
         float FarBandPosition = 0.0f;
-		if (OutputMode != 2u && bEffectiveLightAvailable == 0u)
+		if (OutputMode != 2u && !Silhouette && bEffectiveLightAvailable == 0u)
 		{
 			// Missing lighting data is not evidence of shadow. Preserve the scene.
 			OutColor = SceneColor;
@@ -1222,7 +1224,11 @@ void EvaluateToonVolume(
 		{
 			OutputColor = lerp(SceneColor.rgb, StyleColor, Weight);
 		}
-		else if (Simplified)
+		else if (Silhouette)
+        {
+            OutputColor = lerp(SceneColor.rgb, RegionSilhouetteColor * PrimaryView.PreExposure, Weight);
+        }
+        else if (Simplified)
         {
             float3 Direct = RegionDirectColor(GBufferData.BaseColor, EffectiveLight, ShadowChannelMask, GBufferData.ShadingModelID == SHADINGMODELID_UNLIT);
             [branch] if (DetailTier == 2 && Weight > 0)
@@ -1375,7 +1381,7 @@ void EvaluateToonVolume(
             const float BandLabel = FarContour ? -(1.0f + FarBandPosition)
                 : ValidBand ? float(TOON_SCALAR(OutlineRegionLabels, min(RegionIndex, 7u))) : 0.0f;
             OutOutlineFeatures = float4(BandLabel,
-                OutlineOwnerIndex, Weight, ValidSurface ? (bValidEmissive && IsToonOutlineCluster(EmissiveSample.a) ? 2.0f : 1.0f) : 0.0f);
+                OutlineOwnerIndex, Weight, ValidSurface && !Silhouette ? (bValidEmissive && IsToonOutlineCluster(EmissiveSample.a) ? 2.0f : 1.0f) : 0.0f);
 #if TOON_OUTLINE_LAYERS
             // Negative is unavailable; zero is a valid unlit/unoccluded band endpoint.
             const bool Grade = ValidSurface && OutputMode == 4u;

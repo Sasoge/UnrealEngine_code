@@ -5,6 +5,7 @@ SCREEN_PASS_TEXTURE_VIEWPORT(Input)
 Texture2D DepthTexture;
 StructuredBuffer<float4> RegionData;
 uint RegionCount;
+float4 ProfileDistances;
 uint2 TileOrigin;
 uint2 TileGrid;
 uint TileWordCount;
@@ -112,14 +113,19 @@ void AccumulateRegion(uint Region, float3 World, float3 WorldDx, float3 WorldDy,
             if (Winner == 0.0)
             {
                 float Tier = RegionData[Offset+5u].z;
-                if (Tier < 0.0)
+                if (ProfileDistances.w > 0.0)
+                {
+                    float Distance = length(World - DFDemote(PrimaryView.WorldCameraOrigin));
+                    Tier = Distance > ProfileDistances.z ? 3 : Distance > ProfileDistances.y ? 2 : Distance > ProfileDistances.x ? 1 : 0;
+                }
+                else if (Tier < 0.0)
                 {
                     float Distance = length(World - DFDemote(PrimaryView.WorldCameraOrigin));
                     Tier = Distance > RegionData[Offset+5u].w ? 2 : Distance > -Tier ? 1 : 0;
                 }
                 WinnerTier = Tier;
             }
-            else if (WinnerTier == 3 && RegionData[Offset+5u].z == 0) { WinnerTier = 0; }
+            else if (WinnerTier == 4 && RegionData[Offset+5u].z == 0) { WinnerTier = 0; }
             Winner = Style;
             Coverage = max(Coverage, Weight);
             if (RegionData[Offset+4u].w == 0)
@@ -175,7 +181,7 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
     Coverage += (Coverage == 0) * min(HardWinnerWeight, OtherHardCoverage);
     // Preserve union coverage in the magnitude. Its sign selects the AO detail
     // tier of the winning style without an extra render target or shading pass.
-    OutSelection = DeviceZ > 0.0 ? float2(Winner + 0.25 * WinnerTier, dot(Coverage, 0.25.xxxx) * (WinnerTier > 0 ? -1.0 : 1.0)) : 0.0;
+    OutSelection = DeviceZ > 0.0 ? float2(Winner + 0.125 * WinnerTier, dot(Coverage, 0.25.xxxx) * (WinnerTier > 0 ? -1.0 : 1.0)) : 0.0;
 }
 #endif
 
@@ -184,6 +190,7 @@ void DetailPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color 
 {
     float2 Selection = DetailSelection.SampleLevel(GlobalPointClampedSampler, UVAndScreenPos.xy, 0).rg;
     float Weight = Selection.g;
-    float3 Tint = frac(Selection.r) == 0.25 ? float3(0.2, 1, 0.1) : Weight < 0 ? float3(1, 0.22, 0) : float3(0, 0.8, 1);
+    uint Tier = uint(frac(Selection.r) * 8.0);
+    float3 Tint = Tier == 3 ? float3(0.65, 0.08, 1) : Tier == 1 ? float3(0.2, 1, 0.1) : Weight < 0 ? float3(1, 0.22, 0) : float3(0, 0.8, 1);
     Color = float4(Tint * abs(Weight) * PrimaryView.PreExposure, 1);
 }
