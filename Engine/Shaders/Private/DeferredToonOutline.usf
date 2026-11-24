@@ -82,8 +82,7 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
     float ProjectionScale = abs(View.ViewToClip[0][0]) * (IsOrthoProjection() ? 1.0 : CenterDepth);
     float Width = Style.x * clamp(1200.0 * ProjectionScale, 0.25, 1.0);
     float2 EdgeWidths = float2(Width, Width * 0.5);
-    const bool ClusterDepth = bOutlineMaterialClusters != 0u && CenterFeature.a == 2.0f;
-    const float Skyline = saturate(CenterFeature.a - 3.0f);
+    const bool ClusterDepth = bOutlineMaterialClusters != 0u && CenterFeature.a > 1.5f;
     float3 Result = 0.0;
     const bool HasLayers = any(Sources > 0.0) || any(Extra.xy > 0.0);
     float4 CenterLayers = HasLayers ? OutlineLayersTexture.SampleLevel(GlobalPointClampedSampler, UV, 0) : -1.0;
@@ -116,14 +115,7 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
                 bool DrawDepth = true;
                 if (ClusterDepth && NeighborDepth > 0.0)
                 {
-                    DrawDepth = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0).a != 2.0f;
-                }
-                // Merge small facade relief into the building. Keep sky edges and
-                // large occlusions between distinct rows of buildings.
-                if (Skyline > 0 && NeighborDepth > 0 && Jump < 0.12f &&
-                    OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0).a >= 3.0f)
-                {
-                    Boundary *= 1.0f - Skyline;
+                    DrawDepth = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0).a <= 1.5f;
                 }
                 if (DrawDepth) { Result.x = max(Result.x, Boundary * Coverage.x); }
             }
@@ -152,7 +144,6 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
             }
         }
     }
-    Result.yz *= 1.0f - Skyline;
     return Result * float3(Style.zw,1.0);
 }
 
@@ -214,7 +205,7 @@ float4 Stabilize(float2 UV, float4 Feature, float3 P, float3 N, float Enabled)
             if (!Inside(TapUV)) { continue; }
             float4 OldFeature=OutlineHistoryFeatures.SampleLevel(GlobalPointClampedSampler,TapUV,0);
             float4 Geometry=OutlineHistoryGeometry.SampleLevel(GlobalPointClampedSampler,TapUV,0);
-            if (min(OldFeature.a, 3.0f)!=min(Feature.a, 3.0f) || OldFeature.g!=Feature.g || OutlineRegionLabel(OldFeature.r)!=OutlineRegionLabel(Feature.r)
+            if (OldFeature.a!=Feature.a || OldFeature.g!=Feature.g || OutlineRegionLabel(OldFeature.r)!=OutlineRegionLabel(Feature.r)
                 || dot(Geometry.xyz,N)<0.8 || abs(dot(Geometry.xyz,Expected)-Geometry.a)>Tolerance) { continue; }
             float W=(X?Fraction.x:1-Fraction.x)*(Y?Fraction.y:1-Fraction.y);
             History+=OutlineHistoryMask.SampleLevel(GlobalPointClampedSampler,TapUV,0).rgb*W;
