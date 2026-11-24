@@ -81,10 +81,14 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
     // orthographic view only zoom changes apparent size.
     float ProjectionScale = abs(View.ViewToClip[0][0]) * (IsOrthoProjection() ? 1.0 : CenterDepth);
     float Width = Style.x * clamp(1200.0 * ProjectionScale, 0.25, 1.0);
-    float2 EdgeWidths = float2(Width, Width * 0.5);
+    // Only the winning region's far tier writes negative light-band labels.
+    // Test the foreground surface so a box boundary alone never creates ink.
+    const bool FarContour = CenterFeature.r < 0.0;
+    float2 EdgeWidths = float2(Width, FarContour ? 0.0 : Width * 0.5);
+    float DepthThreshold = FarContour ? max(Style.y, 0.12) : Style.y;
     const bool ClusterDepth = bOutlineMaterialClusters != 0u && CenterFeature.a > 1.5f;
     float3 Result = 0.0;
-    const bool HasLayers = any(Sources > 0.0) || any(Extra.xy > 0.0);
+    const bool HasLayers = !FarContour && (any(Sources > 0.0) || any(Extra.xy > 0.0));
     float4 CenterLayers = HasLayers ? OutlineLayersTexture.SampleLevel(GlobalPointClampedSampler, UV, 0) : -1.0;
     float4 CenterTexture = HasLayers ? OutlineTextureAndReflection.SampleLevel(GlobalPointClampedSampler, UV, 0) : -1.0;
     // Point samples on the render grid; fractional coverage handles display-pixel
@@ -108,7 +112,7 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
             bool HasOpposite = Inside(OppositeUV);
             float OppositeDepth = HasOpposite ? InverseDepth(OppositeUV) : CenterDepth;
             float Jump = DepthDiscontinuity(CenterDepth, NeighborDepth, OppositeDepth, HasOpposite && OppositeDepth > 0.0);
-            float Boundary = smoothstep(Style.y, Style.y * 1.25, Jump);
+            float Boundary = smoothstep(DepthThreshold, DepthThreshold * 1.25, Jump);
             // Silhouettes live on the foreground side only, including sky edges.
             if (NeighborDepth < CenterDepth && Boundary > 0.0)
             {
@@ -124,18 +128,11 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
                 float4 NeighborFeature = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0);
                 bool SameOwner = NeighborFeature.g == CenterFeature.g;
                 bool DifferentRegion = CenterFeature.r > 0.0 && NeighborFeature.r > 0.0 && NeighborFeature.r != CenterFeature.r;
-                if (NeighborFeature.a > 0.5 && SameOwner)
+                if (NeighborFeature.a > 0.5 && SameOwner && DifferentRegion)
                 {
-                    float DiffuseEdge = DifferentRegion ? 1.0 : 0.0;
-                    if (CenterFeature.r < 0.0 && OutlineRegionLabel(NeighborFeature.r) < OutlineRegionLabel(CenterFeature.r))
-                    {
-                        // A small albedo fluctuation can straddle a band threshold on every
-                        // jittered frame. Ink only crossings with appreciable filtered contrast.
-                        DiffuseEdge = smoothstep(0.35, 0.85, CenterFeature.r - NeighborFeature.r);
-                    }
-                    Result.y = max(Result.y, Coverage.y * DiffuseEdge);
+                    Result.y = max(Result.y, Coverage.y);
                 }
-                if (NeighborFeature.a > 0.5 && SameOwner && HasLayers)
+                if (NeighborFeature.a > 0.5 && NeighborFeature.r >= 0.0 && SameOwner && HasLayers)
                 {
                     float4 NeighborLayers = OutlineLayersTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0);
                     float4 NeighborTexture = OutlineTextureAndReflection.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0);
