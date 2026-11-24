@@ -86,8 +86,9 @@ FScreenPassTexture AddDeferredToonOutlineInkPass(FRDGBuilder& GraphBuilder, cons
     FScreenPassTexture SceneColor, const FDeferredToonOutlineInk& Ink)
 {
     check(Ink.Texture.IsValid());
-    const auto Output = FScreenPassRenderTarget::CreateFromInput(GraphBuilder, SceneColor,
+    auto Output = FScreenPassRenderTarget::CreateFromInput(GraphBuilder, SceneColor.Texture, SceneColor.Texture->Desc.Extent,
         ERenderTargetLoadAction::ENoAction, TEXT("DeferredToon.FinalInk"));
+    Output.ViewRect = SceneColor.ViewRect;
     auto* P = GraphBuilder.AllocParameters<FDeferredToonOutlineInkPS::FParameters>();
     P->View = View.ViewUniformBuffer;
     P->Scene = GetScreenPassTextureViewportParameters(FScreenPassTextureViewport(SceneColor));
