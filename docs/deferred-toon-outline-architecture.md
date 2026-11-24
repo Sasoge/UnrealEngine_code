@@ -88,6 +88,7 @@
 
 ```ini
 r.Toon.LightingShadowBuffers=1
+r.Toon.DeferredVolumes.MaxVisible=16
 r.Toon.DeferredVolumes.RegionForceTier=-1
 r.Toon.DeferredVolumes.RegionDetailDistance=1500
 r.Toon.DeferredVolumes.RegionFarDistance=4000
