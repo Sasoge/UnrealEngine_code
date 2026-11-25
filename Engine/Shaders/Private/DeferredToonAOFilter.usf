@@ -23,7 +23,10 @@ Texture2D AOHistoryVisibilityTexture;
 float AOTemporalWeight;
 uint AODarkConfirmationFrames;
 uint AOMinDarkSupport;
-Texture2D AOCurrentVisibilityTexture;
+Texture2D AOReprojectionTexture;
+// RG16F scratch: R < 0 is a rejection reason. Otherwise R holds the previous
+// dark-frame count (0..8) plus 16 if the previous binary mask was dark. G is age.
+static const float PreviousDarkFlag = 16.0f;
 uint bAOHistoryValid;
 uint bAOIdentityCull;
 uint bAORectCull;
@@ -170,13 +173,14 @@ bool PreviousMask(float2 UV, float DeviceZ, float4 G, out float Mask, out float2
             if (dot(OldG.xyz,G.xyz) < 0.9f) { continue; }
             Reason = max(Reason, 6);
             if (abs(dot(Expected, OldG.xyz) - Old.g) > Tolerance) { continue; }
-            Sum += Weight * AOHistoryVisibilityTexture.SampleLevel(GlobalPointClampedSampler, TapUV, 0).rg;
+            const float3 OldVisibility = AOHistoryVisibilityTexture.SampleLevel(GlobalPointClampedSampler, TapUV, 0).rgb;
+            Sum += Weight * OldVisibility.rg;
             Confidence += Weight;
             // Keep a discrete previous state from the strongest valid tap.
             if (Weight > BestWeight)
             {
                 Mask = Old.r;
-                DarkFrames = AOHistoryVisibilityTexture.SampleLevel(GlobalPointClampedSampler, TapUV, 0).b;
+                DarkFrames = OldVisibility.b;
                 BestWeight = Weight;
             }
         }
@@ -208,7 +212,9 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
 #else
         OutColor = 1;
 #endif
-#if AO_FILTER_STAGE == 5 || AO_FILTER_STAGE == 6
+#if AO_FILTER_STAGE == 6
+        OutMoments = float4(-2,1,0,0);
+#elif AO_FILTER_STAGE == 5
         OutMoments = float4(1,1,0,0);
 #endif
         return;
@@ -257,7 +263,8 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
     float Stable = Current, Age = 1;
     float OldMask, Confidence, Reason, OldDarkFrames;
     float2 History;
-    if (PreviousMask(UV, Z, G, OldMask, History, Confidence, Reason, OldDarkFrames))
+    const bool Accepted = PreviousMask(UV, Z, G, OldMask, History, Confidence, Reason, OldDarkFrames);
+    if (Accepted)
     {
         // Clip continuous history to the current same-surface neighborhood.
         // Occluders can move while the receiving wall stays still.
@@ -283,22 +290,24 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
     if (G.a == 0) { Stable = 1; Age = 1; }
     // Variance conservatism was applied before temporal filtering, exactly once.
     OutColor = float4(Stable, Stable*Stable, M.b, G.a);
-    OutMoments = float4(Stable, Age, 0, 0);
+    const float HistoryCode = Accepted ? OldDarkFrames + (OldMask < 0.5f ? PreviousDarkFlag : 0) : -Reason;
+    OutMoments = float4(HistoryCode, Age, 0, 0);
 #elif AO_FILTER_STAGE == 2
     OutColor = HardMask(UV).xxxx;
 #elif AO_FILTER_STAGE == 5
     const float4 G = AOGeometryTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
     const float4 M = AOMomentsTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
-    const float Z = SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
     const float V = saturate(M.r + AOFilterConservatism * sqrt(max(M.g - M.r*M.r, 0)));
     float Mask = AOMaskTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
-    float OldMask, Confidence, Reason, OldDarkFrames;
-    float2 VisibilityAge;
-    const bool Accepted = PreviousMask(UV, Z, G, OldMask, VisibilityAge, Confidence, Reason, OldDarkFrames);
+    const float2 Reprojection = AOReprojectionTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rg;
+    const bool Accepted = Reprojection.r >= 0;
+    const bool WasDark = Reprojection.r >= PreviousDarkFlag;
+    const float OldDarkFrames = WasDark ? Reprojection.r - PreviousDarkFlag : Reprojection.r;
+    const float Reason = Accepted ? 1 : -Reprojection.r;
     const float Enter = max(0, saturate(AOThreshold) - AOHysteresis);
     const float Leave = min(1, saturate(AOThreshold) + AOHysteresis);
     float DarkFrames = 0;
-    if (Accepted && OldMask < 0.5f)
+    if (WasDark)
     {
         // Removal is immediate when visibility or geometric support fails.
         // There is no multi-frame fade-out that could leave a trailing black mark.
@@ -319,7 +328,7 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
     }
     if (G.a == 0) { Mask = 1; DarkFrames = 0; }
     OutColor = float4(Mask, (G.a != 0 ? dot(Position(UV), G.xyz) : 0), Reason, G.a);
-    OutMoments = float4(AOCurrentVisibilityTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rg, DarkFrames, 0);
+    OutMoments = float4(M.r, Reprojection.g, DarkFrames, 0);
 #else
     const float4 G = AOGeometryTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
     if (G.a == 0) { OutColor = 1; return; }

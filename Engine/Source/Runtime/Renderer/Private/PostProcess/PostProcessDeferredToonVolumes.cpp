@@ -136,7 +136,7 @@ namespace
             SHADER_PARAMETER(float, AOTemporalWeight)
             SHADER_PARAMETER(uint32, AODarkConfirmationFrames)
             SHADER_PARAMETER(uint32, AOMinDarkSupport)
-            SHADER_PARAMETER_RDG_TEXTURE(Texture2D, AOCurrentVisibilityTexture)
+            SHADER_PARAMETER_RDG_TEXTURE(Texture2D, AOReprojectionTexture)
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, AOHistoryVisibilityTexture)
             SHADER_PARAMETER(FIntPoint, AOFilterDirection)
             RENDER_TARGET_BINDING_SLOTS()
@@ -154,7 +154,7 @@ namespace
     static FRDGTextureRef AddAOStage(FRDGBuilder& GraphBuilder, const FViewInfo& View,
         const FScreenPassTexture& Input, TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures,
         int32 Stage, const FDeferredToonAOTextures& AO, FRDGTextureRef Mask = nullptr,
-        FIntPoint Direction = FIntPoint::ZeroValue, float Threshold = 0.8f, FRDGTextureRef SecondTarget = nullptr, const FDeferredToonAOHistory* History = nullptr, FRDGTextureRef CurrentVisibility = nullptr)
+        FIntPoint Direction = FIntPoint::ZeroValue, float Threshold = 0.8f, FRDGTextureRef SecondTarget = nullptr, const FDeferredToonAOHistory* History = nullptr, FRDGTextureRef Reprojection = nullptr)
     {
         const auto& Textures = View.GetSceneTextures();
         const FRDGTextureRef Black = GSystemTextures.GetBlackDummy(GraphBuilder);
@@ -181,7 +181,7 @@ namespace
         P->bAOIdentityCull = CVarDeferredToonAOIdentityCull.GetValueOnRenderThread() != 0;
         P->AODarkConfirmationFrames = FMath::Clamp(CVarDeferredToonAODarkConfirmationFrames.GetValueOnRenderThread(), 1, 8);
         P->AOMinDarkSupport = FMath::Clamp(CVarDeferredToonAOMinDarkSupport.GetValueOnRenderThread(), 0, 9);
-        P->AOCurrentVisibilityTexture = CurrentVisibility ? CurrentVisibility : Black;
+        P->AOReprojectionTexture = Reprojection ? Reprojection : Black;
         P->AOTemporalWeight = FMath::Clamp(CVarDeferredToonAOTemporalWeight.GetValueOnRenderThread(), 0.0f, 0.95f);
         P->AOHistoryVisibilityTexture = History ? GraphBuilder.RegisterExternalTexture(History->Visibility) : Black;
         P->AOHistoryTexture = History ? GraphBuilder.RegisterExternalTexture(History->State) : Black;
@@ -286,14 +286,14 @@ namespace
                 }
             }
         }
-        FRDGTextureRef Visibility = nullptr;
+        FRDGTextureRef Reprojection = nullptr;
         if (bTemporal)
         {
-            Visibility = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(
+            Reprojection = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(
                 Input.Texture->Desc.Extent, PF_G16R16F, FClearValueBinding::None,
-                TexCreate_ShaderResource | TexCreate_RenderTargetable), TEXT("DeferredToon.AOCurrentVisibility"));
+                TexCreate_ShaderResource | TexCreate_RenderTargetable), TEXT("DeferredToon.AOReprojection"));
             AO.Moments = AddAOStage(GraphBuilder, View, Input, SceneTextures, 6, AO, nullptr,
-                FIntPoint::ZeroValue, Volume.IndirectOcclusionThreshold, Visibility, History);
+                FIntPoint::ZeroValue, Volume.IndirectOcclusionThreshold, Reprojection, History);
         }
         FRDGTextureRef Mask = AddAOStage(GraphBuilder, View, Input, SceneTextures, 2, AO, nullptr,
             FIntPoint::ZeroValue, Volume.IndirectOcclusionThreshold);
@@ -312,7 +312,7 @@ namespace
             Input.Texture->Desc.Extent, PF_FloatRGBA, FClearValueBinding::None,
             TexCreate_ShaderResource | TexCreate_RenderTargetable), TEXT("DeferredToon.AOConfirmedVisibilityHistory"));
         const FRDGTextureRef State = AddAOStage(GraphBuilder, View, Input, SceneTextures, 5, AO, Mask,
-            FIntPoint::ZeroValue, Volume.IndirectOcclusionThreshold, ConfirmedVisibility, History, Visibility);
+            FIntPoint::ZeroValue, Volume.IndirectOcclusionThreshold, ConfirmedVisibility, nullptr, Reprojection);
         TSharedPtr<FDeferredToonAOHistory> Next;
         if (!View.bStatePrevViewInfoIsReadOnly)
         {
