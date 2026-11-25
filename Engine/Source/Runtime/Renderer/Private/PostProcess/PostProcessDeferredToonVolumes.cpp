@@ -585,7 +585,7 @@ namespace
     static FDeferredToonVolumePS::FParameters* PrepareVolume(
         FRDGBuilder& GraphBuilder, const FViewInfo& View, const FScreenPassTexture& Input,
         const FScreenPassTexture& OriginalSceneColor, const FDeferredToonVolumeSceneProxy& Volume,
-        const FDeferredToonAOTextures& SharedAO, TArray<FSharedHardAO>& AOCache,
+        const FDeferredToonAOTextures& SharedAO, TArray<FSharedHardAO>& AOCache, FDeferredToonReflectionCache& ReflectionCache,
         const DeferredToonDebugPreview::FState& Preview,
         TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures,
         FRDGTextureRef* OutlineFeatures, uint32 OutlineOwnerIndex, FRDGTextureRef* OutlineLayers, FRDGTextureRef* OutlineTexture,
@@ -697,7 +697,7 @@ namespace
                 && Volume.OutputMode == 4u && Volume.bOverrideIndirectSpecular && Volume.IndirectSpecularIntensity > 0.0f);
         FRDGTextureRef ReflectionFilteredColor = nullptr;
         const FRDGTextureRef ReflectionState = bNeedsStyledReflection
-            ? AddDeferredToonReflectionStabilizationPass(GraphBuilder, View, OriginalSceneColor, SceneTextures, Volume, HistoryKey, DebugView == 0u, ReflectionFilteredColor) : nullptr;
+            ? AddDeferredToonReflectionStabilizationPass(GraphBuilder, View, OriginalSceneColor, SceneTextures, Volume, HistoryKey, DebugView == 0u, ReflectionCache, ReflectionFilteredColor) : nullptr;
         PassParameters->bReflectionStateAvailable = ReflectionState != nullptr;
         PassParameters->ReflectionStateTexture = ReflectionState ? ReflectionState : GSystemTextures.GetBlackDummy(GraphBuilder);
         PassParameters->ReflectionFilteredColorTexture = ReflectionFilteredColor ? ReflectionFilteredColor : GSystemTextures.GetBlackDummy(GraphBuilder);
@@ -1021,6 +1021,7 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
         }
     }
     TArray<FSharedHardAO> AOCache;
+    FDeferredToonReflectionCache ReflectionCache;
     // AO sharing and culling also work on SM5; retain its single-volume shader.
     const bool bBatch = CVarToonBatchVolumes.GetValueOnRenderThread() != 0 && !bOtherDebug
         && IsFeatureLevelSupported(View.GetShaderPlatform(), ERHIFeatureLevel::SM6);
@@ -1031,7 +1032,7 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
         TArray<FDeferredToonVolumePS::FParameters*, TInlineAllocator<MaxBatchVolumes>> Parameters;
         for (int32 Index = Start; Index < FMath::Min(Start + BatchSize, Volumes.Num()); ++Index)
         {
-            Parameters.Add(PrepareVolume(GraphBuilder, View, BatchInput, OriginalSceneColor, *Volumes[Index], SharedAO, AOCache,
+            Parameters.Add(PrepareVolume(GraphBuilder, View, BatchInput, OriginalSceneColor, *Volumes[Index], SharedAO, AOCache, ReflectionCache,
                 Preview, Inputs.SceneTextures, bOutlineNeeded ? &OutlineFeatures : nullptr, uint32(Index + 1),
                 bOutlineLayers ? &OutlineLayers : nullptr, bOutlineLayers ? &OutlineTexture : nullptr,
                 RegionSelection, RegionPlan.StyleIndices[Index], RegionPlan.FarOnlyStyles.Contains(RegionPlan.StyleIndices[Index]), RegionPlan.DistanceProfile));

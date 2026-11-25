@@ -1,0 +1,8 @@
+float DeferredToonReflectionReceiverAt(float2 UV)
+{
+    if (bOnlyTaggedReflections == 0u || bEmissiveAvailable == 0u) { return 1.0f; }
+    const float Metadata = EmissiveTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).a;
+    if (abs(Metadata) <= 0.5f) { return 1.0f; } // Same unsupported-data fallback as composition.
+    return max(Metadata < -0.5f ? 1.0f : 0.0f,
+        saturate(ReflectionDecalMaskTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r));
+}

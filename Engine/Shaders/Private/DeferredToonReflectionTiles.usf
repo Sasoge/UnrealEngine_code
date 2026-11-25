@@ -1,0 +1,42 @@
+#include "Common.ush"
+#include "ScreenPass.ush"
+
+SCREEN_PASS_TEXTURE_VIEWPORT(Input)
+Texture2D EmissiveTexture;
+Texture2D ReflectionDecalMaskTexture;
+static const uint bOnlyTaggedReflections = 1u;
+static const uint bEmissiveAvailable = 1u;
+#include "DeferredToonReflectionReceiver.ush"
+
+RWBuffer<uint4> RWReceiverRects;
+groupshared uint HasReceiver;
+
+[numthreads(8, 8, 1)]
+void MainCS(uint2 Group : SV_GroupID, uint Lane : SV_GroupIndex)
+{
+    if (Lane == 0) { HasReceiver = 0; }
+    GroupMemoryBarrierWithGroupSync();
+
+    const uint2 TileMin = Input_ViewportMin + Group * REFLECTION_TILE_SIZE;
+    const uint2 TileMax = min(TileMin + REFLECTION_TILE_SIZE, Input_ViewportMax);
+    // Reprojection accepts the immediate neighbors of a receiver, including across tiles.
+    const uint Footprint = REFLECTION_TILE_SIZE + 2;
+    bool Found = false;
+    for (uint Index = Lane; Index < Footprint * Footprint; Index += 64)
+    {
+        int2 Pixel = int2(TileMin) + int2(Index % Footprint, Index / Footprint) - 1;
+        if (all(Pixel >= int2(Input_ViewportMin)) && all(Pixel < int2(Input_ViewportMax)))
+        {
+            float2 UV = (float2(Pixel) + 0.5f) * Input_ExtentInverse;
+            Found = DeferredToonReflectionReceiverAt(UV) > 0;
+            if (Found) { break; }
+        }
+    }
+    if (Found) { InterlockedOr(HasReceiver, 1); }
+    GroupMemoryBarrierWithGroupSync();
+    if (Lane == 0)
+    {
+        uint TilesX = (Input_ViewportMax.x - Input_ViewportMin.x + REFLECTION_TILE_SIZE - 1) / REFLECTION_TILE_SIZE;
+        RWReceiverRects[Group.y * TilesX + Group.x] = HasReceiver ? uint4(TileMin, TileMax) : 0;
+    }
+}

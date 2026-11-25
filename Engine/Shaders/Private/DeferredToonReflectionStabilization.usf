@@ -226,7 +226,12 @@ void ResolveAdaptiveReflectionBand(float Current, float OldValue, float OldBand,
     }
 }
 
-void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition : SV_POSITION,
+void MainPS(
+#if REFLECTION_RECT_INPUT
+    float4 SvPosition : SV_POSITION,
+#else
+    noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition : SV_POSITION,
+#endif
     out float4 OutState : SV_Target0, out float4 OutGeometry : SV_Target1, out float4 OutFilteredColor : SV_Target2)
 {
     const float2 UV = SvPosition.xy * Input_ExtentInverse;
