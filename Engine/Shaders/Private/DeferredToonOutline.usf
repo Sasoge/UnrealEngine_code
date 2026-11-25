@@ -83,6 +83,7 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
     float Width = Style.x * clamp(1200.0 * ProjectionScale, 0.25, 1.0);
     // Only the winning region's far tier writes negative light-band labels.
     // Test the foreground surface so a box boundary alone never creates ink.
+    const bool Middle = frac(CenterFeature.a) == 0.25f;
     const bool FarContour = CenterFeature.r < 0.0;
     // Keep major far silhouettes legible in display pixels after TSR.
     float DepthWidth = FarContour ? max(Width, min(Style.x, 1.25)) : Width;
@@ -90,6 +91,7 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
     float DepthThreshold = FarContour ? max(Style.y, 0.12) : Style.y;
     const bool ClusterDepth = bOutlineMaterialClusters != 0u && CenterFeature.a > 1.5f;
     float3 Result = 0.0;
+    bool ThinMiddleFeature = false;
     const bool HasLayers = !FarContour && (any(Sources > 0.0) || any(Extra.xy > 0.0));
     float4 CenterLayers = HasLayers ? OutlineLayersTexture.SampleLevel(GlobalPointClampedSampler, UV, 0) : -1.0;
     float4 CenterTexture = HasLayers ? OutlineTextureAndReflection.SampleLevel(GlobalPointClampedSampler, UV, 0) : -1.0;
@@ -123,6 +125,11 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
                 {
                     DrawDepth = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0).a <= 1.5f;
                 }
+                if (Middle && HasOpposite && OppositeDepth < CenterDepth &&
+                    DepthDiscontinuity(CenterDepth, OppositeDepth, NeighborDepth, NeighborDepth > 0.0) > DepthThreshold)
+                {
+                    ThinMiddleFeature = true; // Both sides see past this narrow foreground feature.
+                }
                 if (DrawDepth) { Result.x = max(Result.x, Boundary * Coverage.x); }
             }
             if (Coverage.y > 0.0 && Boundary <= 0.0 && NeighborDepth > 0.0)
@@ -139,7 +146,8 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
                     // Negative labels decrease with luminance. Draw on the dark
                     // side only, using the continuous signal before band rounding.
                     float Contrast = CenterFeature.r - NeighborFeature.r;
-                    Result.y = max(Result.y, Coverage.y * smoothstep(0.35, 1.15, Contrast));
+                    bool CrossesBand = OutlineRegionLabel(CenterFeature.r) != OutlineRegionLabel(NeighborFeature.r);
+                    if (CrossesBand) { Result.y = max(Result.y, Coverage.y * smoothstep(0.08, 0.55, Contrast)); }
                 }
                 if (NeighborFeature.a > 0.5 && NeighborFeature.r >= 0.0 && SameOwner && HasLayers)
                 {
@@ -150,6 +158,7 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
             }
         }
     }
+    if (ThinMiddleFeature) { Result.xy *= 0.35f; }
     return Result * float3(Style.zw,1.0);
 }
 

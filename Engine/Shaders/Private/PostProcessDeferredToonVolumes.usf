@@ -682,89 +682,87 @@ float3 RegionDirectColor(float3 Base, float4 Effective, float ArtisticShadow, bo
     return max(Tint, 0) * (OutputMode == 3u ? Material : Unlit ? 0.0f.xxx : lerp(Effective.rgb, Material, saturate(Replace)));
 }
 
-// Group similar luminance samples before trimming. A one-pixel mortar line or
-// glint should not determine which colors can contribute to its own filter.
-float FarDiffuseBandPosition(float Luminance)
+// Build one representative diffuse surface before applying the box palette.
+// The effective light already contains N.L and native per-light visibility.
+float3 ShadeDistantSurface(float2 UV, FGBufferData Center, float4 Light, float Shadow,
+    float RegionKey, bool Middle, out float BandPosition)
 {
-    return sqrt(saturate(Luminance / RegionFarFilter.y)) * 4.0f;
-}
+    BandPosition = 0.0f;
+    if (OutputMode == 4u && Center.ShadingModelID == SHADINGMODELID_UNLIT) { return 0.0f; }
+    float3 BaseSum = Center.BaseColor;
+    float3 DiffuseSum = Center.DiffuseColor;
+    float3 NormalSum = Center.WorldNormal;
+    float4 LightSum = Light;
+    float Threshold = max(EffectiveLightThreshold, 0.02f);
+    float LitSum = (1.0f - Shadow) * Light.a / (Light.a + Threshold);
+    float WeightSum = 1.0f;
 
-uint FarDiffuseBand(float Luminance)
-{
-    return uint(floor(FarDiffuseBandPosition(Luminance) + 0.5f));
-}
-
-// Keep some of the surface color in the far palette. Broad areas of brick and
-// plaster can still read differently after the neighborhood filter.
-float3 FarRegionDirectColor(FGBufferData Surface, float4 Light, float Shadow)
-{
-    const float3 RepresentativeBase = lerp(0.5f.xxx, Surface.BaseColor, 0.2f);
-    Light.rgb *= RepresentativeBase / max(Surface.DiffuseColor, 0.02f);
-    return RegionDirectColor(RepresentativeBase, Light, Shadow, Surface.ShadingModelID == SHADINGMODELID_UNLIT);
-}
-
-float3 FilterFarRegion(float2 UV, float3 Center, FGBufferData Surface, float Depth, float RegionKey, out float BandPosition)
-{
-    const float3 LumaWeights = float3(0.2126f, 0.7152f, 0.0722f);
-    float3 Filtered = Center;
-    [branch] if (RegionFarFilter.x > 0)
+    // A contiguous center and a second ring avoid voting between hard-lit
+    // labels on a sparse coarse grid. Retain the foreground at silhouettes.
+    static const int2 Offsets[12] = {
+        int2(-1,0), int2(1,0), int2(0,-1), int2(0,1),
+        int2(-1,-1), int2(1,-1), int2(-1,1), int2(1,1),
+        int2(-2,0), int2(2,0), int2(0,-2), int2(0,2)
+    };
+    float Radius = RegionFarFilter.x;
+    uint TapCount = Radius > 0.0f ? (Middle ? 4u : 12u) : 0u;
+    float2 Spacing = Input_ExtentInverse * max(1.0f, Radius * (Middle ? 0.25f : 0.375f));
+    [loop] for (uint I = 0; I < TapCount; ++I)
     {
-        float4 Groups[5];
-        [unroll] for (uint I = 0; I < 5; ++I) { Groups[I] = 0; }
-        // Reconstruct from four nearby cell averages. Each cell integrates a
-        // 2x2 footprint so one thin rail cannot color an entire coarse cell.
-        const float Spacing = max(1.0f, RegionFarFilter.x * (2.0f / 3.0f));
-        const float2 Grid = (UV * Input_Extent - Input_ViewportMin - 0.5f) / Spacing;
-        const float2 Origin = floor(Grid);
-        const float2 Phase = Grid - Origin;
-        float TotalWeight = 0;
-        [loop] for (uint T = 0; T < 16; ++T)
-        {
-            uint2 Cell = uint2((T >> 2) & 1u, T >> 3);
-            float2 AxisWeight = lerp(1.0f - Phase, Phase, float2(Cell));
-            float2 Sub = (float2(T & 1u, (T >> 1) & 1u) - 0.5f) * 0.5f;
-            float2 Pixel = (Origin + Cell + Sub) * Spacing + Input_ViewportMin + 0.5f;
-            float2 Tap = Pixel * Input_ExtentInverse;
-            if (any(Tap < Input_UVViewportBilinearMin) || any(Tap > Input_UVViewportBilinearMax)) { continue; }
-            if (RegionSelectionTexture.SampleLevel(GlobalPointClampedSampler, Tap, 0).r != RegionKey) { continue; }
-            FGBufferData G = GetGBufferData(Tap);
-            float DepthWeight = 1.0f - smoothstep(0.025f, 0.08f, abs(G.Depth - Depth) / max(Depth, 1.0f));
-            if (DepthWeight <= 0 || G.ShadingModelID != Surface.ShadingModelID) { continue; }
-            float4 Light = max(EffectiveLightBufferTexture.SampleLevel(GlobalPointClampedSampler, Tap, 0) * PrimaryView.OneOverPreExposure, 0);
-            float Shadow = saturate(SceneTexturesStruct.LightingBufferTexture.SampleLevel(GlobalPointClampedSampler, Tap, 0).a);
-            float3 Color = FarRegionDirectColor(G, Light, Shadow);
-            float Weight = 0.25f * AxisWeight.x * AxisWeight.y * DepthWeight;
-            Groups[FarDiffuseBand(dot(Color, LumaWeights))] += float4(Color, 1) * Weight;
-            TotalWeight += Weight;
-        }
-        // A thin foreground surface may have no valid coarse samples.
-        float CenterWeight = max(0.125f - TotalWeight, 0.0f);
-        Groups[FarDiffuseBand(dot(Center, LumaWeights))] += float4(Center, 1) * CenterWeight;
-        TotalWeight += CenterWeight;
-        // Average a narrow interval around the weighted median. This rejects
-        // isolated detail and leaves a short transition between two large tones.
-        float Prefix = 0;
-        float3 Sum = 0;
-        [unroll] for (uint B = 0; B < 5; ++B)
-        {
-            float4 Group = Groups[B];
-            float End = Prefix + Group.a;
-            float Kept = max(min(End, TotalWeight * 0.5625f) - max(Prefix, TotalWeight * 0.4375f), 0);
-            Sum += Group.rgb * (Kept / max(Group.a, 1e-6f));
-            Prefix = End;
-        }
-        Filtered = lerp(Center, Sum / (0.125f * TotalWeight), saturate(RegionFarFilter.x));
+        float2 Tap = UV + float2(Offsets[I]) * Spacing;
+        if (any(Tap < Input_UVViewportBilinearMin) || any(Tap > Input_UVViewportBilinearMax)) { continue; }
+        if (RegionSelectionTexture.SampleLevel(GlobalPointClampedSampler, Tap, 0).r != RegionKey) { continue; }
+        FGBufferData G = GetGBufferData(Tap);
+        if (G.ShadingModelID != Center.ShadingModelID) { continue; }
+        float RelativeDepth = abs(G.Depth - Center.Depth) / max(Center.Depth, 1.0f);
+        float W = (1.0f - smoothstep(0.015f, 0.06f, RelativeDepth)) * saturate(Radius);
+        if (W <= 0.0f) { continue; }
+        W *= I < 4u ? 0.9f : I < 8u ? 0.7f : 0.45f;
+        float4 L = max(EffectiveLightBufferTexture.SampleLevel(GlobalPointClampedSampler, Tap, 0) * PrimaryView.OneOverPreExposure, 0.0f);
+        float S = saturate(SceneTexturesStruct.LightingBufferTexture.SampleLevel(GlobalPointClampedSampler, Tap, 0).a);
+        BaseSum += W * G.BaseColor;
+        DiffuseSum += W * G.DiffuseColor;
+        NormalSum += W * G.WorldNormal;
+        LightSum += W * L;
+        LitSum += W * (1.0f - S) * L.a / (L.a + Threshold);
+        WeightSum += W;
     }
-    // Quantize the filtered radiance, as in the reflection style. Limit the
-    // adjustment at the bottom and top so dark blue and HDR sunlit faces survive.
-    BandPosition = FarDiffuseBandPosition(dot(Filtered, LumaWeights));
-    const float Y = dot(Filtered, LumaWeights);
-    const float Lower = floor(BandPosition) * 0.25f;
-    const float Upper = min(Lower + 0.25f, 1.0f);
-    // A short transition around each cut avoids amplifying subpixel brickwork.
-    const float TargetY = lerp(Lower * Lower, Upper * Upper,
-        smoothstep(0.375f, 0.625f, frac(BandPosition))) * RegionFarFilter.y;
-    return Filtered * clamp(TargetY / max(Y, 1e-6f), 0.78f, 1.22f);
+
+    float3 Base = BaseSum / WeightSum;
+    float4 MeanLight = LightSum / WeightSum;
+    float3 SurfaceColor = lerp(0.40f.xxx, Base, 0.45f);
+    MeanLight.rgb = LightSum.rgb / max(DiffuseSum, 0.02f * WeightSum) * SurfaceColor;
+    float3 N = NormalSum * rsqrt(max(dot(NormalSum, NormalSum), 1e-6f));
+    float3 Sun = PrimaryView.DirectionalLightDirection.xyz;
+    float Visible = saturate(LitSum / WeightSum);
+    float Facing = saturate(dot(N, Sun));
+    // The filtered normal supplies broad face orientation. The native
+    // visibility remains the shadow signal for sun and local-light scenes.
+    float LightShape = dot(Sun, Sun) > 0.5f ? lerp(Visible, Facing, 0.24f) : Visible;
+    float MaterialY = dot(Base, float3(0.2126f, 0.7152f, 0.0722f));
+    float MaterialTone = sqrt(saturate(MaterialY / RegionFarFilter.y));
+    // Reserve some of the five tones for surface structure even on a shaded
+    // facade. Round after averaging, with a short continuous band transition.
+    BandPosition = 4.0f * saturate(0.55f * LightShape + 0.45f * lerp(0.5f, MaterialTone, saturate(BaseColorWeight)));
+    float Low = floor(BandPosition);
+    float Tone = (Low + smoothstep(0.30f, 0.70f, frac(BandPosition))) * 0.25f;
+    // Read the palette independently of the light at this one pixel: a window
+    // in a cast shadow still has a surface color and a position in the ramp.
+    uint Last = max(1u, min(LightBandCount, 8u)) - 1u;
+    // Five value bands preserve surface structure; hue follows illumination.
+    float HueBlend = smoothstep(0.16f, 0.72f, LightShape);
+    float PalettePosition = HueBlend * Last;
+    uint A = uint(floor(PalettePosition)), B = min(A + 1u, Last);
+    float3 Dark = LightBandCount > 0u ? TOON_VECTOR(LightBandColors, A).rgb : ToonDarkColor.rgb;
+    float3 Lit = LightBandCount > 0u ? TOON_VECTOR(LightBandColors, B).rgb : ToonLitColor.rgb;
+    float Blend = LightBandCount > 0u ? frac(PalettePosition) : HueBlend;
+    float3 Pigment = lerp(sqrt(max(Dark, 0.0f)), sqrt(max(Lit, 0.0f)), Blend);
+    float3 Reflectance = lerp(1.0f.xxx, SurfaceColor, saturate(BaseColorWeight));
+    float Replace = LightBandCount > 0u ? lerp(TOON_VECTOR(LightBandParams, A).w, TOON_VECTOR(LightBandParams, B).w, Blend)
+        : lerp(ShadowColorReplaceWeight, LitColorReplaceWeight, HueBlend);
+    float3 Carrier = OutputMode == 3u ? Reflectance : lerp(MeanLight.rgb, Reflectance, saturate(Replace));
+    float ValueScale = lerp(0.66f, 1.30f, Tone);
+    return Pigment * Pigment * Carrier * ValueScale;
 }
 
 void EvaluateToonVolume(
@@ -1243,10 +1241,11 @@ void EvaluateToonVolume(
         else if (Simplified)
         {
             float3 Direct = RegionDirectColor(GBufferData.BaseColor, EffectiveLight, ShadowChannelMask, GBufferData.ShadingModelID == SHADINGMODELID_UNLIT);
-            [branch] if (DetailTier == 2 && Weight > 0)
+            [branch] if (Weight > 0 && (DetailTier == 1 || DetailTier == 2))
             {
-                Direct = FarRegionDirectColor(GBufferData, EffectiveLight, ShadowChannelMask);
-                Direct = FilterFarRegion(UV, Direct, GBufferData, SceneDepth, RegionKey, FarBandPosition);
+                const bool Middle = DetailTier == 1;
+                float3 Grouped = ShadeDistantSurface(UV, GBufferData, EffectiveLight, ShadowChannelMask, RegionKey, Middle, FarBandPosition);
+                Direct = Middle ? lerp(Direct, Grouped, 0.55f) : Grouped;
             }
             float3 Result = Direct * PrimaryView.PreExposure;
             if (DetailTier == 1 && OutputMode == 4u)
@@ -1388,12 +1387,13 @@ void EvaluateToonVolume(
                 && GBufferData.ShadingModelID != SHADINGMODELID_SINGLELAYERWATER;
             const bool ValidBand = ValidSurface && (OutputMode == 3u || OutputMode == 4u) && bEffectiveLightAvailable != 0u;
             const uint RegionIndex = LightBandCount > 0u ? SelectedLightBand : (ToonBinaryShadowMask > 0.5f ? 0u : 1u);
-            // Negative labels carry filtered far luminance to the outline pass.
+            // Negative labels carry the pre-quantized far palette position to the outline pass.
             const bool FarContour = ValidSurface && Simplified && DetailTier == 2;
             const float BandLabel = FarContour ? -(1.0f + FarBandPosition)
                 : ValidBand ? float(TOON_SCALAR(OutlineRegionLabels, min(RegionIndex, 7u))) : 0.0f;
             OutOutlineFeatures = float4(BandLabel,
-                OutlineOwnerIndex, Weight, ValidSurface && !Silhouette ? (bValidEmissive && IsToonOutlineCluster(EmissiveSample.a) ? 2.0f : 1.0f) : 0.0f);
+                OutlineOwnerIndex, Weight, ValidSurface && !Silhouette ? (bValidEmissive && IsToonOutlineCluster(EmissiveSample.a) ? 2.0f : 1.0f)
+                    + (Simplified && DetailTier == 1 ? 0.25f : 0.0f) : 0.0f);
 #if TOON_OUTLINE_LAYERS
             // Negative is unavailable; zero is a valid unlit/unoccluded band endpoint.
             const bool Grade = ValidSurface && OutputMode == 4u;
