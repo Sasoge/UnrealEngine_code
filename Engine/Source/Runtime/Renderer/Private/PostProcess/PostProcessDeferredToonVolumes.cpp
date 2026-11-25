@@ -129,6 +129,7 @@ namespace
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, AOHistoryGeometryTexture)
             SHADER_PARAMETER(uint32, bAOHistoryValid)
             SHADER_PARAMETER(uint32, bAOIdentityCull)
+            SHADER_PARAMETER(uint32, bAOCleanup)
             SHADER_PARAMETER(uint32, bAORectCull)
             SHADER_PARAMETER(FVector4f, AOComputeRect)
             SHADER_PARAMETER(FVector4f, AOHistoryValidRect)
@@ -154,7 +155,7 @@ namespace
     static FRDGTextureRef AddAOStage(FRDGBuilder& GraphBuilder, const FViewInfo& View,
         const FScreenPassTexture& Input, TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures,
         int32 Stage, const FDeferredToonAOTextures& AO, FRDGTextureRef Mask = nullptr,
-        FIntPoint Direction = FIntPoint::ZeroValue, float Threshold = 0.8f, FRDGTextureRef SecondTarget = nullptr, const FDeferredToonAOHistory* History = nullptr, FRDGTextureRef Reprojection = nullptr)
+        FIntPoint Direction = FIntPoint::ZeroValue, float Threshold = 0.8f, FRDGTextureRef SecondTarget = nullptr, const FDeferredToonAOHistory* History = nullptr, FRDGTextureRef Reprojection = nullptr, FRDGTextureRef HardMaskTarget = nullptr)
     {
         const auto& Textures = View.GetSceneTextures();
         const FRDGTextureRef Black = GSystemTextures.GetBlackDummy(GraphBuilder);
@@ -178,6 +179,7 @@ namespace
         P->bAORectCull = ComputeRect != Input.ViewRect;
         P->AOComputeRect = RectVector(ComputeRect);
         P->AOHistoryValidRect = RectVector(History ? History->ValidRect : Input.ViewRect);
+        P->bAOCleanup = CVarDeferredToonAOCleanup.GetValueOnRenderThread() != 0;
         P->bAOIdentityCull = CVarDeferredToonAOIdentityCull.GetValueOnRenderThread() != 0;
         P->AODarkConfirmationFrames = FMath::Clamp(CVarDeferredToonAODarkConfirmationFrames.GetValueOnRenderThread(), 1, 8);
         P->AOMinDarkSupport = FMath::Clamp(CVarDeferredToonAOMinDarkSupport.GetValueOnRenderThread(), 0, 9);
@@ -196,6 +198,7 @@ namespace
             TexCreate_ShaderResource | TexCreate_RenderTargetable), TEXT("DeferredToon.AOSpatial"));
         P->RenderTargets[0] = FRenderTargetBinding(Output, ERenderTargetLoadAction::ENoAction);
         if (SecondTarget) { P->RenderTargets[1] = FRenderTargetBinding(SecondTarget, ERenderTargetLoadAction::ENoAction); }
+        if (HardMaskTarget) { P->RenderTargets[2] = FRenderTargetBinding(HardMaskTarget, ERenderTargetLoadAction::ENoAction); }
         FDeferredToonAOFilterPS::FPermutationDomain Permutation;
         Permutation.Set<FDeferredToonAOFilterPS::FStage>(Stage);
         TShaderMapRef<FDeferredToonAOFilterPS> Shader(View.ShaderMap, Permutation);
@@ -286,22 +289,31 @@ namespace
                 }
             }
         }
+        FRDGTextureRef Mask = nullptr;
         FRDGTextureRef Reprojection = nullptr;
         if (bTemporal)
         {
             Reprojection = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(
                 Input.Texture->Desc.Extent, PF_G16R16F, FClearValueBinding::None,
                 TexCreate_ShaderResource | TexCreate_RenderTargetable), TEXT("DeferredToon.AOReprojection"));
+            Mask = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(Input.Texture->Desc.Extent, PF_R16F,
+                FClearValueBinding::None, TexCreate_ShaderResource | TexCreate_RenderTargetable), TEXT("DeferredToon.AOThresholdMask"));
             AO.Moments = AddAOStage(GraphBuilder, View, Input, SceneTextures, 6, AO, nullptr,
-                FIntPoint::ZeroValue, Volume.IndirectOcclusionThreshold, Reprojection, History);
+                FIntPoint::ZeroValue, Volume.IndirectOcclusionThreshold, Reprojection, History, nullptr, Mask);
         }
-        FRDGTextureRef Mask = AddAOStage(GraphBuilder, View, Input, SceneTextures, 2, AO, nullptr,
-            FIntPoint::ZeroValue, Volume.IndirectOcclusionThreshold);
+        else
+        {
+            Mask = AddAOStage(GraphBuilder, View, Input, SceneTextures, 2, AO, nullptr,
+                FIntPoint::ZeroValue, Volume.IndirectOcclusionThreshold);
+        }
         if (CVarDeferredToonAOCleanup.GetValueOnRenderThread() != 0)
         {
             Mask = AddAOStage(GraphBuilder, View, Input, SceneTextures, 3, AO, Mask);
-            Mask = AddAOStage(GraphBuilder, View, Input, SceneTextures, 4, AO, Mask,
-                FIntPoint::ZeroValue, Volume.IndirectOcclusionThreshold);
+            if (!bTemporal)
+            {
+                Mask = AddAOStage(GraphBuilder, View, Input, SceneTextures, 4, AO, Mask,
+                    FIntPoint::ZeroValue, Volume.IndirectOcclusionThreshold);
+            }
         }
         if (!bTemporal)
         {

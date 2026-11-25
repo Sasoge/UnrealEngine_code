@@ -29,6 +29,7 @@ Texture2D AOReprojectionTexture;
 static const float PreviousDarkFlag = 16.0f;
 uint bAOHistoryValid;
 uint bAOIdentityCull;
+uint bAOCleanup;
 uint bAORectCull;
 float4 AOComputeRect;
 float4 AOHistoryValidRect;
@@ -192,10 +193,38 @@ bool PreviousMask(float2 UV, float DeviceZ, float4 G, out float Mask, out float2
     return true;
 }
 
+float OpeningMask(float2 UV, float4 G, bool bErode)
+{
+    if (G.a == 0) { return 1; }
+    float Mask = AOMaskTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
+    float OriginalMask = bErode ? Mask : HardMask(UV);
+    [branch] if (bAOIdentityCull != 0u && OriginalMask == 1.0f) { return 1; }
+    const float3 P = Position(UV);
+    uint SupportCount = 1;
+    [unroll] for (int Y = -1; Y <= 1; ++Y)
+    {
+        [unroll] for (int X = -1; X <= 1; ++X)
+        {
+            if (X == 0 && Y == 0) { continue; }
+            const float2 SampleUV = UV + float2(X,Y) * Input_ExtentInverse;
+            if (!Inside(SampleUV)) { continue; }
+            if (SurfaceWeight(SampleUV, P, G) <= 0) { continue; }
+            ++SupportCount;
+            const float Other = AOMaskTexture.SampleLevel(GlobalPointClampedSampler, SampleUV, 0).r;
+            Mask = bErode ? max(Mask, Other) : min(Mask, Other);
+        }
+    }
+    // Erosion rejects isolated surfaces. Restoration cannot grow the original dark set.
+    return bErode ? (SupportCount < 4 ? 1 : Mask) : max(Mask, OriginalMask);
+}
+
 void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition : SV_POSITION,
     out float4 OutColor : SV_Target0
 #if AO_FILTER_STAGE == 0 || AO_FILTER_STAGE == 5 || AO_FILTER_STAGE == 6
     , out float4 OutMoments : SV_Target1
+#endif
+#if AO_FILTER_STAGE == 6
+    , out float OutHardMask : SV_Target2
 #endif
 )
 {
@@ -214,6 +243,7 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
 #endif
 #if AO_FILTER_STAGE == 6
         OutMoments = float4(-2,1,0,0);
+        OutHardMask = 1;
 #elif AO_FILTER_STAGE == 5
         OutMoments = float4(1,1,0,0);
 #endif
@@ -243,9 +273,10 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
     float KernelWeight = 1;
     const float Sigma = max(AOFilterRadius * 0.5f, 0.5f);
     // Every integer texel in the radius participates. No two-pixel sampling lattice.
-    [loop] for (int Offset = -8; Offset <= 8; ++Offset)
+    const int Radius = int(AOFilterRadius);
+    [loop] for (int Offset = -Radius; Offset <= Radius; ++Offset)
     {
-        if (Offset == 0 || abs(Offset) > AOFilterRadius) { continue; }
+        if (Offset == 0) { continue; }
         const float Spatial = exp(-0.5f * Offset * Offset / (Sigma * Sigma));
         KernelWeight += Spatial;
         const float2 SampleUV = UV + float2(AOFilterDirection * Offset) * Input_ExtentInverse;
@@ -268,28 +299,34 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
     {
         // Clip continuous history to the current same-surface neighborhood.
         // Occluders can move while the receiving wall stays still.
-        float Lo = Current, Hi = Current;
-        const float3 P = Position(UV);
-        [unroll] for (int Y = -1; Y <= 1; ++Y)
+        float Clipped = History.x;
+        // The center always belongs to [Lo, Hi], so this interval is already safe.
+        [branch] if (Clipped < Current - 0.02f || Clipped > Current + 0.02f)
         {
-            [unroll] for (int X = -1; X <= 1; ++X)
+            float Lo = Current, Hi = Current;
+            const float3 P = Position(UV);
+            [unroll] for (int Y = -1; Y <= 1; ++Y)
             {
-                const float2 TapUV = UV + float2(X,Y) * Input_ExtentInverse;
-                if (SurfaceWeight(TapUV, P, G) <= 0) { continue; }
-                const float4 Other = AOMomentsTexture.SampleLevel(GlobalPointClampedSampler, TapUV, 0);
-                const float V = saturate(Other.r + AOFilterConservatism * sqrt(max(Other.g - Other.r*Other.r, 0)));
-                Lo = min(Lo, V); Hi = max(Hi, V);
+                [unroll] for (int X = -1; X <= 1; ++X)
+                {
+                    const float2 TapUV = UV + float2(X,Y) * Input_ExtentInverse;
+                    if (SurfaceWeight(TapUV, P, G) <= 0) { continue; }
+                    const float4 Other = AOMomentsTexture.SampleLevel(GlobalPointClampedSampler, TapUV, 0);
+                    const float V = saturate(Other.r + AOFilterConservatism * sqrt(max(Other.g - Other.r*Other.r, 0)));
+                    Lo = min(Lo, V); Hi = max(Hi, V);
+                }
             }
+            Clipped = clamp(Clipped, max(0, Lo-0.02f), min(1, Hi+0.02f));
         }
-        // Small slack damps sampling noise, while large changes respond immediately.
-        const float Clipped = clamp(History.x, max(0, Lo-0.02f), min(1, Hi+0.02f));
         const float Weight = min(AOTemporalWeight, History.y / (History.y+1)) * saturate(Confidence);
         Stable = lerp(Current, Clipped, Weight);
         Age = min(History.y+1, 16);
     }
     if (G.a == 0) { Stable = 1; Age = 1; }
     // Variance conservatism was applied before temporal filtering, exactly once.
-    OutColor = float4(Stable, Stable*Stable, M.b, G.a);
+    precise float SecondMoment = Stable * Stable;
+    OutColor = float4(Stable, SecondMoment, M.b, G.a);
+    OutHardMask = step(saturate(AOThreshold), saturate(Stable + AOFilterConservatism * sqrt(max(SecondMoment - Stable*Stable, 0))));
     const float HistoryCode = Accepted ? OldDarkFrames + (OldMask < 0.5f ? PreviousDarkFlag : 0) : -Reason;
     OutMoments = float4(HistoryCode, Age, 0, 0);
 #elif AO_FILTER_STAGE == 2
@@ -298,7 +335,7 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
     const float4 G = AOGeometryTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
     const float4 M = AOMomentsTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
     const float V = saturate(M.r + AOFilterConservatism * sqrt(max(M.g - M.r*M.r, 0)));
-    float Mask = AOMaskTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
+    float Mask = 1;
     const float2 Reprojection = AOReprojectionTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rg;
     const bool Accepted = Reprojection.r >= 0;
     const bool WasDark = Reprojection.r >= PreviousDarkFlag;
@@ -321,7 +358,12 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
         // both would permanently suppress stable values in [T-H,T).
         // One-frame mode keeps the previous revision's behavior for comparison.
         const float Threshold = Accepted && AODarkConfirmationFrames == 1 ? Enter : saturate(AOThreshold);
-        const bool Candidate = Mask < 0.5f && V < Threshold && SupportedDark(UV, G, Threshold);
+        bool Candidate = false;
+        [branch] if (V < Threshold && G.a != 0)
+        {
+            Mask = bAOCleanup != 0 ? OpeningMask(UV, G, false) : AOMaskTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
+            Candidate = Mask < 0.5f && SupportedDark(UV, G, Threshold);
+        }
         // Count consecutive observations on a validated surface, never average counts.
         DarkFrames = Candidate ? min((Accepted ? OldDarkFrames : 0) + 1, float(AODarkConfirmationFrames)) : 0;
         Mask = DarkFrames >= AODarkConfirmationFrames ? 0 : 1;
@@ -331,44 +373,6 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
     OutMoments = float4(M.r, Reprojection.g, DarkFrames, 0);
 #else
     const float4 G = AOGeometryTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
-    if (G.a == 0) { OutColor = 1; return; }
-    float Mask = AOMaskTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
-#if AO_FILTER_STAGE == 3
-    // max(white, neighbors) and the insufficient-support fallback are both white.
-    [branch] if (bAOIdentityCull != 0u && Mask == 1.0f) { OutColor = 1; return; }
-#elif AO_FILTER_STAGE == 4
-    // The final max with the original hard mask forbids growing darkness here.
-    // This is an exact binary identity, not a threshold/quality approximation.
-    [branch] if (bAOIdentityCull != 0u && HardMask(UV) == 1.0f) { OutColor = 1; return; }
-#endif
-    const float3 P = Position(UV);
-    uint SupportCount = 1;
-    [unroll] for (int Y = -1; Y <= 1; ++Y)
-    {
-        [unroll] for (int X = -1; X <= 1; ++X)
-        {
-            if (X == 0 && Y == 0) { continue; }
-            const float2 SampleUV = UV + float2(X,Y) * Input_ExtentInverse;
-            if (!Inside(SampleUV)) { continue; }
-            if (SurfaceWeight(SampleUV, P, G) <= 0) { continue; }
-            ++SupportCount;
-            const float Other = AOMaskTexture.SampleLevel(GlobalPointClampedSampler, SampleUV, 0).r;
-#if AO_FILTER_STAGE == 3
-            Mask = max(Mask, Other); // Erode the dark set, preserving hard output.
-#else
-            Mask = min(Mask, Other); // Restore supported cores, not isolated dots.
-#endif
-        }
-    }
-#if AO_FILTER_STAGE == 3
-    // Remove isolated subpixel surfaces, but do not erode every real geometric edge.
-    // A supported edge/corner has at least four same-surface texels in this neighborhood.
-    if (SupportCount < 4) { Mask = 1; }
-#endif
-#if AO_FILTER_STAGE == 4
-    // Gated neighborhoods need not be identical: explicitly forbid growing darkness.
-    Mask = max(Mask, HardMask(UV));
-#endif
-    OutColor = Mask.xxxx;
+    OutColor = OpeningMask(UV, G, AO_FILTER_STAGE == 3).xxxx;
 #endif
 }
