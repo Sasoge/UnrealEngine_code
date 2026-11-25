@@ -694,11 +694,11 @@ uint FarDiffuseBand(float Luminance)
     return uint(floor(FarDiffuseBandPosition(Luminance) + 0.5f));
 }
 
-// Preserve incident-light color and the box palette while suppressing local
-// reflectance differences (e.g. a white window surrounded by darker plaster).
+// Keep some of the surface color in the far palette. Broad areas of brick and
+// plaster can still read differently after the neighborhood filter.
 float3 FarRegionDirectColor(FGBufferData Surface, float4 Light, float Shadow)
 {
-    const float3 RepresentativeBase = 0.5f.xxx;
+    const float3 RepresentativeBase = lerp(0.5f.xxx, Surface.BaseColor, 0.2f);
     Light.rgb *= RepresentativeBase / max(Surface.DiffuseColor, 0.02f);
     return RegionDirectColor(RepresentativeBase, Light, Shadow, Surface.ShadingModelID == SHADINGMODELID_UNLIT);
 }
@@ -711,48 +711,60 @@ float3 FilterFarRegion(float2 UV, float3 Center, FGBufferData Surface, float Dep
     {
         float4 Groups[5];
         [unroll] for (uint I = 0; I < 5; ++I) { Groups[I] = 0; }
-        Groups[FarDiffuseBand(dot(Center, LumaWeights))] = float4(Center, 1);
-        float TotalWeight = 1;
-        // A fixed multi-scale footprint avoids locking every tap to the same
-        // row of windows. Opposite pairs keep the filter centered.
-        static const float2 Offsets[12] = {
-            float2(-0.25,0), float2(0.25,0), float2(0,-0.25), float2(0,0.25),
-            float2(-0.50,-0.38), float2(0.50,0.38), float2(-0.38,0.50), float2(0.38,-0.50),
-            float2(-0.95,0.30), float2(0.95,-0.30), float2(-0.30,-0.95), float2(0.30,0.95)
-        };
-        const float2 StepUV = Input_ExtentInverse * RegionFarFilter.x;
-        [loop] for (uint T = 0; T < 12; ++T)
+        // Reconstruct from four nearby cell averages. Each cell integrates a
+        // 2x2 footprint so one thin rail cannot color an entire coarse cell.
+        const float Spacing = max(1.0f, RegionFarFilter.x * (2.0f / 3.0f));
+        const float2 Grid = (UV * Input_Extent - Input_ViewportMin - 0.5f) / Spacing;
+        const float2 Origin = floor(Grid);
+        const float2 Phase = Grid - Origin;
+        float TotalWeight = 0;
+        [loop] for (uint T = 0; T < 16; ++T)
         {
-            float2 Tap = UV + Offsets[T] * StepUV;
+            uint2 Cell = uint2((T >> 2) & 1u, T >> 3);
+            float2 AxisWeight = lerp(1.0f - Phase, Phase, float2(Cell));
+            float2 Sub = (float2(T & 1u, (T >> 1) & 1u) - 0.5f) * 0.5f;
+            float2 Pixel = (Origin + Cell + Sub) * Spacing + Input_ViewportMin + 0.5f;
+            float2 Tap = Pixel * Input_ExtentInverse;
             if (any(Tap < Input_UVViewportBilinearMin) || any(Tap > Input_UVViewportBilinearMax)) { continue; }
             if (RegionSelectionTexture.SampleLevel(GlobalPointClampedSampler, Tap, 0).r != RegionKey) { continue; }
             FGBufferData G = GetGBufferData(Tap);
-            if (abs(G.Depth - Depth) > max(2.0f, 0.025f * Depth) || G.ShadingModelID != Surface.ShadingModelID) { continue; }
+            float DepthWeight = 1.0f - smoothstep(0.025f, 0.08f, abs(G.Depth - Depth) / max(Depth, 1.0f));
+            if (DepthWeight <= 0 || G.ShadingModelID != Surface.ShadingModelID) { continue; }
             float4 Light = max(EffectiveLightBufferTexture.SampleLevel(GlobalPointClampedSampler, Tap, 0) * PrimaryView.OneOverPreExposure, 0);
             float Shadow = saturate(SceneTexturesStruct.LightingBufferTexture.SampleLevel(GlobalPointClampedSampler, Tap, 0).a);
             float3 Color = FarRegionDirectColor(G, Light, Shadow);
-            float Weight = T < 4 ? 1.0f : T < 8 ? 0.8f : 0.65f;
+            float Weight = 0.25f * AxisWeight.x * AxisWeight.y * DepthWeight;
             Groups[FarDiffuseBand(dot(Color, LumaWeights))] += float4(Color, 1) * Weight;
             TotalWeight += Weight;
         }
-        // Keep the middle quarter of the local luminance distribution. Broad color
-        // masses survive and isolated extremes are removed even at their center.
+        // A thin foreground surface may have no valid coarse samples.
+        float CenterWeight = max(0.125f - TotalWeight, 0.0f);
+        Groups[FarDiffuseBand(dot(Center, LumaWeights))] += float4(Center, 1) * CenterWeight;
+        TotalWeight += CenterWeight;
+        // Average a narrow interval around the weighted median. This rejects
+        // isolated detail and leaves a short transition between two large tones.
         float Prefix = 0;
         float3 Sum = 0;
         [unroll] for (uint B = 0; B < 5; ++B)
         {
             float4 Group = Groups[B];
             float End = Prefix + Group.a;
-            float Kept = max(min(End, TotalWeight * 0.625f) - max(Prefix, TotalWeight * 0.375f), 0);
+            float Kept = max(min(End, TotalWeight * 0.5625f) - max(Prefix, TotalWeight * 0.4375f), 0);
             Sum += Group.rgb * (Kept / max(Group.a, 1e-6f));
             Prefix = End;
         }
-        Filtered = Sum / (0.25f * TotalWeight);
+        Filtered = lerp(Center, Sum / (0.125f * TotalWeight), saturate(RegionFarFilter.x));
     }
-    // Keep the authored diffuse RGB, including highlights above the classification range.
-    // The five bins guide filtering and the debug label. Far ink uses depth alone.
+    // Quantize the filtered radiance, as in the reflection style. Limit the
+    // adjustment at the bottom and top so dark blue and HDR sunlit faces survive.
     BandPosition = FarDiffuseBandPosition(dot(Filtered, LumaWeights));
-    return Filtered;
+    const float Y = dot(Filtered, LumaWeights);
+    const float Lower = floor(BandPosition) * 0.25f;
+    const float Upper = min(Lower + 0.25f, 1.0f);
+    // A short transition around each cut avoids amplifying subpixel brickwork.
+    const float TargetY = lerp(Lower * Lower, Upper * Upper,
+        smoothstep(0.375f, 0.625f, frac(BandPosition))) * RegionFarFilter.y;
+    return Filtered * clamp(TargetY / max(Y, 1e-6f), 0.78f, 1.22f);
 }
 
 void EvaluateToonVolume(
@@ -1376,7 +1388,7 @@ void EvaluateToonVolume(
                 && GBufferData.ShadingModelID != SHADINGMODELID_SINGLELAYERWATER;
             const bool ValidBand = ValidSurface && (OutputMode == 3u || OutputMode == 4u) && bEffectiveLightAvailable != 0u;
             const uint RegionIndex = LightBandCount > 0u ? SelectedLightBand : (ToonBinaryShadowMask > 0.5f ? 0u : 1u);
-            // Negative labels select depth-only ink for the winning far region.
+            // Negative labels carry filtered far luminance to the outline pass.
             const bool FarContour = ValidSurface && Simplified && DetailTier == 2;
             const float BandLabel = FarContour ? -(1.0f + FarBandPosition)
                 : ValidBand ? float(TOON_SCALAR(OutlineRegionLabels, min(RegionIndex, 7u))) : 0.0f;
