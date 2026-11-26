@@ -7,6 +7,7 @@
 #include "Lumen/LumenSceneData.h"
 #include "RendererModule.h"
 #include "ScenePrivate.h"
+#include "PostProcess/DeferredToonFarImage.h"
 #include "SceneViewStateSystemMemory.h"
 #include "VirtualShadowMaps/VirtualShadowMapCacheManager.h"
 
@@ -209,6 +210,10 @@ uint64 FPreviousViewInfo::GetGPUSizeBytes(bool bLogSizes) const
 		GetRenderTargetGPUSizeBytes(MobileAmbientOcclusion, bLogSizes) +
 		GetRenderTargetGPUSizeBytes(VisualizeMotionVectors, bLogSizes);
 
+    if (DeferredToonFarBandHistory)
+    {
+        TotalSize += GetRenderTargetGPUSizeBytes(DeferredToonFarBandHistory->State, bLogSizes);
+    }
     if (DeferredToonOutlineHistory)
     {
         TotalSize += GetRenderTargetGPUSizeBytes(DeferredToonOutlineHistory->Mask, bLogSizes);

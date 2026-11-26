@@ -21,7 +21,7 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Distance LOD", meta=(DisplayName="剪影起始距离 / Silhouette Start", Units="m", ClampMin="0.0"))
     float SilhouetteStartMeters = 80.f;
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Far Diffuse", meta=(DisplayName="远景细节简化半径 / Filter Radius", ClampMin="0.0", ClampMax="12.0", ToolTip="Radius in render pixels for the far diffuse filter."))
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Far Diffuse", meta=(DisplayName="远景细节简化半径 / Filter Radius", ClampMin="0.0", ClampMax="12.0", ToolTip="Radius in display pixels for grouping distant facade colors."))
     float FarFilterRadius = 4.f;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Far Diffuse", meta=(DisplayName="远景顶档亮度 / Top Luminance", ClampMin="0.0001"))

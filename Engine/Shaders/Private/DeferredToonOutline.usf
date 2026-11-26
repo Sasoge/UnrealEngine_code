@@ -87,7 +87,7 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
     const bool FarContour = CenterFeature.r < 0.0;
     // Keep major far silhouettes legible in display pixels after TSR.
     float DepthWidth = FarContour ? max(Width, min(Style.x, 1.25)) : Width;
-    float2 EdgeWidths = float2(DepthWidth, FarContour ? DepthWidth * 0.7 : Width * 0.5);
+    float2 EdgeWidths = float2(DepthWidth, FarContour ? 0.0 : Width * 0.5);
     float DepthThreshold = FarContour ? max(Style.y, 0.12) : Style.y;
     const bool ClusterDepth = bOutlineMaterialClusters != 0u && CenterFeature.a > 1.5f;
     float3 Result = 0.0;
@@ -140,14 +140,6 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
                 if (NeighborFeature.a > 0.5 && SameOwner && DifferentRegion)
                 {
                     Result.y = max(Result.y, Coverage.y);
-                }
-                if (FarContour && NeighborFeature.r < 0.0 && NeighborFeature.a > 0.5 && SameOwner)
-                {
-                    // Negative labels decrease with luminance. Draw on the dark
-                    // side only, using the continuous signal before band rounding.
-                    float Contrast = CenterFeature.r - NeighborFeature.r;
-                    bool CrossesBand = OutlineRegionLabel(CenterFeature.r) != OutlineRegionLabel(NeighborFeature.r);
-                    if (CrossesBand) { Result.y = max(Result.y, Coverage.y * smoothstep(0.08, 0.55, Contrast)); }
                 }
                 if (NeighborFeature.a > 0.5 && NeighborFeature.r >= 0.0 && SameOwner && HasLayers)
                 {

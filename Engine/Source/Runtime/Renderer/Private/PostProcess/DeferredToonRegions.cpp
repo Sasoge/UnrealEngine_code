@@ -133,6 +133,7 @@ void ClassifyDeferredToonRegionDetail(FDeferredToonRegionPlan& Plan, TConstArray
         Plan.DistanceProfile = Profile;
         if (Force < 0)
         {
+            Plan.bMayShadeFar = true;
             Plan.ProfileDistances = FVector4f(Profile->DistancesCm, 1.f);
             // An individual region can span all four tiers. Keep its near inputs available.
             return;
@@ -165,6 +166,7 @@ void ClassifyDeferredToonRegionDetail(FDeferredToonRegionPlan& Plan, TConstArray
         FVector4f& Flags = Plan.RegionRows[Offset];
         // A negative near threshold marks a large fallback region classified per surface.
         const bool bSurface = Far > Distance && Force < 0 && SurfaceSize > 0 && 2 * FMath::Min(Extent.X, Extent.Y) >= SurfaceSize;
+        Plan.bMayShadeFar |= bSurface || Tier == 2;
         Flags.Z = bSurface ? -float(Distance) : (bThreeTiers ? Tier : Tier ? 4 : 0);
         Flags.W = bSurface ? float(Far) : 0.f;
         const bool bFar = Tier > 0 && !bSurface;

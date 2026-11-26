@@ -1,5 +1,6 @@
 #include "PostProcess/PostProcessDeferredToonVolumes.h"
 #include "DeferredToonDistanceViewData.h"
+#include "PostProcess/DeferredToonFarImage.h"
 #include "PostProcess/DeferredToonOutline.h"
 #include "PostProcess/DeferredToonReflectionStabilization.h"
 #include "PostProcess/DeferredToonRegions.h"
@@ -94,8 +95,10 @@ namespace
         TEXT("r.Toon.DeferredVolumes.AOMinDarkSupport"), 5,
         TEXT("Minimum dark same-surface taps in a 3x3 neighborhood (0-9, default 5), also requiring 50 percent coverage. Zero disables the conservative fringe gate. Requires temporal stabilization."), ECVF_RenderThreadSafe);
 
+    TAutoConsoleVariable<int32> CVarFarPreview(TEXT("r.Toon.DeferredVolumes.FarImagePreview"), 0,
+        TEXT("Far tier: 0 final, 1 continuous facade, 2 grouped color, 3 five-tone fill. Previews hide far ink."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<float> CVarFarRadius(TEXT("r.Toon.DeferredVolumes.RegionFarRadius"), 2.f,
-        TEXT("Far diffuse filter radius in input pixels."), ECVF_RenderThreadSafe);
+        TEXT("Far facade filter radius in display pixels."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<float> CVarFarTop(TEXT("r.Toon.DeferredVolumes.RegionFarTop"), 1.f,
         TEXT("Scene-linear luminance of the brightest far diffuse band."), ECVF_RenderThreadSafe);
 
@@ -401,6 +404,8 @@ namespace
             SHADER_PARAMETER(uint32, bWorldTextureMapping)
             SHADER_PARAMETER(uint32, RegionStyleIndex)
             SHADER_PARAMETER(FVector3f, RegionSilhouetteColor)
+            SHADER_PARAMETER_RDG_TEXTURE(Texture2D, FarImageTexture)
+            SHADER_PARAMETER(uint32, FarImagePreview)
             SHADER_PARAMETER(FVector2f, RegionFarFilter)
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, RegionSelectionTexture)
 			SHADER_PARAMETER(FVector3f, LocalBoxExtent)
@@ -996,6 +1001,10 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
     {
         return DrawDeferredToonRegionDetail(GraphBuilder, View, OriginalSceneColor, RegionSelection);
     }
+    const uint32 FarPreview = FMath::Clamp(CVarFarPreview.GetValueOnRenderThread(), 0, 3);
+    const FVector2f FarFilter = RegionPlan.DistanceProfile ? RegionPlan.DistanceProfile->FarFilter :
+        FVector2f(FMath::Clamp(CVarFarRadius.GetValueOnRenderThread(), 0.f, 12.f), FMath::Max(CVarFarTop.GetValueOnRenderThread(), 0.0001f));
+    FRDGTextureRef FarImage = AddDeferredToonFarImage(GraphBuilder, View, OriginalSceneColor, RegionSelection, RegionPlan, Inputs.SceneTextures, FarFilter, FarPreview);
     FIntRect AOCoverage = OriginalSceneColor.ViewRect;
     if (bAllowRegions && CVarToonAORegionCull.GetValueOnRenderThread() != 0)
     {
@@ -1048,6 +1057,8 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
                 Preview, Inputs.SceneTextures, bOutlineNeeded ? &OutlineFeatures : nullptr, uint32(Index + 1),
                 bOutlineLayers ? &OutlineLayers : nullptr, bOutlineLayers ? &OutlineTexture : nullptr,
                 RegionSelection, RegionPlan.StyleIndices[Index], RegionPlan.FarOnlyStyles.Contains(RegionPlan.StyleIndices[Index]), RegionPlan.DistanceProfile));
+            Parameters.Last()->FarImageTexture = FarImage ? FarImage : GSystemTextures.GetBlackDummy(GraphBuilder);
+            Parameters.Last()->FarImagePreview = FarPreview;
         }
         Current = DrawVolumes(GraphBuilder, View, BatchInput, Parameters, bBatch && Parameters.Num() > 1,
             bOutlineNeeded ? &OutlineFeatures : nullptr, bOutlineLayers ? &OutlineLayers : nullptr, bOutlineLayers ? &OutlineTexture : nullptr);

@@ -19,6 +19,7 @@ struct FDeferredToonRegionPlan
     TSet<uint32> FarOnlyStyles;
     FVector4f ProfileDistances = FVector4f(0, 0, 0, 0); // XYZ in cm, W enables per-surface distance.
     const FDeferredToonDistanceViewData* DistanceProfile = nullptr; // Owned by this view family.
+    bool bMayShadeFar = false;
     uint32 LayoutHash = 0;
 };
 

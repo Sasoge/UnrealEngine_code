@@ -50,6 +50,8 @@ Texture2D AOGeometryTexture;
 // produced a reflected float[16] layout on the editor's SM5 compiler and made
 // global shader compilation fail before the editor could start.
 
+Texture2D FarImageTexture;
+uint FarImagePreview;
 float2 RegionFarFilter;
 float3 RegionSilhouetteColor;
 #if !TOON_BATCHED_VOLUMES
@@ -684,10 +686,9 @@ float3 RegionDirectColor(float3 Base, float4 Effective, float ArtisticShadow, bo
 
 // Build one representative diffuse surface before applying the box palette.
 // The effective light already contains N.L and native per-light visibility.
-float3 ShadeDistantSurface(float2 UV, FGBufferData Center, float4 Light, float Shadow,
-    float RegionKey, bool Middle, out float BandPosition)
+float3 ShadeMiddleSurface(float2 UV, FGBufferData Center, float4 Light, float Shadow,
+    float RegionKey)
 {
-    BandPosition = 0.0f;
     if (OutputMode == 4u && Center.ShadingModelID == SHADINGMODELID_UNLIT) { return 0.0f; }
     float3 BaseSum = Center.BaseColor;
     float3 DiffuseSum = Center.DiffuseColor;
@@ -697,16 +698,10 @@ float3 ShadeDistantSurface(float2 UV, FGBufferData Center, float4 Light, float S
     float LitSum = (1.0f - Shadow) * Light.a / (Light.a + Threshold);
     float WeightSum = 1.0f;
 
-    // A contiguous center and a second ring avoid voting between hard-lit
-    // labels on a sparse coarse grid. Retain the foreground at silhouettes.
-    static const int2 Offsets[12] = {
-        int2(-1,0), int2(1,0), int2(0,-1), int2(0,1),
-        int2(-1,-1), int2(1,-1), int2(-1,1), int2(1,1),
-        int2(-2,0), int2(2,0), int2(0,-2), int2(0,2)
-    };
+    static const int2 Offsets[4] = { int2(-1,0), int2(1,0), int2(0,-1), int2(0,1) };
     float Radius = RegionFarFilter.x;
-    uint TapCount = Radius > 0.0f ? (Middle ? 4u : 12u) : 0u;
-    float2 Spacing = Input_ExtentInverse * max(1.0f, Radius * (Middle ? 0.25f : 0.375f));
+    uint TapCount = Radius > 0.0f ? 4u : 0u;
+    float2 Spacing = Input_ExtentInverse * max(1.0f, Radius * 0.25f);
     [loop] for (uint I = 0; I < TapCount; ++I)
     {
         float2 Tap = UV + float2(Offsets[I]) * Spacing;
@@ -717,7 +712,7 @@ float3 ShadeDistantSurface(float2 UV, FGBufferData Center, float4 Light, float S
         float RelativeDepth = abs(G.Depth - Center.Depth) / max(Center.Depth, 1.0f);
         float W = (1.0f - smoothstep(0.015f, 0.06f, RelativeDepth)) * saturate(Radius);
         if (W <= 0.0f) { continue; }
-        W *= I < 4u ? 0.9f : I < 8u ? 0.7f : 0.45f;
+        W *= 0.9f;
         float4 L = max(EffectiveLightBufferTexture.SampleLevel(GlobalPointClampedSampler, Tap, 0) * PrimaryView.OneOverPreExposure, 0.0f);
         float S = saturate(SceneTexturesStruct.LightingBufferTexture.SampleLevel(GlobalPointClampedSampler, Tap, 0).a);
         BaseSum += W * G.BaseColor;
@@ -743,7 +738,7 @@ float3 ShadeDistantSurface(float2 UV, FGBufferData Center, float4 Light, float S
     float MaterialTone = sqrt(saturate(MaterialY / RegionFarFilter.y));
     // Reserve some of the five tones for surface structure even on a shaded
     // facade. Round after averaging, with a short continuous band transition.
-    BandPosition = 4.0f * saturate(0.55f * LightShape + 0.45f * lerp(0.5f, MaterialTone, saturate(BaseColorWeight)));
+    float BandPosition = 4.0f * saturate(0.55f * LightShape + 0.45f * lerp(0.5f, MaterialTone, saturate(BaseColorWeight)));
     float Low = floor(BandPosition);
     float Tone = (Low + smoothstep(0.30f, 0.70f, frac(BandPosition))) * 0.25f;
     // Read the palette independently of the light at this one pixel: a window
@@ -1243,9 +1238,16 @@ void EvaluateToonVolume(
             float3 Direct = RegionDirectColor(GBufferData.BaseColor, EffectiveLight, ShadowChannelMask, GBufferData.ShadingModelID == SHADINGMODELID_UNLIT);
             [branch] if (Weight > 0 && (DetailTier == 1 || DetailTier == 2))
             {
-                const bool Middle = DetailTier == 1;
-                float3 Grouped = ShadeDistantSurface(UV, GBufferData, EffectiveLight, ShadowChannelMask, RegionKey, Middle, FarBandPosition);
-                Direct = Middle ? lerp(Direct, Grouped, 0.55f) : Grouped;
+                if (DetailTier == 1)
+                {
+                    Direct = lerp(Direct, ShadeMiddleSurface(UV, GBufferData, EffectiveLight, ShadowChannelMask, RegionKey), 0.55f);
+                }
+                else
+                {
+                    float4 Fill = FarImageTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+                    Direct = Fill.rgb;
+                    FarBandPosition = Fill.a;
+                }
             }
             float3 Result = Direct * PrimaryView.PreExposure;
             if (DetailTier == 1 && OutputMode == 4u)
@@ -1387,12 +1389,12 @@ void EvaluateToonVolume(
                 && GBufferData.ShadingModelID != SHADINGMODELID_SINGLELAYERWATER;
             const bool ValidBand = ValidSurface && (OutputMode == 3u || OutputMode == 4u) && bEffectiveLightAvailable != 0u;
             const uint RegionIndex = LightBandCount > 0u ? SelectedLightBand : (ToonBinaryShadowMask > 0.5f ? 0u : 1u);
-            // Negative labels carry the pre-quantized far palette position to the outline pass.
+            // Negative labels identify far-tier silhouettes.
             const bool FarContour = ValidSurface && Simplified && DetailTier == 2;
             const float BandLabel = FarContour ? -(1.0f + FarBandPosition)
                 : ValidBand ? float(TOON_SCALAR(OutlineRegionLabels, min(RegionIndex, 7u))) : 0.0f;
             OutOutlineFeatures = float4(BandLabel,
-                OutlineOwnerIndex, Weight, ValidSurface && !Silhouette ? (bValidEmissive && IsToonOutlineCluster(EmissiveSample.a) ? 2.0f : 1.0f)
+                OutlineOwnerIndex, Weight, ValidSurface && !Silhouette && !(FarContour && FarImagePreview != 0) ? (bValidEmissive && IsToonOutlineCluster(EmissiveSample.a) ? 2.0f : 1.0f)
                     + (Simplified && DetailTier == 1 ? 0.25f : 0.0f) : 0.0f);
 #if TOON_OUTLINE_LAYERS
             // Negative is unavailable; zero is a valid unlit/unoccluded band endpoint.

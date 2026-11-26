@@ -1,0 +1,152 @@
+#include "Common.ush"
+#include "DeferredShadingCommon.ush"
+#include "PostProcessCommon.ush"
+#include "ScreenPass.ush"
+
+SCREEN_PASS_TEXTURE_VIEWPORT(Input)
+Texture2D Selection;
+Texture2D DirectLight;
+Texture2D Source;
+Texture2D PreviousBands;
+StructuredBuffer<float4> Styles;
+float2 Filter;
+uint Preview;
+uint HasHistory;
+
+bool InsideFarView(float2 UV)
+{
+    return all(UV >= Input_UVViewportBilinearMin) && all(UV <= Input_UVViewportBilinearMax);
+}
+
+float3 FacadeColor(float2 UV, uint Owner, FGBufferData G)
+{
+    uint Index = (FAR_MAX_BANDS + 1) * (Owner - 1);
+    float4 Params = Styles[Index];
+    if (Params.z == 0 || (Params.z == 4 && G.ShadingModelID == SHADINGMODELID_UNLIT)) { return 0; }
+    float4 Light = max(DirectLight.SampleLevel(GlobalPointClampedSampler, UV, 0) * PrimaryView.OneOverPreExposure, 0);
+    float Shadow = saturate(SceneTexturesStruct.LightingBufferTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).a);
+    float LitWeight = (1 - Shadow) * Light.a / (Light.a + max(Params.y, 0.02));
+    uint Last = uint(Params.w) - 1;
+    float Stop = saturate(LitWeight) * Last;
+    uint Low = uint(Stop);
+    float4 Palette = lerp(Styles[Index + 1 + Low], Styles[Index + 1 + min(Low + 1, Last)], frac(Stop));
+    float3 Albedo = lerp(0.40.xxx, G.BaseColor, saturate(Params.x));
+    float3 Carrier = Params.z == 3 ? Albedo : lerp(Light.rgb, Albedo, saturate(Palette.a));
+    return max(Palette.rgb * Carrier, 0);
+}
+
+#if FAR_RESOLVE
+// A shared local mean guides the color weights. A lone dark rail cannot
+// protect itself against its broad background by acting as its own guide.
+float3 GroupFacade(float2 UV, float Key, float4 Center)
+{
+    if (Filter.x <= 0) { return Center.rgb; }
+    float3 Colors[25];
+    float Weights[25];
+    float3 Sum = 0;
+    float Total = 0;
+    [unroll] for (int Y = -2; Y <= 2; ++Y)
+    {
+        [unroll] for (int X = -2; X <= 2; ++X)
+        {
+            int I = (Y + 2) * 5 + X + 2;
+            float2 Tap = UV + round(float2(X,Y) * Filter.x * 0.5) * Input_ExtentInverse;
+            float4 C = Source.SampleLevel(GlobalPointClampedSampler, Tap, 0);
+            float W = exp2(-0.25 * (X*X + Y*Y));
+            W *= 1 - smoothstep(0.025, 0.09, abs(C.a - Center.a));
+            if (!InsideFarView(Tap) || Selection.SampleLevel(GlobalPointClampedSampler, Tap, 0).r != Key) { W = 0; }
+            Colors[I] = C.rgb;
+            Weights[I] = W;
+            Sum += W * C.rgb;
+            Total += W;
+        }
+    }
+    float3 Guide = sqrt(max(Sum / max(Total, 1e-6), 0));
+    Sum = 0;
+    Total = 0;
+    [unroll] for (int I = 0; I < 25; ++I)
+    {
+        float3 Delta = sqrt(max(Colors[I], 0)) - Guide;
+        float W = Weights[I] / (1 + 24 * dot(Delta, Delta));
+        Sum += W * Colors[I];
+        Total += W;
+    }
+    return Sum / max(Total, 1e-6);
+}
+
+float StableBand(float2 UV, uint Owner, inout float Position)
+{
+    float Band = floor(Position + 0.5);
+    if (!HasHistory) { return Band; }
+    float Z = SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
+    float2 Screen = (UV - View.ScreenPositionScaleBias.wz) / View.ScreenPositionScaleBias.xy;
+    float4 Clip = mul(float4(Screen, Z, 1), View.ClipToPrevClipWithAA);
+    if (Clip.w <= 0 || Clip.z <= 0) { return Band; }
+    float3 Prev = Clip.xyz / Clip.w;
+    float2 OldUV = Prev.xy * View.ScreenPositionScaleBias.xy + View.ScreenPositionScaleBias.wz;
+    if (!InsideFarView(OldUV)) { return Band; }
+    float4 Encoded = SceneTexturesStruct.GBufferVelocityTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    if (Encoded.x > 0)
+    {
+        float2 Motion = Screen - View.TemporalAAJitter.xy - (Prev.xy - View.TemporalAAJitter.zw);
+        if (length((DecodeVelocityFromTexture(Encoded).xy - Motion) * Input_ViewportSize * 0.5) > 0.5) { return Band; }
+    }
+    float LogDepth = log2(max(ConvertFromDeviceZ(Prev.z), 1));
+    float2 Pixel = OldUV * Input_Extent - 0.5;
+    float2 Origin = floor(Pixel), Fraction = frac(Pixel);
+    float Support = 0, Sum = 0, OldBand = 0, Strongest = 0;
+    [unroll] for (int Y = 0; Y < 2; ++Y)
+    {
+        [unroll] for (int X = 0; X < 2; ++X)
+        {
+            float2 Tap = (Origin + float2(X,Y) + 0.5) * Input_ExtentInverse;
+            if (!InsideFarView(Tap)) { continue; }
+            float4 Old = PreviousBands.SampleLevel(GlobalPointClampedSampler, Tap, 0);
+            if (Old.x != Owner || abs(Old.z - LogDepth) > 0.018 || abs(Old.w - Position) > 0.9) { continue; }
+            float W = (X ? Fraction.x : 1 - Fraction.x) * (Y ? Fraction.y : 1 - Fraction.y);
+            Sum += W * Old.w;
+            Support += W;
+            if (W > Strongest) { Strongest = W; OldBand = Old.y; }
+        }
+    }
+    if (Support > 0.35)
+    {
+        Position = lerp(Position, Sum / Support, 0.78 * Support);
+        Band = abs(Position - OldBand) < 0.62 ? OldBand : floor(Position + 0.5);
+    }
+    return Band;
+}
+#endif
+
+void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : SV_Target0
+#if FAR_RESOLVE
+    , out float4 State : SV_Target1
+#endif
+)
+{
+    float2 UV = clamp(UVAndScreenPos.xy, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax);
+    float2 Region = Selection.SampleLevel(GlobalPointClampedSampler, UV, 0).rg;
+    Color = 0;
+#if FAR_RESOLVE
+    State = 0;
+#endif
+    if (frac(Region.x) != 0.25 || Region.y == 0) { return; }
+    uint Owner = uint(Region.x);
+#if FAR_RESOLVE
+    float4 Center = Source.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    float3 Grouped = GroupFacade(UV, Region.x, Center);
+    float Luma = dot(Grouped, float3(0.2126, 0.7152, 0.0722));
+    // Log-spaced dark stops leave room for windows within a blue shadow.
+    float Exposure = log2(max(Luma / Filter.y, 1e-6));
+    float Position = clamp(Exposure / 1.43 + 4, 0, 4);
+    float Band = StableBand(UV, Owner, Position);
+    // Keep a low nonzero first tone for ink-blue shadow facades.
+    float Level = exp2((Band - 4) * 1.43);
+    float3 Fill = Grouped * (Filter.y * Level / max(Luma, 1e-6));
+    Color = float4(Preview == 1 ? Center.rgb : Preview == 2 ? Grouped : Fill, Band);
+    State = float4(Owner, Band, Center.a, Position);
+#else
+    FGBufferData G = GetGBufferData(UV);
+    Color = float4(FacadeColor(UV, Owner, G), log2(max(G.Depth, 1)));
+#endif
+}
