@@ -13,6 +13,7 @@
 #include "NaniteFeedback.h"
 #include "MaterialDomain.h"
 #include "MaterialShaderType.h"
+#include "MaterialShared.h"
 #include "MaterialShader.h"
 #include "Misc/ScopeRWLock.h"
 #include "Experimental/Containers/RobinHoodHashTable.h"
@@ -782,6 +783,9 @@ class FMeshDrawShaderBindings;
 
 struct FNaniteShadingPipeline
 {
+	// Cached commands can outlive the material's current shader map. The typed
+	// pass shaders borrow their CPU data from this exact map.
+	TRefCountPtr<FMaterialShaderMap> ShaderMap;
 	TPimplPtr<FNaniteBasePassData, EPimplPtrMode::DeepCopy> BasePassData;
 	TPimplPtr<FNaniteLumenCardData, EPimplPtrMode::DeepCopy> LumenCardData;
 	TPimplPtr<FNaniteMaterialCacheData, EPimplPtrMode::DeepCopy> MaterialCacheData;
@@ -789,8 +793,10 @@ struct FNaniteShadingPipeline
 
 	const FMaterialRenderProxy* MaterialProxy = nullptr;
 	const FMaterial* Material = nullptr;
-	FRHIComputeShader* ComputeShader = nullptr;
-	FRHIWorkGraphShader* WorkGraphShader = nullptr;
+	FComputeShaderRHIRef ComputeShader;
+	FWorkGraphShaderRHIRef WorkGraphShader;
+
+	void SetShadingShader(const TShaderRef<FShader>& Shader);
 
 #if WITH_DEBUG_VIEW_MODES
 	uint32 InstructionCount = 0;
@@ -820,6 +826,8 @@ struct FNaniteShadingPipeline
 		// Ignoring the lower 4 bits since they are likely zero anyway.
 		// Higher bits are more significant in 64 bit builds.
 		uint64 PipelineHash = uint64(reinterpret_cast<UPTRINT>(MaterialProxy) >> 4);
+		PipelineHash = CityHash128to64({ PipelineHash, PointerHash(ShaderMap.GetReference()) });
+		PipelineHash = CityHash128to64({ PipelineHash, HashCombineFast(PointerHash(ComputeShader.GetReference()), PointerHash(WorkGraphShader.GetReference())) });
 
 		// Combine shader flags hash and material hash
 		PipelineHash = CityHash128to64({ PipelineHash, ShadingFlagsHash });
@@ -850,7 +858,10 @@ struct FNaniteShadingEntryKeyFuncs : TDefaultMapHashableKeyFuncs<FNaniteShadingP
 {
 	static inline bool Matches(KeyInitType A, KeyInitType B)
 	{
-		return A.GetPipelineHash() == B.GetPipelineHash() && A.MaterialProxy == B.MaterialProxy;
+		return A.MaterialProxy == B.MaterialProxy && A.ShaderMap == B.ShaderMap
+			&& A.ComputeShader == B.ComputeShader && A.WorkGraphShader == B.WorkGraphShader
+			&& A.ShadingFlagsHash == B.ShadingFlagsHash && A.BoundTargetMask == B.BoundTargetMask
+			&& A.ShaderBindingsHash == B.ShaderBindingsHash;
 	}
 
 	static inline uint32 GetKeyHash(KeyInitType Key)

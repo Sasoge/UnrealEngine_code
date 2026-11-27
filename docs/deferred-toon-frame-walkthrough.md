@@ -31,6 +31,10 @@ flowchart TD
 
 ## 2. 从相机到原生光照
 
+Nanite 会缓存材质着色命令，随后由并行任务录制 Base Pass。每条缓存管线持有当时选中的材质 Shader Map 和对应的 RHI 着色器，直到使用它的命令释放。缓存键也包含两者的身份，同一材质更新着色器后可以建立新条目。Lumen 卡片捕获和 Material Cache 共用这套持有逻辑。[Nanite 着色管线](../Engine/Source/Runtime/Renderer/Private/Nanite/NaniteShared.h) · [Base Pass 命令录制](../Engine/Source/Runtime/Renderer/Private/Nanite/NaniteShading.cpp)
+
+2026-11-27 启动回归验证使用 D3D12 / SM6。此前 `Level_Day` 在第 3 帧创建计算管线时触发 RHI 资源删除断言。修复后，在 Nanite 开启时连续三次离屏启动编辑器并正常退出，两次保存了城市视口截图。独立游戏进程完成 450 帧，GPU 记录包含 `ShadeGBufferCS`。这次验证覆盖启动稳定性。
+
 | 阶段 | 本帧读取和生成什么 | 对画面有什么影响 |
 |---|---|---|
 | 建立视图 | 游戏线程上的盒体、共享着色资产和关卡距离组件提供配置。渲染线程使用场景代理和当前视图的数据，包括相机变换、视口和历史状态 | 一个盒体可以决定风格归属；同一栋楼的近端和远端可以处于不同距离档 |

@@ -327,7 +327,7 @@ bool LoadLumenCardPipeline(
 		ShadingPipeline.MaterialProxy		= MaterialProxy;
 		ShadingPipeline.Material			= MaterialProxy->GetMaterialNoFallback(FeatureLevel);
 		ShadingPipeline.BoundTargetMask		= 0x0u; //LumenCardComputeShader->GetBoundTargetMask();
-		ShadingPipeline.ComputeShader		= LumenCardComputeShader.GetComputeShader();
+		ShadingPipeline.SetShadingShader(LumenCardComputeShader);
 		ShadingPipeline.bIsTwoSided			= !!Section.MaterialRelevance.bTwoSided; // TODO: Force off?
 		ShadingPipeline.bIsMasked			= !!Section.MaterialRelevance.bMasked; // TODO: Force off?
 		ShadingPipeline.bNoDerivativeOps	= HasNoDerivativeOps(ShadingPipeline.ComputeShader);

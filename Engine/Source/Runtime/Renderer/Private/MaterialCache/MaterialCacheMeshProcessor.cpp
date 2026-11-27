@@ -166,7 +166,7 @@ bool LoadMaterialCacheNaniteShadingPipeline(
 	ShadingPipeline.MaterialProxy     = MaterialProxy;
 	ShadingPipeline.Material          = MaterialProxy->GetMaterialNoFallback(FeatureLevel);
 	ShadingPipeline.BoundTargetMask   = 0x0;
-	ShadingPipeline.ComputeShader     = ShadeCS.GetComputeShader();
+	ShadingPipeline.SetShadingShader(ShadeCS);
 	ShadingPipeline.bIsTwoSided       = Section.MaterialRelevance.bTwoSided;
 	ShadingPipeline.bIsMasked         = Section.MaterialRelevance.bMasked;
 	ShadingPipeline.bNoDerivativeOps  = Nanite::HasNoDerivativeOps(ShadingPipeline.ComputeShader);

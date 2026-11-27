@@ -664,8 +664,7 @@ bool LoadBasePassPipeline(
 		ShadingPipeline.MaterialProxy		= MaterialProxy;
 		ShadingPipeline.Material			= MaterialProxy->GetMaterialNoFallback(FeatureLevel);
 		ShadingPipeline.BoundTargetMask		= BasePassShader->GetBoundTargetMask();
-		ShadingPipeline.ComputeShader		= bUseWorkGraphShaders ? nullptr : BasePassShader.GetComputeShader();
-		ShadingPipeline.WorkGraphShader		= bUseWorkGraphShaders ? BasePassShader.GetWorkGraphShader() : nullptr;
+		ShadingPipeline.SetShadingShader(BasePassShader);
 		ShadingPipeline.bIsTwoSided			= !!Section.MaterialRelevance.bTwoSided;
 		ShadingPipeline.bIsMasked			= !!Section.MaterialRelevance.bMasked;
 		ShadingPipeline.bNoDerivativeOps	= HasNoDerivativeOps(ShadingPipeline.ComputeShader);
@@ -2096,6 +2095,17 @@ bool FNaniteRasterPipelines::ShouldBinRenderInCustomPass(uint16 BinIndex) const
 	const uint16 ArrayIndex = bPerPixelEval ? FNaniteRasterBinIndexTranslator::RevertBinIndex(BinIndex) : BinIndex;
 
 	return RefCounts.IsValidIndex(ArrayIndex) ? RefCounts[ArrayIndex] > 0 : false;
+}
+
+void FNaniteShadingPipeline::SetShadingShader(const TShaderRef<FShader>& Shader)
+{
+	// Material shader lookup returns a const view. Only refcounting the map
+	// requires a non-const pointer; never look it up again through the proxy.
+	ShaderMap = const_cast<FMaterialShaderMap*>(static_cast<const FMaterialShaderMap*>(Shader.GetShaderMap()));
+	const bool bWorkGraph = Shader->GetFrequency() == SF_WorkGraphComputeNode;
+	check(bWorkGraph || Shader->GetFrequency() == SF_Compute);
+	ComputeShader = bWorkGraph ? nullptr : Shader.GetComputeShader();
+	WorkGraphShader = bWorkGraph ? Shader.GetWorkGraphShader() : nullptr;
 }
 
 FNaniteShadingPipelines::FNaniteShadingPipelines()
