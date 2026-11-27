@@ -1134,8 +1134,8 @@ void EvaluateToonVolume(
         // artistic shadow override, band thresholds and volume-color mapping.
         float Replace = OutputMode == 3u ? 1.0f : saturate(MappedBandColorWeight);
         float3 GradedDirect = MappedBandColor * lerp(NativeDirect, Material, Replace) * PrimaryView.PreExposure;
-        // The band supplies the value; normalizing after per-light accumulation
-        // keeps light color and relative contributions without radial brightness falloff.
+        // Hue comes from the band-weighted light mixture; surface brightness
+        // follows the independently selected diffuse band.
         const bool LitBand = LightBandCount > 0u ? SelectedLightBand > 0u : ToonBinaryShadowMask < 0.5f;
         if (OutputMode == 4u && LitBand)
         {

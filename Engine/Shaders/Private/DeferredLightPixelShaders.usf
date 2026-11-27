@@ -151,6 +151,22 @@ float3 GetDeferredToonEffectiveResponse(float3 Position, float3 CameraVector,
     return max(GetDynamicLightingSplit(Position, CameraVector, Surface, 1.0f,
         Light, Visibility, Dither, Pixel, SurfaceShadow).DiffuseLighting.rgb, 0.0f);
 }
+
+// Quantize each visible light before mixing colors. The continuous luminance
+// used for band selection is exported separately in EffectiveLightContribution.a.
+float3 DeferredToonLightMixContribution(float3 ReferenceRGB)
+{
+    const float Peak = max3(ReferenceRGB.r, ReferenceRGB.g, ReferenceRGB.b);
+    if (Peak <= 0.0f)
+    {
+        return 0.0f;
+    }
+
+    // Two-stop weights handle dim and HDR lights alike. Compute in scene space
+    // so exposure cannot change a light's weight. Rescaling preserves its hue.
+    const float BandedPeak = exp2(2.0f * floor(0.5f * log2(Peak)));
+    return ReferenceRGB * (BandedPeak / Peak);
+}
 #endif
 
 uint GetLightingChannelMask(float2 UV)
@@ -569,7 +585,7 @@ void DeferredLightPixelMain(
                 const float3 ReferenceResponse = GetDeferredToonEffectiveResponse(DerivedParams.TranslatedWorldPosition,
                     DerivedParams.CameraVector, ReferenceSurface, LightData,
                     SubstrateShadowTermInputParameters.LightAttenuation, SubstrateShadowTermInputParameters.Dither, uint2(PixelPos));
-                ShadowContribution.gba = ReferenceResponse;
+                ShadowContribution.gba = DeferredToonLightMixContribution(ReferenceResponse);
                 EffectiveLightContribution = float4(SubstrateLighting.TotalDiffuseLighting, Luminance(ReferenceResponse));
                 // [DeferredToon] Shadow/channel/attenuation are applied per light before accumulation.
                 SpecularContribution.rgb += SubstrateLighting.TotalSpecularLighting;
@@ -792,7 +808,7 @@ void DeferredLightPixelMain(
             const float3 ReferenceResponse = GetDeferredToonEffectiveResponse(DerivedParams.TranslatedWorldPosition,
                 DerivedParams.CameraVector, ScreenSpaceData.GBuffer, LightData,
                 LightAttenuationForComposite, Dither, uint2(InputParams.PixelPos));
-            ShadowContribution.gba = ReferenceResponse;
+            ShadowContribution.gba = DeferredToonLightMixContribution(ReferenceResponse);
             EffectiveLightContribution = float4(VisibleLighting.DiffuseLighting.rgb, Luminance(ReferenceResponse));
             // [DeferredToon] Export the exact native visible specular, not an aggregate shadow approximation.
             SpecularContribution.rgb += VisibleLighting.SpecularLighting.rgb;
@@ -874,7 +890,7 @@ void DeferredLightPixelMain(
 #if LIGHTING_SHADOW_BUFFER_OUTPUT
 	// [LightingShadowBuffer] LightingBuffer RGB shares SceneColor's pre-exposed
 	// HDR space. Alpha is a dimensionless Shadow Channel mask and must not be
-	// scaled by exposure. ShadowBuffer.r is unitless; gba stores visible light on white.
+	// scaled by exposure. ShadowBuffer.r is unitless; gba stores band-weighted light color.
 	ShadowContribution.gba *= GetExposure();
 	LightingContribution.rgb *= GetExposure();
 	// [DeferredToon] SpecularContribution is pre-exposed in its own MRT.
@@ -1123,7 +1139,7 @@ void DeferredLightPixelMain(
         const float3 ReferenceResponse = GetDeferredToonEffectiveResponse(TranslatedWorldPosition, CameraVector,
             HairScreenSpaceData.GBuffer, LightData, bHairShadowReceiverChannelMatch ? LightAttenuation : 1.0f,
             Dither, PixelCoord) * AtmosphericTransmittance * HairLightingScale;
-        ShadowContribution.gba = ReferenceResponse * GetExposure();
+        ShadowContribution.gba = DeferredToonLightMixContribution(ReferenceResponse) * GetExposure();
         EffectiveLightContribution = float4(VisibleHairLighting.DiffuseLighting.rgb * AtmosphericTransmittance * HairLightingScale,
             Luminance(ReferenceResponse)) * GetExposure();
     }
