@@ -10,8 +10,8 @@
 
 1. 选中 `DeferredToonVolumeComponent`，Output Mode 选择 **Direct Light Grade** 或 **Toon Recompose**。
 2. 在 **Light Bands** 分类点击 **Apply Four Light Bands**。它填入四条配置并开启 Use Light Bands，不修改已有色曲线、输出模式或其他光照权重。
-3. 为观察纯色档位，Direct Light Grade 的两个 Color Replace Weight 都设为 1，Other Lighting Weight 和 Base Color Weight 设为 0；暂时关闭阴影纹理混合。Toon Recompose 本身就是替换输出。
-4. 使用 **Debug 24 · Selected Light Band** 查看选区，再调每档 Min Response 和颜色。
+3. Direct Light Grade 的亮档使用实际光色。观察独立的直接漫反射时，可关闭其他光照贡献和硬边直接高光。
+4. 使用 **22 · 所选明暗档位** 查看选区，再调每档 Min Response 和 Value。
 5. **Use Two Band Compatibility** 恢复旧二档，保留已编辑的多档数组以便重新开启。已有场景默认不启用多档。
 
 ## 四档预设
@@ -28,13 +28,13 @@ E 是场景线性的白色参考漫反射亮度，含逐灯遮挡、衰减、颜
 ## 每档参数
 
 - **Min Response**：进入该档的受光下限，含等号。
-- **Value**：档位输出值，0 最暗、1 最亮；用于 Debug 24、颜色曲线坐标以及两个 Replace Weight 之间的插值，不直接乘到最终颜色上。
+- **Value**：每档的明度级别，也是多档色板的采样坐标。直接光调色的亮档将它乘入灯色。
 - **Override Color / Color**：该档使用独立线性颜色，优先于色板曲线和旧端点。
 - **Shadow Mapping Weight**：该档对已有 2D / 3D 阴影纹理的接受权重，另乘全局纹理权重。设 0 则该档不接受阴影纹理；与 Value 独立。
 
-颜色来源优先级：Override Color → **Light Band Color Curve** 在 Value 处采样 → 旧 Shadow/Lighting Color Curve 的时间 1 端点按 Value 插值。旧端点之间的插值只产生有限个档位目标色，不会在每个像素上产生连续光照渐变。
+单档自定义色优先于多档色板。在直接光调色模式下，亮档将这些颜色作为灯色的乘色，留空时取白色。最暗档默认取盒体暗部端点。独立重组模式继续支持亮暗端点间插值。
 
-两个 Replace Weight 都设 1，所有档位都替换为目标色；都为 0，所有档位都对原生有效漫反射乘色；不同时按该档 Value 插值。例如暗端为 1、亮端为 0，Value=0.3 的档位替换权重为 0.7。
+直接光调色的最暗档使用 Shadow Color Replacement。所有亮档以有效灯光的相对 RGB 和自身 Value 着色。
 
 曝光和色调映射仍在后续运行，因此屏幕色块不保证等于曲线编辑器色块。若要求固定区内颜色，还需避免材质底色、纹理、残差与盒体边缘混合引入变化。
 

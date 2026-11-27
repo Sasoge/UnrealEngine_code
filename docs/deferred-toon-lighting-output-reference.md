@@ -234,7 +234,7 @@ MRT 写入继承实际深度测试、Opacity Mask 和材质求值，支持已验
 |---|---|---|---|
 | `EffectiveLightBuffer` | RGBA16F | **RGBA 都有预曝光** | RGBA 逐灯加法；A 不是有效性 |
 | `LightingBuffer` | RGBA16F | RGB 有预曝光，A 无 | RGB／艺术遮罩累积 |
-| `ShadowBuffer` | R16F | 无曝光 | 遮挡量累积，预览通常饱和 |
+| `ShadowBuffer` | RGBA16F | R 无预曝光，GBA 有预曝光 | R 累积遮挡；GBA 累积白色参考表面的有效直接光 RGB，亮档从中提取光色 |
 | `SpecularBuffer` | RGBA16F | RGB 有预曝光，A 无 | RGB 加法，A 最大朝向 |
 | `ToonIndirectDiffuse`、`ToonIndirectSpecular` | RGBA16F | RGB 有预曝光，A 无 | A=1 有效，A=0 缺失 |
 | `ToonReflectionClassifier` | RGBA16F | RGB 无预曝光，A 有 | RGB=接收表面 EnvBRDF，A=乘法前亮度；A=-1 无效。清漆二分回退原生 |
@@ -257,6 +257,8 @@ MRT 槽位限制针对**同一次绘制的颜色输出**，不是整个工程只
 ## 10. 当前最终合成顺序
 
 以下描述 `DirectLightGrade`，其他输出模式不能套用同一控制语义。基础 RT 的获取来自上述原生计算；**SceneColor 残差仅用于限制可扣除的预算，不用于猜测某层的来源**。
+
+直接漫反射的最暗档使用盒体暗部设置。亮档先对各灯的参考白表面 RGB 逐像素求和，再以最大通道归一化，乘离散档位明度、材质底色影响和可选档位乘色。原生材质直接漫反射仍用于下面的预算扣除。
 
 都在预曝光颜色空间，按每个颜色通道计算：
 

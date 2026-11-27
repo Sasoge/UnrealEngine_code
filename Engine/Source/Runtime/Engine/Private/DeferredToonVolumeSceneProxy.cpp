@@ -38,11 +38,12 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
     // samples. Changing this mode must not change the legacy curve mapping.
     BaseColorWeight = FMath::Clamp(Style_BaseColorWeight, 0.0f, 1.0f);
     ToonShadowThreshold = FMath::Clamp(Style_ToonShadowThreshold, 0.001f, 1.0f);
-    ToonLitColor = Style_LightingColorCurve ? Style_LightingColorCurve->GetLinearColorValue(1.0f) : FLinearColor::White;
+    const bool bLightDriven = OutputMode == static_cast<uint8>(EDeferredToonVolumeOutputMode::DirectLightGrade);
+    ToonLitColor = !bLightDriven && Style_LightingColorCurve ? Style_LightingColorCurve->GetLinearColorValue(1.0f) : FLinearColor::White;
     ToonDarkColor = Style_ShadowColorCurve ? Style_ShadowColorCurve->GetLinearColorValue(1.0f) : FLinearColor::Black;
     // [DeferredToon] Snapshot selection and color policy, never retain a UObject on the render thread.
     EffectiveLightThreshold = Style_EffectiveLightThreshold;
-    LitColorReplaceWeight = Style_LitColorReplaceWeight;
+    LitColorReplaceWeight = bLightDriven ? 1.0f : Style_LitColorReplaceWeight;
     ShadowColorReplaceWeight = Style_ShadowColorReplaceWeight;
     OtherLightingWeight = Style_OtherLightingWeight;
     // [DeferredToon] Sanitize numeric limits at the render boundary as well as in UI.
@@ -147,9 +148,11 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
             const FDeferredToonLightBand& Band = SortedBands[Index];
             const FLinearColor Color = Band.bOverrideColor ? Band.Color
                 : Style_LightBandColorCurve ? Style_LightBandColorCurve->GetLinearColorValue(Band.Value)
+                : bLightDriven ? (Index == 0 ? ToonDarkColor : FLinearColor::White)
                 : FMath::Lerp(ToonDarkColor, ToonLitColor, Band.Value);
-            LightBandParams[Index] = FVector4f(Band.MinResponse, Band.Value, Band.ShadowMappingWeight,
-                FMath::Lerp(FMath::Clamp(ShadowColorReplaceWeight, 0.0f, 1.0f), FMath::Clamp(LitColorReplaceWeight, 0.0f, 1.0f), Band.Value));
+            const float Replacement = bLightDriven ? (Index == 0 ? ShadowColorReplaceWeight : 1.0f)
+                : FMath::Lerp(ShadowColorReplaceWeight, LitColorReplaceWeight, Band.Value);
+            LightBandParams[Index] = FVector4f(Band.MinResponse, Band.Value, Band.ShadowMappingWeight, FMath::Clamp(Replacement, 0.0f, 1.0f));
             LightBandColors[Index] = FVector4f(Color.R, Color.G, Color.B, 1.0f);
         }
     }
@@ -196,14 +199,15 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
         {
             for (uint32 Other = 0; Other < Index; ++Other)
             {
-                if (LightBandColors[Index] == LightBandColors[Other]
+                if ((!bLightDriven || (Other != 0 && LightBandParams[Index].Y == LightBandParams[Other].Y))
+                    && LightBandColors[Index] == LightBandColors[Other]
                     && LightBandParams[Index].Z == LightBandParams[Other].Z
                     && LightBandParams[Index].W == LightBandParams[Other].W)
                 { OutlineRegionLabels[Index] = OutlineRegionLabels[Other]; break; }
             }
         }
     }
-    else if (ToonLitColor == ToonDarkColor && LitColorReplaceWeight == ShadowColorReplaceWeight
+    else if (!bLightDriven && ToonLitColor == ToonDarkColor && LitColorReplaceWeight == ShadowColorReplaceWeight
         && ShadowTextureWeight <= 0.0f && ShadowColorVolumeWeight <= 0.0f)
     { OutlineRegionLabels[1] = OutlineRegionLabels[0]; }
     DebugView = static_cast<uint8>(Component->DebugView);

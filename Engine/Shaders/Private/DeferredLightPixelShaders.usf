@@ -317,7 +317,7 @@ void DeferredLightPixelMain(
 	// [LightingShadowBuffer] Feature-on layout reserves Target1/2/3 for the
 	// accumulation buffers. Toon/Substrate outputs follow without collisions.
 	, out float4 LightingContribution : SV_Target1
-	, out float ShadowContribution : SV_Target2
+	, out float4 ShadowContribution : SV_Target2
 	// [DeferredToon] Keep direct specular independent from diffuse lighting.
 	, out float4 SpecularContribution : SV_Target3
 	// [DeferredToon] RGB native shadowed diffuse; A unit-white diffuse luminance.
@@ -538,7 +538,7 @@ void DeferredLightPixelMain(
 			const float ShadowChannelBufferAmount = bShadowChannelOnly
 				? saturate(SubstrateShadowTermInputParameters.LightAttenuation.x) * saturate(LightMask) * ShadowReceiverFilter * ShadowWeight
 				: 0.0f;
-			ShadowContribution += NativeShadowBufferAmount;
+			ShadowContribution.r += NativeShadowBufferAmount;
 			// [LightingShadowBuffer] Alpha carries only the subtractive channel;
 			// ordinary light accumulation above always writes alpha zero.
 			LightingContribution.a += ShadowChannelBufferAmount;
@@ -569,6 +569,7 @@ void DeferredLightPixelMain(
                 const float3 ReferenceResponse = GetDeferredToonEffectiveResponse(DerivedParams.TranslatedWorldPosition,
                     DerivedParams.CameraVector, ReferenceSurface, LightData,
                     SubstrateShadowTermInputParameters.LightAttenuation, SubstrateShadowTermInputParameters.Dither, uint2(PixelPos));
+                ShadowContribution.gba = ReferenceResponse;
                 EffectiveLightContribution = float4(SubstrateLighting.TotalDiffuseLighting, Luminance(ReferenceResponse));
                 // [DeferredToon] Shadow/channel/attenuation are applied per light before accumulation.
                 SpecularContribution.rgb += SubstrateLighting.TotalSpecularLighting;
@@ -778,7 +779,7 @@ void DeferredLightPixelMain(
 		const float ShadowChannelBufferAmount = bShadowChannelOnly
 			? saturate(LightAttenuationForComposite.x) * saturate(ShadowLightMask) * ShadowReceiverFilter * ShadowWeight
 			: 0.0f;
-		ShadowContribution += NativeShadowBufferAmount;
+		ShadowContribution.r += NativeShadowBufferAmount;
 		LightingContribution.a += ShadowChannelBufferAmount;
 	#endif
 		// [DeferredToon] Reuse the native split evaluation, rather than evaluating
@@ -791,6 +792,7 @@ void DeferredLightPixelMain(
             const float3 ReferenceResponse = GetDeferredToonEffectiveResponse(DerivedParams.TranslatedWorldPosition,
                 DerivedParams.CameraVector, ScreenSpaceData.GBuffer, LightData,
                 LightAttenuationForComposite, Dither, uint2(InputParams.PixelPos));
+            ShadowContribution.gba = ReferenceResponse;
             EffectiveLightContribution = float4(VisibleLighting.DiffuseLighting.rgb, Luminance(ReferenceResponse));
             // [DeferredToon] Export the exact native visible specular, not an aggregate shadow approximation.
             SpecularContribution.rgb += VisibleLighting.SpecularLighting.rgb;
@@ -872,7 +874,8 @@ void DeferredLightPixelMain(
 #if LIGHTING_SHADOW_BUFFER_OUTPUT
 	// [LightingShadowBuffer] LightingBuffer RGB shares SceneColor's pre-exposed
 	// HDR space. Alpha is a dimensionless Shadow Channel mask and must not be
-	// scaled by exposure; ShadowBuffer remains a scalar occlusion contribution.
+	// scaled by exposure. ShadowBuffer.r is unitless; gba stores visible light on white.
+	ShadowContribution.gba *= GetExposure();
 	LightingContribution.rgb *= GetExposure();
 	// [DeferredToon] SpecularContribution is pre-exposed in its own MRT.
 	SpecularContribution.rgb *= GetExposure();
@@ -943,7 +946,7 @@ void DeferredLightPixelMain(
 	// [LightingShadowBuffer] Hair keeps the reserved buffer slots; Target0 is
 	// its sample-lighting target while Target1/2/3 remain deterministic buffers.
 	, out float4 LightingContribution : SV_Target1
-	, out float ShadowContribution : SV_Target2
+	, out float4 ShadowContribution : SV_Target2
 	// [DeferredToon] Hair permutations must expose the same independent direct
 	// specular MRT as opaque permutations. Without this declaration the body
 	// below fails global shader compilation when USE_HAIR_LIGHTING is enabled.
@@ -1120,6 +1123,7 @@ void DeferredLightPixelMain(
         const float3 ReferenceResponse = GetDeferredToonEffectiveResponse(TranslatedWorldPosition, CameraVector,
             HairScreenSpaceData.GBuffer, LightData, bHairShadowReceiverChannelMatch ? LightAttenuation : 1.0f,
             Dither, PixelCoord) * AtmosphericTransmittance * HairLightingScale;
+        ShadowContribution.gba = ReferenceResponse * GetExposure();
         EffectiveLightContribution = float4(VisibleHairLighting.DiffuseLighting.rgb * AtmosphericTransmittance * HairLightingScale,
             Luminance(ReferenceResponse)) * GetExposure();
     }
@@ -1173,7 +1177,7 @@ void DeferredLightPixelMain(
 		? (1.0f - NativeHairShadowVisibility) * saturate(HairLightMask)
 			* LocalCoverage * HairShadowReceiverFilter * HairShadowWeight
 		: 0.0f;
-	ShadowContribution = NativeHairShadowAmount;
+	ShadowContribution.r = NativeHairShadowAmount;
 	LightingContribution.a += HairShadowChannelAmount;
 	if (bWriteLightingShadowBuffers == 0)
 	{

@@ -719,8 +719,8 @@ void FSceneTextures::InitializeViewFamily(FRDGBuilder& GraphBuilder, FViewFamily
 				Config.MobileMultiViewRenderTargetNumLayers);
 			const FRDGTextureDesc ShadowBufferDesc = FRDGTextureDesc::CreateRenderTargetTextureDesc(
 				Config.Extent,
-				PF_R16F,
-				FClearValueBinding::Black,
+				PF_FloatRGBA, // R: shadow mask, GBA: accumulated direct light on a white receiver.
+				FClearValueBinding::Transparent,
 				LightingShadowBufferFlags,
 				Config.bRequireMultiView,
 				Config.MobileMultiViewRenderTargetNumLayers);

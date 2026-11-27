@@ -830,7 +830,8 @@ void EvaluateToonVolume(
     }
 	const float EffectiveLitMask = EffectiveLight.a > 0.0f ? step(max(EffectiveLightThreshold, 0.0f), EffectiveLight.a) : 0.0f;
 	const float DirectLightMask = EffectiveLitMask;
-	const float NativeShadowMask = saturate(ShadowBufferTexture.SampleLevel(ShadowBufferSampler, UV, 0).r);
+	const float4 ShadowAndLight = ShadowBufferTexture.SampleLevel(ShadowBufferSampler, UV, 0);
+	const float NativeShadowMask = saturate(ShadowAndLight.r);
 	const float ShadowChannelMask = saturate(DirectLightInput.a);
 	// [DeferredToon] This union is diagnostic only; it does not drive surface colors.
 	const float CombinedShadowMask = saturate(NativeShadowMask + ShadowChannelMask * (1.0f - NativeShadowMask));
@@ -1133,6 +1134,16 @@ void EvaluateToonVolume(
         // artistic shadow override, band thresholds and volume-color mapping.
         float Replace = OutputMode == 3u ? 1.0f : saturate(MappedBandColorWeight);
         float3 GradedDirect = MappedBandColor * lerp(NativeDirect, Material, Replace) * PrimaryView.PreExposure;
+        // The band supplies the value; normalizing after per-light accumulation
+        // keeps light color and relative contributions without radial brightness falloff.
+        const bool LitBand = LightBandCount > 0u ? SelectedLightBand > 0u : ToonBinaryShadowMask < 0.5f;
+        if (OutputMode == 4u && LitBand)
+        {
+            float3 Incident = max(ShadowAndLight.gba, 0.0f);
+            float Peak = max3(Incident.r, Incident.g, Incident.b);
+            float3 LightTint = Peak > 0.0f ? Incident / max(Peak, 1e-20f) : 0.0f;
+            GradedDirect = Material * MappedBandColor * LightTint * SelectedLightBandValue * PrimaryView.PreExposure;
+        }
         if (OutputMode == 4u && bAdjustEmissive && GBufferData.ShadingModelID == SHADINGMODELID_UNLIT)
         {
             GradedDirect = 0;

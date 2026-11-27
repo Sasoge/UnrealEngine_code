@@ -26,7 +26,7 @@
 
 1. **Toon | Output**：启用盒体，选择输出模式，调整 Effect Strength。Direct Light Grade 下的 Keep Other Lighting 控制是否保留原画面的其余光照。
 2. **Toon | Light Bands**：选择二分或多档。多档编辑 Starts At（受光下限）和 Level（色板坐标）。数组标题同时显示两者，不再只显示容易误解的单个数值。
-3. **Toon | Colors**：选择配色，调整亮暗替换程度以及材质底色影响。
+3. **Toon | Colors**：直接光调色的亮区跟随灯色，调节材质底色影响和暗部配色。
 4. **Toon | Textures**：需要阴影贴图时再展开；指定 2D 纹理后才出现混合、平铺和偏移。3D 体积纹理放在本组高级属性中。
 5. **Toon | Box & Blending**：调整盒体半尺寸和边缘羽化。羽化曲线和重叠优先级放在本组高级属性中。
 
@@ -34,10 +34,10 @@
 
 ## 配色入口
 
-- **Light Endpoint Curve / Shadow Endpoint Curve**：原来的 Lighting Color Curve / Shadow Color Curve。生产模式下各取时间 1 的颜色；空值分别为白、黑。
-- **Band Palette Curve**：原来的 Light Band Color Curve。在每档 Level 处采样。启用有效多档并指定色板时，两个端点曲线自动隐藏；清空色板后恢复。无效数组（少于两档）仍显示二分阈值和端点，便于修正。
+- **Light Endpoint Curve / Shadow Endpoint Curve**：直接光调色使用灯色，默认从暗部端点取最暗档颜色。独立重组可用亮暗曲线在时间 1 的颜色生成色板。
+- **Band Palette Curve**：在各档 Level 处取色。直接光调色用它为亮档乘色，未指定时亮档采用中性白。
 - **Use Custom Color**：单档覆盖色，优先于色板和端点。各档的 Shadow Texture Influence 是高级属性，仍然可以独立调整。
-- **Light / Shadow Color Replacement**：0 为原生直接漫反射乘目标色，1 为目标色替换，中间档按 Level 插值。
+- **Shadow Color Replacement**：控制最暗档保留原生直接漫反射或使用暗部目标色的比例。亮档用灯色和该档 Level 着色。
 - **Material Color Influence**：控制替换色乘材质底色的程度。纯乘色模式下不显示，因为该参数不参与运算。
 - **Keep Other Lighting**：保留原生场景减去有效直接漫反射之后的残差；它不是已经独立提取出来的 GI。可能改变看到的色板颜色。
 

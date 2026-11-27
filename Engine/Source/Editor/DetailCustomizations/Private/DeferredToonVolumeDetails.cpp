@@ -211,7 +211,7 @@ void FDeferredToonVolumeDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBu
     // [DeferredToon] Show controls if ANY selected component needs them. An
     // invalid band array falls back to binary shading, so its endpoints and
     // binary threshold must remain editable even when Use Multiple Bands is on.
-    const auto EndpointVisibility = TAttribute<EVisibility>::CreateLambda([Objects]()
+    const auto EndpointVisibility = [Objects](bool bLightEndpoint)
     {
         for (const TWeakObjectPtr<UObject>& Object : Objects)
         {
@@ -221,7 +221,7 @@ void FDeferredToonVolumeDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBu
             {
                 return EVisibility::Visible;
             }
-            if (Component->OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade ||
+            if ((!bLightEndpoint && Component->OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade) ||
                 Component->OutputMode == EDeferredToonVolumeOutputMode::ToonRecompose)
             {
                 if (!Component->bUseLightBands || Component->LightBands.Num() < 2 || !Component->LightBandColorCurve)
@@ -231,13 +231,14 @@ void FDeferredToonVolumeDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBu
             }
         }
         return EVisibility::Collapsed;
-    });
+    };
     for (const FName Name : {GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, LightingColorCurve),
                             GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, ShadowColorCurve)})
     {
         if (IDetailPropertyRow* Row = DetailBuilder.EditDefaultProperty(DetailBuilder.GetProperty(Name)))
         {
-            Row->Visibility(EndpointVisibility);
+            const bool bLightEndpoint = Name == GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, LightingColorCurve);
+            Row->Visibility(TAttribute<EVisibility>::CreateLambda([EndpointVisibility, bLightEndpoint]() { return EndpointVisibility(bLightEndpoint); }));
         }
     }
     if (IDetailPropertyRow* Row = DetailBuilder.EditDefaultProperty(DetailBuilder.GetProperty(

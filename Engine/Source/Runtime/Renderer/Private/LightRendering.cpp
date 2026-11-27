@@ -2584,7 +2584,7 @@ static void AddLightingShadowBufferMRTInfo(
 {
 	(void)SceneTexturesConfig;
 	AddRenderTargetInfo(PF_FloatRGBA, TexCreate_RenderTargetable | TexCreate_ShaderResource, RenderTargetsInfo);
-	AddRenderTargetInfo(PF_R16F, TexCreate_RenderTargetable | TexCreate_ShaderResource, RenderTargetsInfo);
+	AddRenderTargetInfo(PF_FloatRGBA, TexCreate_RenderTargetable | TexCreate_ShaderResource, RenderTargetsInfo); // Shadow mask and reference light RGB.
 	// [DeferredToon] Match SpecularBuffer's PF_FloatRGBA allocation.
 	AddRenderTargetInfo(PF_FloatRGBA, TexCreate_RenderTargetable | TexCreate_ShaderResource, RenderTargetsInfo);
 	// [DeferredToon] EffectiveLightBuffer is Target4 in every feature-on permutation.

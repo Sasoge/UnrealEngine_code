@@ -1,5 +1,7 @@
 # 盒体漫反射映射：当前设计与清理边界
 
+2026-11-28 更新：「直接光调色」的亮档以白色参考表面收到的 RGB 混合灯色，再按该档 Value 定明度；最暗档仍使用盒体配色。本页旧亮部替换公式属于此前版本。当前流程见[逐帧渲染记录](deferred-toon-frame-walkthrough.md)。
+
 > 调试编号说明（2026-10-26）：本文保留当时的旧编号，运行命令和界面请按[新版索引对照表](deferred-toon-debug-view-indices.md)换算；`AOFilterDebug` 子模式编号不变。
 
 2026-10-26 总览入口：[光照独立输出：来源、提取与合成](deferred-toon-lighting-output-reference.md)。集中记录各分量对应的 Pass、Shader 提取点、RT 通道、曝光／有效性、AO 路径、当前合成顺序及未拆分范围；各专题保留实现和验证细节。
