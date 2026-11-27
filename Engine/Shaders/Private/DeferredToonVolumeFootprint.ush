@@ -1,0 +1,7 @@
+// A depth jump in a derivative pair must not stretch a volume footprint
+// from the visible surface to another object or the sky.
+bool2 ToonVolumeContinuousDepthAxes(float ViewDepth)
+{
+    float2 DepthStep = abs(float2(ddx_fine(ViewDepth), ddy_fine(ViewDepth)));
+    return DepthStep <= max(1.0f, 0.02f * ViewDepth);
+}

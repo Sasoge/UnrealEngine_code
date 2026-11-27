@@ -10,10 +10,8 @@ uint2 TileOrigin;
 uint2 TileGrid;
 uint TileWordCount;
 
-float3 RegionWorldPosition(float2 UV, float2 ScreenPos)
+float3 RegionWorldPosition(float Depth, float2 ScreenPos)
 {
-    UV = clamp(UV, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax);
-    float Depth = ConvertFromDeviceZ(DepthTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r);
     float3 Translated = mul(float4(GetScreenPositionForProjectionType(ScreenPos, Depth), Depth, 1), PrimaryView.ScreenToTranslatedWorld).xyz;
     return DFFastSubtractDemote(Translated, PrimaryView.PreViewTranslation);
 }
@@ -34,16 +32,17 @@ void BuildTilesCS(uint3 GroupId : SV_GroupID, uint3 ThreadId : SV_GroupThreadID,
     float2 Position = float2(Pixel) + 0.5;
     float2 UV = Position * Input_ExtentInverse;
     float2 ScreenPos = (Position - Input_ViewportMin) * Input_ViewportSizeInverse * float2(2, -2) + float2(-1, 1);
-    TileWorld[Lane] = RegionWorldPosition(UV, ScreenPos);
+    float DeviceZ = DepthTexture.SampleLevel(GlobalPointClampedSampler, clamp(UV, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax), 0).r;
+    TileWorld[Lane] = RegionWorldPosition(ConvertFromDeviceZ(DeviceZ), ScreenPos);
     GroupMemoryBarrierWithGroupSync();
     uint Quad = Lane & ~17u;
-    // Cover both coarse and fine derivative implementations. Depth discontinuities
-    // can extrapolate the four coverage samples well beyond a projected box rect.
+    // Bound both derivative pairs. The pixel shader can discard either axis at
+    // a depth discontinuity, so the unmasked extent is conservative.
     float3 Dx = max(abs(TileWorld[Quad+1u] - TileWorld[Quad]), abs(TileWorld[Quad+17u] - TileWorld[Quad+16u]));
     float3 Dy = max(abs(TileWorld[Quad+16u] - TileWorld[Quad]), abs(TileWorld[Quad+17u] - TileWorld[Quad+1u]));
     float3 Radius = (Dx + Dy) * 0.25;
     bool Valid = all(Pixel >= Input_ViewportMin) && all(Pixel < Input_ViewportMax)
-        && DepthTexture.SampleLevel(GlobalPointClampedSampler, clamp(UV, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax), 0).r > 0.0;
+        && DeviceZ > 0.0;
     float3 MinPosition = TileWorld[Lane] - Radius;
     float3 MaxPosition = TileWorld[Lane] + Radius;
     // Non-finite reconstruction must keep candidates, never silently drop them.
@@ -77,6 +76,7 @@ void BuildTilesCS(uint3 GroupId : SV_GroupID, uint3 ThreadId : SV_GroupThreadID,
     }
 }
 #else
+#include "DeferredToonVolumeFootprint.ush"
 StructuredBuffer<uint> TileMasks;
 
 float RegionCurve(uint Offset, float Value)
@@ -143,9 +143,11 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
 {
     float2 UV = clamp(UVAndScreenPos.xy, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax);
     float DeviceZ = DepthTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
-    float3 World = RegionWorldPosition(UV, UVAndScreenPos.zw);
-    float3 WorldDx = ddx(World);
-    float3 WorldDy = ddy(World);
+    float Depth = ConvertFromDeviceZ(DeviceZ);
+    float3 World = RegionWorldPosition(Depth, UVAndScreenPos.zw);
+    bool2 Continuous = ToonVolumeContinuousDepthAxes(Depth);
+    float3 WorldDx = Continuous.x ? ddx_fine(World) : 0.0;
+    float3 WorldDy = Continuous.y ? ddy_fine(World) : 0.0;
     float WinnerTier = 0;
     float Winner = 0.0;
     float4 Coverage = 0.0;

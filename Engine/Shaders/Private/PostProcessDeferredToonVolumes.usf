@@ -1,5 +1,6 @@
 #include "Common.ush"
 #include "DeferredToonSurfaceMetadata.ush"
+#include "DeferredToonVolumeFootprint.ush"
 #include "DeferredShadingCommon.ush"
 #include "PostProcessCommon.ush"
 #include "ScreenPass.ush"
@@ -773,7 +774,9 @@ void EvaluateToonVolume(
 	// [DeferredToon] Use the pixel footprint of the signed box distance as a
 	// minimum edge width. The previous hard step at each face shimmered under
 	// editor camera/TSR jitter, especially when EdgeFalloff was zero.
-	const float EdgeAAWidth = max(fwidth(EdgeDistance), 1e-4f);
+	const bool2 Continuous = ToonVolumeContinuousDepthAxes(SceneDepth);
+	const float2 EdgeStep = abs(float2(ddx_fine(EdgeDistance), ddy_fine(EdgeDistance)));
+	const float EdgeAAWidth = max((Continuous.x ? EdgeStep.x : 0.0f) + (Continuous.y ? EdgeStep.y : 0.0f), 1e-4f);
 	const float EdgeWidth = max(EdgeFalloff * 0.5f, EdgeAAWidth);
 	const float BoxWeight = smoothstep(0.0f, EdgeWidth, EdgeDistance);
 	const float FalloffWeight = SampleCurve(BoxWeight);
