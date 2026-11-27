@@ -87,7 +87,7 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
     const bool FarContour = CenterFeature.r < 0.0;
     // Keep major far silhouettes legible in display pixels after TSR.
     float DepthWidth = FarContour ? max(Width, min(Style.x, 1.25)) : Width;
-    float2 EdgeWidths = float2(DepthWidth, FarContour ? 0.0 : Width * 0.5);
+    float2 EdgeWidths = float2(DepthWidth, FarContour ? DepthWidth * 0.6 : Width * 0.5);
     float DepthThreshold = FarContour ? max(Style.y, 0.12) : Style.y;
     const bool ClusterDepth = bOutlineMaterialClusters != 0u && CenterFeature.a > 1.5f;
     float3 Result = 0.0;
@@ -137,6 +137,19 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
                 float4 NeighborFeature = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0);
                 bool SameOwner = NeighborFeature.g == CenterFeature.g;
                 bool DifferentRegion = CenterFeature.r > 0.0 && NeighborFeature.r > 0.0 && NeighborFeature.r != CenterFeature.r;
+                // Draw on the darker side. Require a second pixel of the same
+                // fill behind it so isolated dark samples do not acquire ink.
+                if (FarContour && SameOwner && NeighborFeature.a > 0.5 && NeighborFeature.r < CenterFeature.r && HasOpposite)
+                {
+                    float4 Behind = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, OppositeUV, 0);
+                    float2 AcrossUV = NeighborUV + Axis * Input_ExtentInverse;
+                    float4 Across = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, AcrossUV, 0);
+                    if (Inside(AcrossUV) && Behind.g == CenterFeature.g && Behind.a > 0.5 && Behind.r == CenterFeature.r
+                        && Across.g == CenterFeature.g && Across.a > 0.5 && Across.r == NeighborFeature.r)
+                    {
+                        Result.y = max(Result.y, 0.42 * Coverage.y);
+                    }
+                }
                 if (NeighborFeature.a > 0.5 && SameOwner && DifferentRegion)
                 {
                     Result.y = max(Result.y, Coverage.y);

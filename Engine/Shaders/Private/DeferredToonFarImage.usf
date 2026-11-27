@@ -18,60 +18,119 @@ bool InsideFarView(float2 UV)
     return all(UV >= Input_UVViewportBilinearMin) && all(UV <= Input_UVViewportBilinearMax);
 }
 
-float3 FacadeColor(float2 UV, uint Owner, FGBufferData G)
+static const float3 LumaWeights = float3(0.2126, 0.7152, 0.0722);
+
+// The facade stores untinted material RGB and continuous direct-light coverage.
+// Group boundaries and band history are independent of the artist's palette.
+float4 FacadeSurface(float2 UV, uint Owner, FGBufferData G)
 {
-    uint Index = (FAR_MAX_BANDS + 1) * (Owner - 1);
-    float4 Params = Styles[Index];
-    if (Params.z == 0 || (Params.z == 4 && G.ShadingModelID == SHADINGMODELID_UNLIT)) { return 0; }
-    float4 Light = max(DirectLight.SampleLevel(GlobalPointClampedSampler, UV, 0) * PrimaryView.OneOverPreExposure, 0);
+    float4 Params = Styles[(FAR_MAX_BANDS + 1) * (Owner - 1)];
+    if (Params.z == 0 || (Params.z == 4 && G.ShadingModelID == SHADINGMODELID_UNLIT)) { return float4(0,0,0,-1); }
+    float Response = max(DirectLight.SampleLevel(GlobalPointClampedSampler, UV, 0).a * PrimaryView.OneOverPreExposure, 0);
     float Shadow = saturate(SceneTexturesStruct.LightingBufferTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).a);
-    float LitWeight = (1 - Shadow) * Light.a / (Light.a + max(Params.y, 0.02));
-    uint Last = uint(Params.w) - 1;
-    float Stop = saturate(LitWeight) * Last;
-    uint Low = uint(Stop);
-    float4 Palette = lerp(Styles[Index + 1 + Low], Styles[Index + 1 + min(Low + 1, Last)], frac(Stop));
-    float3 Albedo = lerp(0.40.xxx, G.BaseColor, saturate(Params.x));
-    float3 Carrier = Params.z == 3 ? Albedo : lerp(Light.rgb, Albedo, saturate(Palette.a));
-    return max(Palette.rgb * Carrier, 0);
+    return float4(G.BaseColor, (1 - Shadow) * Response / (Response + max(Params.y, 0.02)));
 }
 
 #if FAR_RESOLVE
-// A shared local mean guides the color weights. A lone dark rail cannot
-// protect itself against its broad background by acting as its own guide.
-float3 GroupFacade(float2 UV, float Key, float4 Center)
+float3 PaintFacade(uint Owner, float4 Surface, float3 Direct)
 {
-    if (Filter.x <= 0) { return Center.rgb; }
-    float3 Colors[25];
-    float Weights[25];
-    float3 Sum = 0;
-    float Total = 0;
+    uint Index = (FAR_MAX_BANDS + 1) * (Owner - 1);
+    float4 Params = Styles[Index];
+    uint Last = uint(Params.w) - 1;
+    float Stop = saturate(Surface.a) * Last;
+    uint Low = uint(Stop);
+    float4 Palette = lerp(Styles[Index + 1 + Low], Styles[Index + 1 + min(Low + 1, Last)], frac(Stop));
+    float3 Albedo = lerp(0.40.xxx, Surface.rgb, saturate(Params.x));
+    return max(Palette.rgb * (Params.z == 3 ? Albedo : lerp(Direct, Albedo, saturate(Palette.a))), 0);
+}
+
+float StructureValue(float4 Surface)
+{
+    // Preserve intrinsic value differences even inside a completely cast shadow.
+    return max(dot(Surface.rgb, LumaWeights), 0.009) * lerp(0.25, 1.0, Surface.a);
+}
+
+struct FFacadeSector
+{
+    float4 Surface;
+    float3 Direct;
+    float3 Normal;
+    float2 Moments;
+    float Weight;
+};
+
+void GroupFacade(float2 UV, float Key, float Depth, inout float4 Surface, inout float3 Direct)
+{
+    if (Filter.x <= 0) { return; }
+    FFacadeSector Sectors[4] = (FFacadeSector[4])0;
+    float CenterValue = sqrt(StructureValue(Surface));
     [unroll] for (int Y = -2; Y <= 2; ++Y)
     {
         [unroll] for (int X = -2; X <= 2; ++X)
         {
-            int I = (Y + 2) * 5 + X + 2;
-            float2 Tap = UV + round(float2(X,Y) * Filter.x * 0.5) * Input_ExtentInverse;
-            float4 C = Source.SampleLevel(GlobalPointClampedSampler, Tap, 0);
-            float W = exp2(-0.25 * (X*X + Y*Y));
-            W *= 1 - smoothstep(0.025, 0.09, abs(C.a - Center.a));
-            if (!InsideFarView(Tap) || Selection.SampleLevel(GlobalPointClampedSampler, Tap, 0).r != Key) { W = 0; }
-            Colors[I] = C.rgb;
-            Weights[I] = W;
-            Sum += W * C.rgb;
-            Total += W;
+            float2 Tap = UV + round(float2(X, Y) * Filter.x * 0.5) * Input_ExtentInverse;
+            if (!InsideFarView(Tap) || Selection.SampleLevel(GlobalPointClampedSampler, Tap, 0).r != Key) { continue; }
+            float RelativeDepth = abs(CalcSceneDepth(Tap) - Depth) / max(Depth, 1);
+            float W = 1 - smoothstep(0.012, 0.055, RelativeDepth);
+            float4 Sample = Source.SampleLevel(GlobalPointClampedSampler, Tap, 0);
+            if (Sample.a < 0) { continue; }
+            float3 Radiance = DirectLight.SampleLevel(GlobalPointClampedSampler, Tap, 0).rgb;
+            float3 Normal = DecodeNormal(SceneTexturesStruct.GBufferATexture.SampleLevel(GlobalPointClampedSampler, Tap, 0).xyz);
+            float V = sqrt(StructureValue(Sample));
+            [unroll] for (int Q = 0; Q < 4; ++Q)
+            {
+                if (((Q & 1) ? X >= 0 : X <= 0) && ((Q & 2) ? Y >= 0 : Y <= 0))
+                {
+                    Sectors[Q].Surface += W * Sample;
+                    Sectors[Q].Direct += W * Radiance;
+                    Sectors[Q].Normal += W * Normal;
+                    Sectors[Q].Moments += W * float2(V, V*V);
+                    Sectors[Q].Weight += W;
+                }
+            }
         }
     }
-    float3 Guide = sqrt(max(Sum / max(Total, 1e-6), 0));
-    Sum = 0;
-    Total = 0;
-    [unroll] for (int I = 0; I < 25; ++I)
+    float4 SurfaceSum = 0;
+    float3 DirectSum = 0;
+    float Total = 0;
+    [unroll] for (int Q = 0; Q < 4; ++Q)
     {
-        float3 Delta = sqrt(max(Colors[I], 0)) - Guide;
-        float W = Weights[I] / (1 + 24 * dot(Delta, Delta));
-        Sum += W * Colors[I];
+        FFacadeSector S = Sectors[Q];
+        float Inv = rcp(max(S.Weight, 1e-5));
+        float2 M = S.Moments * Inv;
+        float Variance = max(M.y - M.x*M.x, 0);
+        float NormalSpread = saturate(1 - length(S.Normal * Inv));
+        float Delta = M.x - CenterValue;
+        float Score = rcp(0.006 + Variance + 0.15 * Delta*Delta + 0.07 * NormalSpread);
+        float Support = S.Weight / 9;
+        float W = Support * Support * Score * Score;
+        SurfaceSum += W * Inv * S.Surface;
+        DirectSum += W * Inv * S.Direct;
         Total += W;
     }
-    return Sum / max(Total, 1e-6);
+    Surface = SurfaceSum / max(Total, 1e-6);
+    Direct = DirectSum * PrimaryView.OneOverPreExposure / max(Total, 1e-6);
+}
+
+// Estimate the broader face value in the same region, rejecting depth breaks.
+float FacadeReference(float2 UV, float Key, float Depth, float CenterValue)
+{
+    float Sum = CenterValue, Weight = 1;
+    [unroll] for (int Y = -1; Y <= 1; ++Y)
+    {
+        [unroll] for (int X = -1; X <= 1; ++X)
+        {
+            if (X == 0 && Y == 0) { continue; }
+            float2 Tap = UV + float2(X,Y) * round(Filter.x * 1.65) * Input_ExtentInverse;
+            if (!InsideFarView(Tap) || Selection.SampleLevel(GlobalPointClampedSampler, Tap, 0).r != Key) { continue; }
+            float4 Sample = Source.SampleLevel(GlobalPointClampedSampler, Tap, 0);
+            if (Sample.a < 0) { continue; }
+            float W = 1 - smoothstep(0.012, 0.055, abs(CalcSceneDepth(Tap) - Depth) / max(Depth, 1));
+            Sum += W * clamp(StructureValue(Sample), CenterValue * 0.35, CenterValue * 2.8);
+            Weight += W;
+        }
+    }
+    return Sum / Weight;
 }
 
 float StableBand(float2 UV, uint Owner, inout float Position)
@@ -134,19 +193,26 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : 
     uint Owner = uint(Region.x);
 #if FAR_RESOLVE
     float4 Center = Source.SampleLevel(GlobalPointClampedSampler, UV, 0);
-    float3 Grouped = GroupFacade(UV, Region.x, Center);
-    float Luma = dot(Grouped, float3(0.2126, 0.7152, 0.0722));
-    // Log-spaced dark stops leave room for windows within a blue shadow.
-    float Exposure = log2(max(Luma / Filter.y, 1e-6));
-    float Position = clamp(Exposure / 1.43 + 4, 0, 4);
+    if (Center.a < 0) { return; }
+    float Depth = CalcSceneDepth(UV);
+    float4 Grouped = Center;
+    float3 Direct = DirectLight.SampleLevel(GlobalPointClampedSampler, UV, 0).rgb * PrimaryView.OneOverPreExposure;
+    float3 Raw = PaintFacade(Owner, Center, Direct);
+    GroupFacade(UV, Region.x, Depth, Grouped, Direct);
+    float3 Painted = PaintFacade(Owner, Grouped, Direct);
+    float Value = StructureValue(Grouped);
+    float Broad = Filter.x > 0 ? FacadeReference(UV, Region.x, Depth, Value) : Value;
+    // Anchor the ramp to the surrounding facade, retaining an absolute exposure reference.
+    float Reference = exp2(lerp(log2(Filter.y * 0.18), log2(max(Broad, 1e-6)), 0.85));
+    float Position = clamp(2 + log2(Value / Reference) / 0.48, 0, 4);
     float Band = StableBand(UV, Owner, Position);
-    // Keep a low nonzero first tone for ink-blue shadow facades.
-    float Level = exp2((Band - 4) * 1.43);
-    float3 Fill = Grouped * (Filter.y * Level / max(Luma, 1e-6));
-    Color = float4(Preview == 1 ? Center.rgb : Preview == 2 ? Grouped : Fill, Band);
-    State = float4(Owner, Band, Center.a, Position);
+    // Retain the facade pigment while separating its supported value groups.
+    float BandGain = exp2((Band - 2) * 0.48);
+    float3 Fill = Painted * BandGain;
+    Color = float4(Preview == 1 ? Raw : Preview == 2 ? Painted : Fill, Band);
+    State = float4(Owner, Band, log2(max(Depth, 1)), Position);
 #else
     FGBufferData G = GetGBufferData(UV);
-    Color = float4(FacadeColor(UV, Owner, G), log2(max(G.Depth, 1)));
+    Color = FacadeSurface(UV, Owner, G);
 #endif
 }
