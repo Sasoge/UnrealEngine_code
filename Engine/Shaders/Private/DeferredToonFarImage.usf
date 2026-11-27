@@ -24,7 +24,7 @@ static const float3 LumaWeights = float3(0.2126, 0.7152, 0.0722);
 // Group boundaries and band history are independent of the artist's palette.
 float4 FacadeSurface(float2 UV, uint Owner, FGBufferData G)
 {
-    float4 Params = Styles[(FAR_MAX_BANDS + 1) * (Owner - 1)];
+    float4 Params = Styles[Owner - 1];
     if (Params.z == 0 || (Params.z == 4 && G.ShadingModelID == SHADINGMODELID_UNLIT)) { return float4(0,0,0,-1); }
     float Response = max(DirectLight.SampleLevel(GlobalPointClampedSampler, UV, 0).a * PrimaryView.OneOverPreExposure, 0);
     float Shadow = saturate(SceneTexturesStruct.LightingBufferTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).a);
@@ -32,18 +32,6 @@ float4 FacadeSurface(float2 UV, uint Owner, FGBufferData G)
 }
 
 #if FAR_RESOLVE
-float3 PaintFacade(uint Owner, float4 Surface, float3 Direct)
-{
-    uint Index = (FAR_MAX_BANDS + 1) * (Owner - 1);
-    float4 Params = Styles[Index];
-    uint Last = uint(Params.w) - 1;
-    float Stop = saturate(Surface.a) * Last;
-    uint Low = uint(Stop);
-    float4 Palette = lerp(Styles[Index + 1 + Low], Styles[Index + 1 + min(Low + 1, Last)], frac(Stop));
-    float3 Albedo = lerp(0.40.xxx, Surface.rgb, saturate(Params.x));
-    return max(Palette.rgb * (Params.z == 3 ? Albedo : lerp(Direct, Albedo, saturate(Palette.a))), 0);
-}
-
 float StructureValue(float4 Surface)
 {
     // Preserve intrinsic value differences even inside a completely cast shadow.
@@ -179,7 +167,7 @@ float StableBand(float2 UV, uint Owner, inout float Position)
 
 void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : SV_Target0
 #if FAR_RESOLVE
-    , out float4 State : SV_Target1
+    , out float4 State : SV_Target1, out float3 OutDirect : SV_Target2
 #endif
 )
 {
@@ -188,6 +176,7 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : 
     Color = 0;
 #if FAR_RESOLVE
     State = 0;
+    OutDirect = 0;
 #endif
     if (frac(Region.x) != 0.25 || Region.y == 0) { return; }
     uint Owner = uint(Region.x);
@@ -197,19 +186,21 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : 
     float Depth = CalcSceneDepth(UV);
     float4 Grouped = Center;
     float3 Direct = DirectLight.SampleLevel(GlobalPointClampedSampler, UV, 0).rgb * PrimaryView.OneOverPreExposure;
-    float3 Raw = PaintFacade(Owner, Center, Direct);
+    float3 RawDirect = Direct;
     GroupFacade(UV, Region.x, Depth, Grouped, Direct);
-    float3 Painted = PaintFacade(Owner, Grouped, Direct);
     float Value = StructureValue(Grouped);
     float Broad = Filter.x > 0 ? FacadeReference(UV, Region.x, Depth, Value) : Value;
     // Anchor the ramp to the surrounding facade, retaining an absolute exposure reference.
     float Reference = exp2(lerp(log2(Filter.y * 0.18), log2(max(Broad, 1e-6)), 0.85));
     float Position = clamp(2 + log2(Value / Reference) / 0.48, 0, 4);
     float Band = StableBand(UV, Owner, Position);
-    // Retain the facade pigment while separating its supported value groups.
-    float BandGain = exp2((Band - 2) * 0.48);
-    float3 Fill = Painted * BandGain;
-    Color = float4(Preview == 1 ? Raw : Preview == 2 ? Painted : Fill, Band);
+    // A flat facade has the same narrow and broad value. It must carry unit
+    // gain at every exposure, including when the history still holds an old band.
+    float Contrast = abs(log2(Value / max(Broad, 1e-6)));
+    float Gain = Preview == 1 || Preview == 2 ? 1 : exp2((Band - 2) * 0.48 * smoothstep(0.05, 0.35, Contrast));
+    float3 Material = lerp(1.0.xxx, Preview == 1 ? Center.rgb : Grouped.rgb, saturate(Styles[Owner - 1].x));
+    Color = float4(Material * Gain, Band);
+    OutDirect = max(Preview == 1 ? RawDirect : Direct, 0) * Gain;
     State = float4(Owner, Band, log2(max(Depth, 1)), Position);
 #else
     FGBufferData G = GetGBufferData(UV);
