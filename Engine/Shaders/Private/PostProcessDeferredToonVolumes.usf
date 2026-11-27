@@ -1295,9 +1295,13 @@ void EvaluateToonVolume(
             const bool FarContour = ValidSurface && Simplified && DetailTier == 2;
             const float BandLabel = FarContour ? -(1.0f + FarBandPosition)
                 : ValidBand ? float(TOON_SCALAR(OutlineRegionLabels, min(RegionIndex, 7u))) : 0.0f;
+            // The alpha channel already distinguishes ordinary/cluster surfaces and
+            // the middle tier. One exact fractional bit marks a visible shadow band.
+            const bool Cluster = bValidEmissive && IsToonOutlineCluster(EmissiveSample.a);
+            const bool ShadowFill = ValidBand && DetailTier <= 1 && !Cluster && ToonBinaryShadowMask > 0.5f;
             OutOutlineFeatures = float4(BandLabel,
-                OutlineOwnerIndex, Weight, ValidSurface && !Silhouette && !(FarContour && FarImagePreview != 0) ? (bValidEmissive && IsToonOutlineCluster(EmissiveSample.a) ? 2.0f : 1.0f)
-                    + (Simplified && DetailTier == 1 ? 0.25f : 0.0f) : 0.0f);
+                OutlineOwnerIndex, Weight, ValidSurface && !Silhouette && !(FarContour && FarImagePreview != 0) ? (Cluster ? 2.0f : 1.0f)
+                    + (Simplified && DetailTier == 1 ? 0.25f : 0.0f) + (ShadowFill ? 0.125f : 0.0f) : 0.0f);
 #if TOON_OUTLINE_LAYERS
             // Negative is unavailable; zero is a valid unlit/unoccluded band endpoint.
             const bool Grade = ValidSurface && OutputMode == 4u;

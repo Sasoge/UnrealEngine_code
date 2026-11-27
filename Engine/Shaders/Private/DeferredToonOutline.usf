@@ -72,6 +72,27 @@ float ExtraBoundary(float4 A, float4 B, float4 T, float4 U, float4 Sources, floa
     return max(max(max(Highlight,Texture),max(Material,AO)),max(Indirect,Reflection));
 }
 
+// Inputs are point sampled before ink, TSR and display mapping. Use material
+// contrast to propose a boundary, then require two supported visible fills.
+float ShadowFillBoundary(float3 Base, float3 Fill, float2 NeighborUV, float2 BehindUV, float2 AcrossUV)
+{
+    float3 NeighborBase = SceneTexturesStruct.GBufferCTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0).rgb;
+    float3 BaseContrast = abs(NeighborBase - Base) / max(max(NeighborBase, Base), 0.025f);
+    if (max3(BaseContrast.r, BaseContrast.g, BaseContrast.b) < 0.12f || !Inside(AcrossUV)) { return 0; }
+    float3 Neighbor = SceneColorTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0).rgb;
+    float3 Scale = rcp(max(max(Fill, Neighbor), 0.006f * View.PreExposure));
+    float3 Delta = (Neighbor - Fill) * Scale;
+    float3 D = abs(Delta);
+    // Choose one side even for different hues of equal luminance.
+    float SignedContrast = D.r >= max(D.g, D.b) ? Delta.r : (D.g >= D.b ? Delta.g : Delta.b);
+    if (SignedContrast <= 0.12f) { return 0; }
+    float3 Behind = SceneColorTexture.SampleLevel(GlobalPointClampedSampler, BehindUV, 0).rgb;
+    float3 Across = SceneColorTexture.SampleLevel(GlobalPointClampedSampler, AcrossUV, 0).rgb;
+    float3 Variation = max(abs(Behind - Fill), abs(Across - Neighbor)) * Scale;
+    return smoothstep(0.12f, 0.32f, SignedContrast)
+        * (1.0f - smoothstep(0.25f, 0.55f, max3(Variation.r, Variation.g, Variation.b) / SignedContrast));
+}
+
 float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, float4 Extra)
 {
     float CenterDepth = InverseDepth(UV);
@@ -83,7 +104,7 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
     float Width = Style.x * clamp(1200.0 * ProjectionScale, 0.25, 1.0);
     // Only the winning region's far tier writes negative light-band labels.
     // Test the foreground surface so a box boundary alone never creates ink.
-    const bool Middle = frac(CenterFeature.a) == 0.25f;
+    const bool Middle = frac(CenterFeature.a) >= 0.25f;
     const bool FarContour = CenterFeature.r < 0.0;
     // Keep major far silhouettes legible in display pixels after TSR.
     float DepthWidth = FarContour ? max(Width, min(Style.x, 1.25)) : Width;
@@ -95,8 +116,11 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
     const bool HasLayers = !FarContour && (any(Sources > 0.0) || any(Extra.xy > 0.0));
     float4 CenterLayers = HasLayers ? OutlineLayersTexture.SampleLevel(GlobalPointClampedSampler, UV, 0) : -1.0;
     float4 CenterTexture = HasLayers ? OutlineTextureAndReflection.SampleLevel(GlobalPointClampedSampler, UV, 0) : -1.0;
+    const bool ShadowFill = Style.w > 0.0f && (CenterFeature.a == 1.125f || CenterFeature.a == 1.375f);
+    float3 CenterBase = ShadowFill ? SceneTexturesStruct.GBufferCTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rgb : 0;
+    float3 CenterFill = ShadowFill ? SceneColorTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rgb : 0;
     // Point samples on the render grid; fractional coverage handles display-pixel
-    // widths below a render pixel. No final-scene RGB or material normals are used.
+    // widths below a render pixel.
     static const int2 Directions[8] = {
         int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1),
         int2(1, 1), int2(-1, -1), int2(1, -1), int2(-1, 1)
@@ -153,6 +177,11 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
                 if (NeighborFeature.a > 0.5 && SameOwner && DifferentRegion)
                 {
                     Result.y = max(Result.y, Coverage.y);
+                }
+                if (ShadowFill && SameOwner && NeighborFeature.r == CenterFeature.r && NeighborFeature.a == CenterFeature.a && HasOpposite)
+                {
+                    float Edge = ShadowFillBoundary(CenterBase, CenterFill, NeighborUV, OppositeUV, NeighborUV + Axis * Input_ExtentInverse);
+                    Result.y = max(Result.y, Coverage.y * Edge);
                 }
                 if (NeighborFeature.a > 0.5 && NeighborFeature.r >= 0.0 && SameOwner && HasLayers)
                 {
