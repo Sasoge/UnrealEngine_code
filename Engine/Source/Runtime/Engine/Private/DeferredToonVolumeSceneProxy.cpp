@@ -22,6 +22,29 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
 #undef TOON_SHARED_FIELD
     DebugPreviewKey = FObjectKey(Component);
     bRegionComposition = Component->Composition == EDeferredToonVolumeComposition::Region;
+    switch (Component->DistanceTierMode)
+    {
+    case EDeferredToonDistanceMode::Disabled:
+        RegionDistanceSettings.W = 0.f;
+        break;
+    case EDeferredToonDistanceMode::Fixed:
+        RegionDistanceSettings.W = float(Component->FixedDistanceTier);
+        break;
+    case EDeferredToonDistanceMode::Automatic:
+    {
+        const auto Centimeters = [](float Meters, float Minimum)
+        {
+            const float Cm = Meters * 100.f;
+            return FMath::IsFinite(Cm) ? FMath::Max(Cm, Minimum) : Minimum;
+        };
+        const float Middle = Centimeters(Component->MiddleStartMeters, 0.f);
+        const float Far = Centimeters(Component->FarStartMeters, Middle);
+        RegionDistanceSettings = FVector4f(Middle, Far, Centimeters(Component->SilhouetteStartMeters, Far), AutomaticDistanceTier);
+        break;
+    }
+    default:
+        break;
+    }
     ShadingGroupKey = Shared ? FObjectKey(Shared) : DebugPreviewKey;
     const FVector TextureOrigin = Style_RegionTextureOrigin.ContainsNaN() ? FVector::ZeroVector : Style_RegionTextureOrigin;
     const FRotator TextureRotation = Style_RegionTextureRotation.ContainsNaN() ? FRotator::ZeroRotator : Style_RegionTextureRotation;

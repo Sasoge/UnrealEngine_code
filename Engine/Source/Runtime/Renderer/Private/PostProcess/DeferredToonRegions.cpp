@@ -7,7 +7,7 @@
 
 namespace
 {
-    constexpr uint32 RegionStride = 10;
+    constexpr uint32 RegionStride = 11;
     constexpr int32 RegionTileSize = 16;
     TAutoConsoleVariable<int32> CVarRegionTiles(
         TEXT("r.Toon.DeferredVolumes.RegionTiles"), 1,
@@ -73,7 +73,6 @@ namespace
             SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
             SHADER_PARAMETER_STRUCT(FScreenPassTextureViewportParameters, Input)
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, DepthTexture)
-            SHADER_PARAMETER(FVector4f, ProfileDistances)
             SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, RegionData)
             SHADER_PARAMETER(uint32, RegionCount)
             SHADER_PARAMETER(FIntPoint, TileOrigin)
@@ -127,23 +126,13 @@ void ClassifyDeferredToonRegionDetail(FDeferredToonRegionPlan& Plan, TConstArray
     double Distance = CVarRegionDetailDistance.GetValueOnRenderThread();
     const double Far = CVarRegionFarDistance.GetValueOnRenderThread();
     const auto* Profile = View.Family->GetExtentionData<FDeferredToonDistanceViewData>();
-    const int32 Force = FMath::Clamp(CVarForceTier.GetValueOnRenderThread(), -1, Profile ? 3 : 2);
-    if (Profile)
-    {
-        Plan.DistanceProfile = Profile;
-        if (Force < 0)
-        {
-            Plan.bMayShadeFar = true;
-            Plan.ProfileDistances = FVector4f(Profile->DistancesCm, 1.f);
-            // An individual region can span all four tiers. Keep its near inputs available.
-            return;
-        }
-    }
+    Plan.DistanceProfile = Profile;
+    if (Plan.RegionRows.IsEmpty()) { return; }
+    const int32 Force = FMath::Clamp(CVarForceTier.GetValueOnRenderThread(), -1, 3);
     if (Distance <= 0 && (Far > 0 || Force >= 0)) { Distance = 2500.; }
     const bool bThreeTiers = Far > Distance || Force >= 0;
     const double SurfaceSize = CVarSurfaceBoxSize.GetValueOnRenderThread();
-    if (Distance <= 0 || Plan.RegionRows.IsEmpty()) { return; }
-    const double Margin = FMath::Clamp(double(CVarRegionDetailHysteresis.GetValueOnRenderThread()), 0., Far > Distance ? FMath::Min(Distance, (Far - Distance) * 0.49) : Distance);
+    const double Margin = FMath::Clamp(double(CVarRegionDetailHysteresis.GetValueOnRenderThread()), 0., Far > Distance ? FMath::Max(0., FMath::Min(Distance, (Far - Distance) * 0.49)) : FMath::Max(0., Distance));
     const FVector Origin = View.ViewMatrices.GetViewOrigin();
     TMap<FObjectKey, uint8> NewState;
     TSet<uint32> NearStyles;
@@ -151,24 +140,52 @@ void ClassifyDeferredToonRegionDetail(FDeferredToonRegionPlan& Plan, TConstArray
     for (const auto* Volume : Volumes)
     {
         if (!Volume->bRegionComposition) { continue; }
-        const FTransform& Transform = Volume->GetWorldTransform();
-        const FVector Extent = Volume->LocalBoxExtent * Transform.GetScale3D().GetAbs();
-        const FVector Local = Transform.InverseTransformPositionNoScale(Origin);
-        const double DistanceSq = FBox(-Extent, Extent).ComputeSquaredDistanceToPoint(Local);
-        const uint8* Previous = View.bCameraCut ? nullptr : View.PrevViewInfo.DeferredToonRegionDetailState.Find(Volume->DebugPreviewKey);
-        auto Beyond = [&](double Boundary, uint8 Tier)
-        {
-            const double Adjusted = Boundary + (Previous ? (*Previous >= Tier ? -Margin : Margin) : 0.);
-            return DistanceSq > FMath::Square(Adjusted);
-        };
-        const uint8 Tier = Force >= 0 ? uint8(Force) : (Far > Distance && Beyond(Far, 2)) ? 2 : Beyond(Distance, 1) ? 1 : 0;
-        NewState.Add(Volume->DebugPreviewKey, Tier);
         FVector4f& Flags = Plan.RegionRows[Offset];
-        // A negative near threshold marks a large fallback region classified per surface.
-        const bool bSurface = Far > Distance && Force < 0 && SurfaceSize > 0 && 2 * FMath::Min(Extent.X, Extent.Y) >= SurfaceSize;
+        FVector4f& Distances = Plan.RegionRows[Offset + 5];
+        const float Policy = Distances.W;
+        const bool bInherit = Policy == FDeferredToonVolumeSceneProxy::InheritDistanceTier;
+        Distances.W = 0.f;
+        uint8 Tier = 0;
+        bool bSurface = false;
+        if (Force >= 0)
+        {
+            Tier = uint8(bInherit && !Profile ? FMath::Min(Force, 2) : Force);
+        }
+        else if (Policy == FDeferredToonVolumeSceneProxy::AutomaticDistanceTier || (bInherit && Profile))
+        {
+            if (bInherit) { Distances = FVector4f(Profile->DistancesCm, 0.f); }
+            Distances.W = 1.f;
+            bSurface = true;
+        }
+        else if (!bInherit)
+        {
+            Tier = uint8(Policy);
+        }
+        else if (Distance > 0)
+        {
+            const FTransform& Transform = Volume->GetWorldTransform();
+            const FVector Extent = Volume->LocalBoxExtent * Transform.GetScale3D().GetAbs();
+            const FVector Local = Transform.InverseTransformPositionNoScale(Origin);
+            const double DistanceSq = FBox(-Extent, Extent).ComputeSquaredDistanceToPoint(Local);
+            const uint8* Previous = View.bCameraCut ? nullptr : View.PrevViewInfo.DeferredToonRegionDetailState.Find(Volume->DebugPreviewKey);
+            auto Beyond = [&](double Boundary, uint8 BoundaryTier)
+            {
+                const double Adjusted = Boundary + (Previous ? (*Previous >= BoundaryTier ? -Margin : Margin) : 0.);
+                return DistanceSq > FMath::Square(Adjusted);
+            };
+            Tier = Far > Distance && Beyond(Far, 2) ? 2 : Beyond(Distance, 1) ? 1 : 0;
+            NewState.Add(Volume->DebugPreviewKey, Tier);
+            bSurface = Far > Distance && SurfaceSize > 0 && 2 * FMath::Min(Extent.X, Extent.Y) >= SurfaceSize;
+            if (bSurface)
+            {
+                // Legacy surface classification has no silhouette tier.
+                Flags.Z = -float(Distance);
+                Flags.W = float(Far);
+            }
+            else if (!bThreeTiers && Tier) { Tier = 4; } // Legacy AO-only detail reduction.
+        }
+        if (!bSurface) { Flags.Z = Tier; }
         Plan.bMayShadeFar |= bSurface || Tier == 2;
-        Flags.Z = bSurface ? -float(Distance) : (bThreeTiers ? Tier : Tier ? 4 : 0);
-        Flags.W = bSurface ? float(Far) : 0.f;
         const bool bFar = Tier > 0 && !bSurface;
         const uint32 Style = uint32(Flags.X);
         if (bFar)
@@ -223,6 +240,7 @@ FDeferredToonRegionPlan BuildDeferredToonRegionPlan(TConstArrayView<FDeferredToo
             Plan.RegionRows.Add(FVector4f(V->FalloffSamples[Row * 4], V->FalloffSamples[Row * 4 + 1],
                 V->FalloffSamples[Row * 4 + 2], V->FalloffSamples[Row * 4 + 3]));
         }
+        Plan.RegionRows.Add(V->RegionDistanceSettings);
         // The shader evaluates float world transforms. Pad for their rounding,
         // including large-world translations, so broad-phase tests cannot clip
         // an accepted subpixel. The exact oriented box test stays in the PS.
@@ -245,7 +263,6 @@ FRDGTextureRef AddDeferredToonRegionSelection(FRDGBuilder& GraphBuilder, const F
     P->Input = GetScreenPassTextureViewportParameters(Viewport);
     P->DepthTexture = View.GetSceneTextures().Depth.Resolve;
     P->RegionCount = Plan.RegionRows.Num() / RegionStride;
-    P->ProfileDistances = Plan.ProfileDistances;
     P->RegionData = GraphBuilder.CreateSRV(CreateStructuredBuffer(GraphBuilder, TEXT("DeferredToon.RegionData"),
         sizeof(FVector4f), Plan.RegionRows.Num(), Plan.RegionRows.GetData(), Plan.RegionRows.Num() * sizeof(FVector4f)));
     const int32 TileMode = CVarRegionTiles.GetValueOnRenderThread();

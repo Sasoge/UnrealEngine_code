@@ -1,5 +1,6 @@
 #include "DeferredToonVolumeDetails.h"
 #include "Engine/DeferredToonShadingProfile.h"
+#include "Editor.h"
 #include "AssetToolsModule.h"
 #include "IAssetTools.h"
 #include "Factories/DataAssetFactory.h"
@@ -11,6 +12,8 @@
 #include "DetailWidgetRow.h"
 #include "Modules/ModuleManager.h"
 #include "PropertyEditorModule.h"
+#include "HAL/IConsoleManager.h"
+#include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
@@ -73,6 +76,7 @@ void FDeferredToonVolumeDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBu
     const FSection Sections[] = {
         {TEXT("Toon Shared Style"), FText::FromString(bChinese ? TEXT("风格化 | 共享风格") : TEXT("Toon | Shared Style")), false},
         {TEXT("Toon Output"), FText::FromString(bChinese ? TEXT("风格化 | 输出") : TEXT("Toon | Output")), false},
+        {TEXT("Toon Distance LOD"), FText::FromString(bChinese ? TEXT("风格化 | 距离层级") : TEXT("Toon | Distance Tiers")), false},
         {TEXT("Toon Bands"), FText::FromString(bChinese ? TEXT("风格化 | 明暗分档") : TEXT("Toon | Light Bands")), false},
         {TEXT("Toon Palette"), FText::FromString(bChinese ? TEXT("风格化 | 配色") : TEXT("Toon | Colors")), false},
         {TEXT("Toon Outline"), FText::FromString(bChinese ? TEXT("风格化 | 描边") : TEXT("Toon | Outline")), true},
@@ -134,6 +138,28 @@ void FDeferredToonVolumeDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBu
     if (Objects.Num() && Cast<UDeferredToonShadingProfile>(Objects[0].Get())) { return; }
     DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, SharedShadingProfile))
         ->SetOnPropertyValueChanged(FSimpleDelegate::CreateLambda([Utilities]() { Utilities->RequestRefresh(); }));
+    IDetailCategoryBuilder& DistanceCategory = DetailBuilder.EditCategory(TEXT("Toon Distance LOD"));
+    DistanceCategory.AddCustomRow(FText::FromString(TEXT("Distance tier preview 距离层级分色预览")))
+    .WholeRowContent()
+    [
+        SNew(SCheckBox)
+        .IsChecked_Lambda([]()
+        {
+            const auto* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Toon.DeferredVolumes.RegionDetailDebug"));
+            return CVar && CVar->GetInt() != 0 ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+        })
+        .OnCheckStateChanged_Lambda([](ECheckBoxState State)
+        {
+            if (auto* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Toon.DeferredVolumes.RegionDetailDebug")))
+            {
+                CVar->Set(State == ECheckBoxState::Checked ? 1 : 0, ECVF_SetByConsole);
+                if (GEditor) { GEditor->RedrawAllViewports(); }
+            }
+        })
+        [ SNew(STextBlock).Text(FText::FromString(bChinese
+            ? TEXT("预览所有区域层级（近：青　中：绿　远：橙　剪影：紫）")
+            : TEXT("Preview all regions (near: cyan, middle: green, far: orange, silhouette: violet)"))) ]
+    ];
     auto& SharedCategory = DetailBuilder.EditCategory(TEXT("Toon Shared Style"));
     SharedCategory.AddCustomRow(FText::FromString(TEXT("Region 区域"))).WholeRowContent()
     [ SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(bChinese
@@ -199,7 +225,7 @@ void FDeferredToonVolumeDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBu
         {
             const FString Name(Section.Name);
             if (Name != TEXT("Toon Shared Style") && Name != TEXT("Toon Output") && Name != TEXT("Toon Bounds")
-                && Name != TEXT("Toon Debug") && Name != TEXT("Toon Advanced")) { DetailBuilder.HideCategory(Section.Name); }
+                && Name != TEXT("Toon Distance LOD") && Name != TEXT("Toon Debug") && Name != TEXT("Toon Advanced")) { DetailBuilder.HideCategory(Section.Name); }
         }
         SharedCategory.AddCustomRow(FText::FromString(TEXT("Shared settings 共享设置"))).WholeRowContent()
         [ SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(bChinese

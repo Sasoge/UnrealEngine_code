@@ -17,7 +17,6 @@ struct FDeferredToonRegionPlan
     TArray<FVector4f> RegionBounds; // Conservative absolute-world min/max, two rows per region.
     TSet<const FDeferredToonVolumeSceneProxy*> FarRegions;
     TSet<uint32> FarOnlyStyles;
-    FVector4f ProfileDistances = FVector4f(0, 0, 0, 0); // XYZ in cm, W enables per-surface distance.
     const FDeferredToonDistanceViewData* DistanceProfile = nullptr; // Owned by this view family.
     bool bMayShadeFar = false;
     uint32 LayoutHash = 0;

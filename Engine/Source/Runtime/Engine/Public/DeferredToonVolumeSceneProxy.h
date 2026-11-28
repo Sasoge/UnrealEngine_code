@@ -31,6 +31,10 @@ public:
     FTransform InverseTransform;
     FBox WorldBounds;
     bool bRegionComposition = false;
+    // XYZ are ordered camera-to-surface thresholds in cm. W encodes the box policy.
+    static constexpr float InheritDistanceTier = -1.f;
+    static constexpr float AutomaticDistanceTier = -2.f;
+    FVector4f RegionDistanceSettings = FVector4f(0, 0, 0, InheritDistanceTier);
     FObjectKey ShadingGroupKey;
     FMatrix44f WorldToRegionTexture = FMatrix44f::Identity;
     FVector LocalBoxExtent = FVector(1.0f);

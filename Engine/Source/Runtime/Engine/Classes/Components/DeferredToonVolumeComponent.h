@@ -21,6 +21,24 @@ enum class EDeferredToonVolumeComposition : uint8
     Region = 1 UMETA(DisplayName="Region (Shared Coverage)"),
 };
 
+UENUM(BlueprintType)
+enum class EDeferredToonDistanceMode : uint8
+{
+    Inherit,
+    Disabled,
+    Automatic,
+    Fixed,
+};
+
+UENUM(BlueprintType)
+enum class EDeferredToonDistanceTier : uint8
+{
+    Near,
+    Middle,
+    Far,
+    Silhouette,
+};
+
 // [DeferredToon] A discrete lighting interval, independent of material albedo.
 USTRUCT(BlueprintType)
 struct FDeferredToonLightBand
@@ -240,6 +258,21 @@ public:
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Toon Shared Style", meta=(DisplayName="Composition", ToolTip="Region: volumes with the same shared profile merge coverage using the maximum weight, without stacking colors. Highest priority wins between styles; ties use stable volume order. Region edge blending fades to the underlying overlay/scene, not another region. Region textures use the shared world frame. Empty profile makes this a separate region style."))
     EDeferredToonVolumeComposition Composition = EDeferredToonVolumeComposition::OrderedOverlay;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Toon Distance LOD", meta=(DisplayName="Distance Tier Mode", EditCondition="Composition == EDeferredToonVolumeComposition::Region", ToolTip="Inherit uses the level profile or console distances. Disabled keeps full near detail. Automatic uses camera-to-surface distances. Fixed applies one tier throughout the box."))
+    EDeferredToonDistanceMode DistanceTierMode = EDeferredToonDistanceMode::Inherit;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Toon Distance LOD", meta=(DisplayName="Middle Start Distance", Units="m", ClampMin="0", EditCondition="Composition == EDeferredToonVolumeComposition::Region && DistanceTierMode == EDeferredToonDistanceMode::Automatic", EditConditionHides))
+    float MiddleStartMeters = 15.f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Toon Distance LOD", meta=(DisplayName="Far Start Distance", Units="m", ClampMin="0", EditCondition="Composition == EDeferredToonVolumeComposition::Region && DistanceTierMode == EDeferredToonDistanceMode::Automatic", EditConditionHides))
+    float FarStartMeters = 40.f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Toon Distance LOD", meta=(DisplayName="Silhouette Start Distance", Units="m", ClampMin="0", EditCondition="Composition == EDeferredToonVolumeComposition::Region && DistanceTierMode == EDeferredToonDistanceMode::Automatic", EditConditionHides))
+    float SilhouetteStartMeters = 80.f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Toon Distance LOD", meta=(DisplayName="Fixed Tier", EditCondition="Composition == EDeferredToonVolumeComposition::Region && DistanceTierMode == EDeferredToonDistanceMode::Fixed", EditConditionHides))
+    EDeferredToonDistanceTier FixedDistanceTier = EDeferredToonDistanceTier::Near;
 
     UFUNCTION(BlueprintCallable, Category="Toon Shared Style")
     ENGINE_API void SetComposition(EDeferredToonVolumeComposition NewValue);

@@ -79,6 +79,11 @@ void Apply(bool bChinese)
     const FPropertyText Properties[] = {
         {TEXT("SharedShadingProfile"), TEXT("共享着色资产"), TEXT("多个盒体共用完整着色配置。空值使用本地参数；范围、混合、优先级和调试仍属于各自盒体。")},
         {TEXT("Composition"), TEXT("合成方式"), TEXT("区域模式：同一共享资产合并覆盖，取最大权重，不重复叠色。不同风格由最高优先级决定，同级使用稳定排序。边缘弱化淡回底层叠加结果或原画面，不混合另一种区域风格。区域在传统叠加盒体之后合成；纹理使用共享世界坐标。未引用资产的盒体各自独立。")},
+        {TEXT("DistanceTierMode"), TEXT("距离层级模式"), TEXT("合成方式选区域划分后可用。继承使用关卡距离资产或控制台设置；关闭始终保留近景细节；自动按相机到可见表面的距离切换；固定让整个区域使用指定层级。控制台强制层级优先。")},
+        {TEXT("MiddleStartMeters"), TEXT("中景起始距离"), TEXT("从相机到表面的距离，单位为米。超过此距离进入中景。")},
+        {TEXT("FarStartMeters"), TEXT("远景起始距离"), TEXT("单位为米。实际取值至少为中景起始距离。")},
+        {TEXT("SilhouetteStartMeters"), TEXT("剪影起始距离"), TEXT("单位为米。实际取值至少为远景起始距离。")},
+        {TEXT("FixedDistanceTier"), TEXT("固定层级"), TEXT("在此区域始终使用所选层级。")},
         {TEXT("RegionTextureOrigin"), TEXT("区域纹理世界原点"), TEXT("区域模式的公共纹理中心，单位厘米。移动盒体只改变覆盖范围，不移动纹理；传统叠加仍使用盒体局部映射。")},
         {TEXT("RegionTextureRotation"), TEXT("区域纹理世界旋转"), TEXT("区域模式的公共投影方向，同时用于 2D 三平面和 3D 纹理。与盒体旋转无关。")},
         {TEXT("RegionTextureSize"), TEXT("区域纹理世界尺寸"), TEXT("区域模式中纹理平铺为 1 时的单次重复尺寸，单位厘米。2D 纹理循环；3D 体纹理以世界原点为中心覆盖此范围，范围外钳制边缘。")},
@@ -207,6 +212,16 @@ void Apply(bool bChinese)
         {TEXT("DirectLightGrade"), TEXT("直接光调色")},
     };
     TranslateEnum(TEXT("/Script/Engine.EDeferredToonVolumeOutputMode"), Enum0, bChinese);
+    const FEnumText DistanceModes[] = {
+        {TEXT("Inherit"), TEXT("继承关卡设置")}, {TEXT("Disabled"), TEXT("关闭（保留近景细节）")},
+        {TEXT("Automatic"), TEXT("自动（使用本盒体距离）")}, {TEXT("Fixed"), TEXT("固定层级")},
+    };
+    TranslateEnum(TEXT("/Script/Engine.EDeferredToonDistanceMode"), DistanceModes, bChinese);
+    const FEnumText DistanceTiers[] = {
+        {TEXT("Near"), TEXT("近景")}, {TEXT("Middle"), TEXT("中景")},
+        {TEXT("Far"), TEXT("远景")}, {TEXT("Silhouette"), TEXT("剪影")},
+    };
+    TranslateEnum(TEXT("/Script/Engine.EDeferredToonDistanceTier"), DistanceTiers, bChinese);
     const FEnumText Compositions[] = {
         {TEXT("OrderedOverlay"), TEXT("顺序叠加（旧模式）")},
         {TEXT("Region"), TEXT("区域划分（合并同风格）")},

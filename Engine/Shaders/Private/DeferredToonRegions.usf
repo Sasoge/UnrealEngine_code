@@ -5,7 +5,6 @@ SCREEN_PASS_TEXTURE_VIEWPORT(Input)
 Texture2D DepthTexture;
 StructuredBuffer<float4> RegionData;
 uint RegionCount;
-float4 ProfileDistances;
 uint2 TileOrigin;
 uint2 TileGrid;
 uint TileWordCount;
@@ -99,7 +98,7 @@ float RegionWeight(uint Offset, float3 Position)
 void AccumulateRegion(uint Region, float3 World, float3 WorldDx, float3 WorldDy, inout float Winner, inout float WinnerTier,
     inout float4 Coverage, inout float HardWinnerWeight, inout float4 OtherHardCoverage)
 {
-        uint Offset = Region * 10u;
+        uint Offset = Region * 11u;
         float4x4 Inverse = float4x4(RegionData[Offset], RegionData[Offset+1u], RegionData[Offset+2u], RegionData[Offset+3u]);
         float3 Size = max(RegionData[Offset+4u].xyz * 2.0, 1e-3);
         float3 Position = mul(float4(World, 1), Inverse).xyz / Size + 0.5;
@@ -113,6 +112,7 @@ void AccumulateRegion(uint Region, float3 World, float3 WorldDx, float3 WorldDy,
             if (Winner == 0.0)
             {
                 float Tier = RegionData[Offset+5u].z;
+                float4 ProfileDistances = RegionData[Offset+10u];
                 if (ProfileDistances.w > 0.0)
                 {
                     float Distance = length(World - DFDemote(PrimaryView.WorldCameraOrigin));
@@ -125,7 +125,7 @@ void AccumulateRegion(uint Region, float3 World, float3 WorldDx, float3 WorldDy,
                 }
                 WinnerTier = Tier;
             }
-            else if (WinnerTier == 4 && RegionData[Offset+5u].z == 0) { WinnerTier = 0; }
+            else if (WinnerTier == 4 && RegionData[Offset+5u].z == 0 && RegionData[Offset+10u].w == 0) { WinnerTier = 0; }
             Winner = Style;
             Coverage = max(Coverage, Weight);
             if (RegionData[Offset+4u].w == 0)

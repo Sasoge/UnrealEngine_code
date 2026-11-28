@@ -19,6 +19,12 @@ bool FDeferredToonRegionTest::RunTest(const FString& Parameters)
     A->SetComposition(EDeferredToonVolumeComposition::Region);
     B->SetComposition(EDeferredToonVolumeComposition::Region);
     C->SetComposition(EDeferredToonVolumeComposition::Region);
+    A->DistanceTierMode = EDeferredToonDistanceMode::Automatic;
+    A->MiddleStartMeters = 7.f;
+    A->FarStartMeters = 3.f;
+    A->SilhouetteStartMeters = 20.f;
+    B->DistanceTierMode = EDeferredToonDistanceMode::Fixed;
+    B->FixedDistanceTier = EDeferredToonDistanceTier::Silhouette;
     A->BlendWeight = 0.4f;
     B->BlendWeight = 0.8f;
     TUniquePtr<FDeferredToonVolumeSceneProxy> PA(A->CreateSceneProxy()), PB(B->CreateSceneProxy()),
@@ -29,11 +35,18 @@ bool FDeferredToonRegionTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Legacy forms base"), Plan.ShadingVolumes[0] == PO.Get());
     TestTrue(TEXT("First sorted member represents shared style"), Plan.ShadingVolumes[1] == PA.Get());
     TestEqual(TEXT("Overlay has no region ID"), Plan.StyleIndices[0], 0u);
-    TestEqual(TEXT("Three coverage records"), Plan.RegionRows.Num(), 30);
-    TestEqual(TEXT("Same shared style ID"), Plan.RegionRows[5].X, Plan.RegionRows[25].X);
-    TestTrue(TEXT("Different style is independent"), Plan.RegionRows[5].X != Plan.RegionRows[15].X);
+    TestEqual(TEXT("Three coverage records"), Plan.RegionRows.Num(), 33);
+    TestEqual(TEXT("Same shared style ID"), Plan.RegionRows[5].X, Plan.RegionRows[27].X);
+    TestTrue(TEXT("Different style is independent"), Plan.RegionRows[5].X != Plan.RegionRows[16].X);
     TestEqual(TEXT("First weight retained"), Plan.RegionRows[5].Y, 0.4f);
-    TestEqual(TEXT("Second weight retained"), Plan.RegionRows[25].Y, 0.8f);
+    TestEqual(TEXT("Second weight retained"), Plan.RegionRows[27].Y, 0.8f);
+    TestTrue(TEXT("Automatic thresholds use centimeters and maintain their order"),
+        Plan.RegionRows[10] == FVector4f(700.f, 700.f, 2000.f, FDeferredToonVolumeSceneProxy::AutomaticDistanceTier));
+    TestEqual(TEXT("Unedited region inherits level settings"), Plan.RegionRows[21].W, FDeferredToonVolumeSceneProxy::InheritDistanceTier);
+    TestEqual(TEXT("Second box sharing the style can lock silhouette"), Plan.RegionRows[32].W, 3.f);
+    B->DistanceTierMode = EDeferredToonDistanceMode::Disabled;
+    TUniquePtr<FDeferredToonVolumeSceneProxy> Disabled(B->CreateSceneProxy());
+    TestEqual(TEXT("Disabled keeps near detail"), Disabled->RegionDistanceSettings.W, 0.f);
     const auto Diagnostic = BuildDeferredToonRegionPlan(Input, false);
     TestEqual(TEXT("Diagnostics preserve all individual boxes"), Diagnostic.ShadingVolumes.Num(), 4);
     TestTrue(TEXT("Diagnostics preserve order"), Diagnostic.ShadingVolumes == Input);
