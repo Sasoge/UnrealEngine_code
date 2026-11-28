@@ -354,7 +354,6 @@ float4 SampleDeferredToonShadowTexture(float2 UV, float2 SeedOffset, float2 Dx, 
     return CoverageNoise < ShadowTextureVariationParams.z ? Brighter : Primary;
 }
 
-#if TOON_OUTLINE_LAYERS
 float2 ShadowTextureTexelSize()
 {
     uint Width, Height;
@@ -374,8 +373,8 @@ float2 ShadowTextureTexelSize()
 
 // Recover the two local paint colours on the dominant projection. Sampling in
 // source texels keeps both endpoints available when zoom spreads their blend
-// across the screen. Only the outline feature receives the reconstructed edge.
-float3 ShadowPaletteGuide(float4 Center, float3 Position, float3 Weights,
+// across the screen. Fill and optional ink use the same midpoint.
+float3 ResolveShadowPalette(inout float4 Center, float3 Position, float3 Weights,
     float3 PositionDx, float3 PositionDy, float3 ColorFootprint)
 {
     float Weight = max3(Weights.x, Weights.y, Weights.z);
@@ -418,9 +417,16 @@ float3 ShadowPaletteGuide(float4 Center, float3 Position, float3 Weights,
     // Only adjacent supported fills may form a palette boundary. Keep the
     // classifier separate from unclassified RGB so a support cutoff cannot draw ink.
     float3 Paint = T < 0.5f ? A.rgb : B.rgb;
+    // Preserve local colour variation perpendicular to the palette axis. Only
+    // collapse the filtered transition between the two supported paint tones.
+    float HalfPixel = clamp(0.5f * dot(ColorFootprint, abs(Delta)) / LengthSq, 1e-4f, 0.5f);
+    float HardT = smoothstep(0.5f - HalfPixel, 0.5f + HalfPixel, T);
+    float RelativeContrastSq = LengthSq / max(max(dot(A.rgb, A.rgb), dot(B.rgb, B.rgb)), 1e-4f);
+    float Support = smoothstep(0.01f, 0.04f, RelativeContrastSq)
+        * (1.0f - smoothstep(0.01f, 0.04f, ErrorSq / LengthSq));
+    Center.rgb = max(Center.rgb + Support * (HardT - saturate(T)) * Delta, 0.0f);
     return float3(-2.0f - Paint.r, Paint.gb);
 }
-#endif
 
 // [DeferredToon] Hard intervals: exact boundaries choose the higher band.
 // Zero physical light and an explicit artistic shadow override select the first band.
@@ -929,14 +935,22 @@ void EvaluateToonVolume(
             + SampleDeferredToonShadowTexture(TexturePosition.zx * ShadowTextureTiling + ShadowTextureOffset, float2(71, 19), TextureDx.zx * ShadowTextureTiling, TextureDy.zx * ShadowTextureTiling) * ProjectionWeight.y
             + SampleDeferredToonShadowTexture(TexturePosition.xy * ShadowTextureTiling + ShadowTextureOffset, float2(23, 83), TextureDx.xy * ShadowTextureTiling, TextureDy.xy * ShadowTextureTiling) * ProjectionWeight.z;
     }
-#if TOON_OUTLINE_LAYERS
     float3 ShadowColorFootprint = fwidth(ShadowTexel.rgb);
-#endif
 #if TOON_BATCHED_VOLUMES
     // All quad derivatives and implicit-mip reads are complete. Outside this box,
     // leave the running color and outline owner untouched.
     [branch] if (Weight <= 0.0f) { return; }
 #endif
+    const uint SelectedLightBand = SelectDeferredToonLightBand(EffectiveLight.a, ShadowChannelMask);
+    const float ShadowMapping = LightBandCount > 0u ? saturate(TOON_VECTOR(LightBandParams, SelectedLightBand).z) : ToonBinaryShadowMask;
+    const bool HasShadowPaint = (OutputMode == 3u || OutputMode == 4u) && bShadowTextureValid != 0u
+        && !Simplified && ShadowTextureWeight > 0.0f && ShadowTexel.a > 0.001f && ShadowMapping > 0.001f;
+    float3 TextureGuide = -1.0f.xxx;
+    [branch] if (HasShadowPaint)
+    {
+        TextureGuide = ResolveShadowPalette(ShadowTexel, TexturePosition, ProjectionWeight,
+            TextureDx, TextureDy, ShadowColorFootprint);
+    }
     float3 AuthoredShadowColor = max(ToonDarkColor.rgb, 0.0f);
     if (bShadowColorVolumeValid != 0u)
     {
@@ -948,13 +962,12 @@ void EvaluateToonVolume(
 
     // [DeferredToon] Both output modes consume one palette result. A disabled
     // palette preserves the previous two-band endpoint/texture behavior exactly.
-    const uint SelectedLightBand = SelectDeferredToonLightBand(EffectiveLight.a, ShadowChannelMask);
     const float SelectedLightBandValue = LightBandCount > 0u ? TOON_VECTOR(LightBandParams, SelectedLightBand).y : 1.0f - ToonBinaryShadowMask;
     float MappedBandColorWeight = lerp(LitColorReplaceWeight, ShadowColorReplaceWeight, ToonBinaryShadowMask);
     float3 MappedBandColor = lerp(max(ToonLitColor.rgb, 0.0f), AuthoredShadowColor, ToonBinaryShadowMask);
     if (LightBandCount > 0u)
     {
-        const float MappingWeight = saturate(TOON_VECTOR(LightBandParams, SelectedLightBand).z);
+        const float MappingWeight = ShadowMapping;
         MappedBandColorWeight = TOON_VECTOR(LightBandParams, SelectedLightBand).w;
         MappedBandColor = max(TOON_VECTOR(LightBandColors, SelectedLightBand).rgb, 0.0f);
         if (bShadowColorVolumeValid != 0u)
@@ -1396,15 +1409,7 @@ void EvaluateToonVolume(
                 Grade && !Simplified && bValidMaterialAO && MaterialOcclusionMode == 2u && MaterialOcclusionStrength > 0.0f ? MaterialAOMask : -1.0f,
                 Grade && AOActive ? Occlusion.HardVisibility : -1.0f,
                 Grade ? OutlineIndirectRegion : -1.0f);
-            const float Mapping = LightBandCount > 0u ? saturate(TOON_VECTOR(LightBandParams, SelectedLightBand).z) : ToonBinaryShadowMask;
-            const bool TextureActive = ValidBand && bShadowTextureValid != 0u && ShadowTextureWeight > 0.0f && ShadowTexel.a > 0.001f && Mapping > 0.001f;
-            float3 TextureGuide = -1.0f.xxx;
-            [branch] if (TextureActive)
-            {
-                TextureGuide = ShadowPaletteGuide(ShadowTexel, TexturePosition, ProjectionWeight,
-                    TextureDx, TextureDy, ShadowColorFootprint);
-            }
-            OutOutlineTexture = float4(TextureGuide, Grade ? OutlineReflectionRegion : -1.0f);
+            OutOutlineTexture = float4(ValidBand ? TextureGuide : -1.0f.xxx, Grade ? OutlineReflectionRegion : -1.0f);
 #endif
         }
 #endif
