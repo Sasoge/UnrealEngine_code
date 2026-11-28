@@ -54,10 +54,13 @@ float ExtraBoundary(float4 A, float4 B, float4 T, float4 U, float4 Sources, floa
 {
     float Highlight = DifferentBand(A.r,B.r) * Sources.x;
     float Texture = 0.0;
-    if (Sources.y > 0.0 && all(T.rgb >= 0.0) && all(U.rgb >= 0.0))
+    bool PaintPair = T.r <= -2.0 && U.r <= -2.0;
+    if (Sources.y > 0.0 && (PaintPair || (all(T.rgb >= 0.0) && all(U.rgb >= 0.0))))
     {
-        float Scale = max(max(length(T.rgb),length(U.rgb)),0.01);
-        Texture = step(Extra.z, length(T.rgb-U.rgb)/Scale);
+        float3 P = PaintPair ? float3(-2.0 - T.r, T.gb) : T.rgb;
+        float3 Q = PaintPair ? float3(-2.0 - U.r, U.gb) : U.rgb;
+        float Scale = max(max(length(P), length(Q)), 0.01);
+        Texture = step(Extra.z, length(P - Q) / Scale);
     }
     float Material = DifferentBand(A.g,B.g) * Sources.z;
     float AO = DifferentBand(A.b,B.b) * Sources.w;
@@ -70,6 +73,52 @@ float ExtraBoundary(float4 A, float4 B, float4 T, float4 U, float4 Sources, floa
     if (OutlineDebugView == 63u) { return Indirect; }
     if (OutlineDebugView == 64u) { return Reflection; }
     return max(max(max(Highlight,Texture),max(Material,AO)),max(Indirect,Reflection));
+}
+
+// A magnified filtered boundary can span many render pixels. Measure the end
+// colours over a projected span, but ink only the midpoint of a supported step.
+float MagnifiedTextureBoundary(float2 UV, float4 Feature, float3 Center, float3 Dx, float3 Dy,
+    float ProjectionScale, float HalfWidth, float Threshold)
+{
+    bool AlongX = dot(Dx, Dx) > dot(Dy, Dy);
+    float3 Slope = AlongX ? Dx : Dy;
+    float Span = min(64.0, round(4.0 * ProjectionScale * Input_ViewportSize.x * 0.5));
+    if (Span < 3.0 || length(Slope) * Span < max(length(Center), 0.01) * Threshold * 0.5)
+    {
+        return 0.0;
+    }
+
+    float2 Axis = AlongX ? float2(Input_ExtentInverse.x, 0) : float2(0, Input_ExtentInverse.y);
+    float2 Offset = Axis * Span;
+    if (!Inside(UV - Offset) || !Inside(UV + Offset)) { return 0.0; }
+
+    float3 Low = OutlineTextureAndReflection.SampleLevel(GlobalPointClampedSampler, UV - Offset, 0).rgb;
+    float3 High = OutlineTextureAndReflection.SampleLevel(GlobalPointClampedSampler, UV + Offset, 0).rgb;
+    float3 Delta = High - Low;
+    float Contrast = length(Delta);
+    if (any(Low < 0.0) || any(High < 0.0) || Contrast < Threshold * max(max(length(Low), length(High)), 0.01))
+    {
+        return 0.0;
+    }
+
+    float3 UnitDelta = Delta / max(Contrast, 1e-6);
+    float StepPerPixel = abs(dot(Slope, UnitDelta));
+    float Distance = abs(dot(Center - 0.5 * (Low + High), UnitDelta)) / max(StepPerPixel, 1e-6);
+    float RenderScale = AlongX ? RenderToDisplayScale.x : RenderToDisplayScale.y;
+    float Coverage = saturate(0.5 + HalfWidth * RenderScale - Distance);
+    if (Coverage <= 0.0 || StepPerPixel < Contrast / Span) { return 0.0; }
+
+    // Require relatively flat colours beyond the transition. A smooth lighting
+    // ramp or a sample from another owner must not manufacture a midpoint line.
+    float2 Inner = Axis * round(Span * 0.5);
+    float3 InnerLow = OutlineTextureAndReflection.SampleLevel(GlobalPointClampedSampler, UV - Inner, 0).rgb;
+    float3 InnerHigh = OutlineTextureAndReflection.SampleLevel(GlobalPointClampedSampler, UV + Inner, 0).rgb;
+    float4 LowFeature = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, UV - Offset, 0);
+    float4 HighFeature = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, UV + Offset, 0);
+    if (any(LowFeature.rga != Feature.rga) || any(HighFeature.rga != Feature.rga)
+        || any(InnerLow < 0.0) || any(InnerHigh < 0.0)) { return 0.0; }
+    float Variation = max(length(InnerLow - Low), length(InnerHigh - High)) / Contrast;
+    return Coverage * (1.0 - smoothstep(0.12, 0.3, Variation));
 }
 
 // Inputs are point sampled before ink, TSR and display mapping. Use material
@@ -112,6 +161,7 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
     float DepthThreshold = FarContour ? max(Style.y, 0.12) : Style.y;
     const bool ClusterDepth = bOutlineMaterialClusters != 0u && CenterFeature.a > 1.5f;
     float3 Result = 0.0;
+    float3 TextureDx = 0.0, TextureDy = 0.0;
     bool ThinMiddleFeature = false;
     const bool HasLayers = !FarContour && (any(Sources > 0.0) || any(Extra.xy > 0.0));
     float4 CenterLayers = HasLayers ? OutlineLayersTexture.SampleLevel(GlobalPointClampedSampler, UV, 0) : -1.0;
@@ -187,10 +237,23 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
                 {
                     float4 NeighborLayers = OutlineLayersTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0);
                     float4 NeighborTexture = OutlineTextureAndReflection.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0);
+                    if (Radius == 1 && Direction < 4 && Sources.y > 0.0
+                        && all(CenterTexture.rgb >= 0.0) && all(NeighborTexture.rgb >= 0.0))
+                    {
+                        float3 D = 0.5 * (NeighborTexture.rgb - CenterTexture.rgb);
+                        TextureDx += Axis.x * D;
+                        TextureDy += Axis.y * D;
+                    }
                     Result.z = max(Result.z, Coverage.y * ExtraBoundary(CenterLayers,NeighborLayers,CenterTexture,NeighborTexture,Sources,Extra));
                 }
             }
         }
+    }
+    if (Sources.y > 0.0 && all(CenterTexture.rgb >= 0.0) && !FarContour
+        && (OutlineDebugView < 59u || OutlineDebugView == 60u || OutlineDebugView > 64u))
+    {
+        Result.z = max(Result.z, MagnifiedTextureBoundary(UV, CenterFeature, CenterTexture.rgb,
+            TextureDx, TextureDy, ProjectionScale, EdgeWidths.y, Extra.z));
     }
     if (ThinMiddleFeature) { Result.xy *= 0.35f; }
     return Result * float3(Style.zw,1.0);
