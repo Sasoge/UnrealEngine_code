@@ -5,6 +5,6 @@ public class DeferredToonDebugger : ModuleRules
     public DeferredToonDebugger(ReadOnlyTargetRules Target) : base(Target)
     {
         PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
-        PrivateDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine", "Slate", "SlateCore", "UnrealEd", "LevelEditor", "ToolMenus", "InputCore", "Renderer", "RenderCore", "RHI", "UMG" });
+        PrivateDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine", "Slate", "SlateCore", "UnrealEd", "LevelEditor", "ToolMenus", "InputCore", "Renderer", "MeshDescription", "RenderCore", "RHI", "UMG" });
     }
 }

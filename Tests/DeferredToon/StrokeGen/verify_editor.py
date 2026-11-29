@@ -17,13 +17,20 @@ def command(text):
     unreal.SystemLibrary.execute_console_command(world, text)
 
 
-def camera(offset, distance=445, height=-70, target_height=20):
-    actor = next(a for a in actors.get_all_level_actors() if a.get_actor_label() == "BP_Building_71")
-    component = next(c for c in actor.get_components_by_class(unreal.StaticMeshComponent) if c.get_name() == "SM_Eave_01")
+def building():
+    return next(a for a in actors.get_all_level_actors() if a.get_actor_label() == "BP_Building_71")
+
+
+def camera_at(position, target):
+    component = next(c for c in building().get_components_by_class(unreal.StaticMeshComponent) if c.get_name() == "SM_Eave_01")
     transform = component.get_world_transform()
-    position = transform.transform_location(unreal.Vector(offset, distance, height))
-    target = transform.transform_location(unreal.Vector(0, 32, target_height))
-    editor.set_level_viewport_camera_info(position, unreal.MathLibrary.find_look_at_rotation(position, target))
+    eye = transform.transform_location(position)
+    look_at = transform.transform_location(target)
+    editor.set_level_viewport_camera_info(eye, unreal.MathLibrary.find_look_at_rotation(eye, look_at))
+
+
+def camera(offset, distance=445, height=-70, target_height=20):
+    camera_at(unreal.Vector(offset, distance, height), unreal.Vector(0, 32, target_height))
 
 
 def setup():
@@ -57,11 +64,42 @@ steps = [
     (camera, -40, 60, 0, 15), (shot, "building_near_plane"),
     (command, "r.Toon.Stroke.Preview 0"), (command, "Toon.Stroke.Target"),
 ]
+pending_task = None
+if "-strokealignment" in unreal.SystemLibrary.get_command_line().lower():
+    def mask_target():
+        command("r.CustomDepth 3")
+        for part in building().get_components_by_class(unreal.StaticMeshComponent):
+            if part.static_mesh and part.is_visible():
+                part.set_render_custom_depth(True)
+                part.set_custom_depth_stencil_value(255)
+
+
+    def edge_shot(name, mask=False):
+        global pending_task
+        pending_task = unreal.AutomationLibrary.take_high_res_screenshot(
+            1000, 700, str((folder / (name + ".png")).resolve()), mask_enabled=mask, delay=0.04)
+
+
+    # Sample the outer, nearly vertical edge below the roof overhang in Level_Day.
+    steps = [(setup,), (mask_target,), (command, "Toon.Stroke.Target BP_Building_71"),
+             (command, "r.Toon.Stroke.Width 1.5")]
+    for label, eye, look in (
+        ("close", (388.1631, 162.7864, 420), (443.1631, 2.7864, 505)),
+        ("near", (423.1631, 56.7864, 485), (443.1631, 2.7864, 509)),
+    ):
+        steps += [(camera_at, unreal.Vector(*eye), unreal.Vector(*look)),
+                  (command, "r.Toon.Stroke.Preview 3"), (edge_shot, label+"_ink"),
+                  (command, "r.Toon.Stroke.Preview 4"), (edge_shot, label+"_overlay"),
+                  (edge_shot, label+"_mask", True)]
+    steps += [(command, "r.Toon.Stroke.Preview 0"), (command, "Toon.Stroke.Target")]
+
 frame = 0
 
 
 def tick(_delta):
     global frame
+    if pending_task and not pending_task.is_task_done():
+        return
     frame += 1
     if frame < 32 or (frame - 32) % 15:
         return
