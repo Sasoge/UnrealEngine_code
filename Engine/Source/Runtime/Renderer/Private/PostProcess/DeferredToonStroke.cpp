@@ -26,9 +26,9 @@ void SetDeferredToonStrokeTarget(FSceneInterface* Scene,
 
 namespace
 {
-TAutoConsoleVariable<int32> Preview(TEXT("r.Toon.Stroke.Preview"),0,
+TAutoConsoleVariable<int32> CVarToonStrokePreview(TEXT("r.Toon.Stroke.Preview"),0,
     TEXT("Editor target only. 0 off, 1 oriented contour pixels, 2 arc length, 3 tapered coverage, 4 scene overlay."),ECVF_RenderThreadSafe);
-TAutoConsoleVariable<float> Taper(TEXT("r.Toon.Stroke.Taper"),8.f,TEXT("End taper in input pixels; zero for uniform width."),ECVF_RenderThreadSafe);
+TAutoConsoleVariable<float> CVarToonStrokeTaper(TEXT("r.Toon.Stroke.Taper"),8.f,TEXT("End taper in input pixels; zero for uniform width."),ECVF_RenderThreadSafe);
 
 BEGIN_SHADER_PARAMETER_STRUCT(FComputeParams,)
     SHADER_PARAMETER(FUintVector2,size)
@@ -179,7 +179,7 @@ IMPLEMENT_GLOBAL_SHADER(FStrokePreviewPS,"/Engine/Private/DeferredToonStroke/Pre
 
 FScreenPassTextureSlice DrawDeferredToonStrokePreview(FRDGBuilder& G,const FViewInfo& View,const FScreenPassTextureSlice& Input)
 {
-    const int32 Mode=Preview.GetValueOnRenderThread();
+    const int32 Mode=CVarToonStrokePreview.GetValueOnRenderThread();
     if (Mode<1 || Mode>4 || View.GetFeatureLevel()<ERHIFeatureLevel::SM6 || !IsPCPlatform(View.GetShaderPlatform())) { return Input; }
     if (View.Family->Scene!=StrokeScene || !StrokeMesh) { return Input; }
     const auto& Mesh=*StrokeMesh;
@@ -282,7 +282,7 @@ FScreenPassTextureSlice DrawDeferredToonStrokePreview(FRDGBuilder& G,const FView
         Brush->size=State.size; Brush->DrawTotal=G.CreateSRV(Total); Brush->DrawRings=G.CreateSRV(Rings);
         Brush->DrawKeep=G.CreateSRV(Keep); Brush->DrawRejected=G.CreateSRV(Rejected); Brush->DrawTangents=G.CreateSRV(Tangents);
         Brush->inputPos=G.CreateSRV(Pos); Brush->arcIn=G.CreateSRV(Arc); Brush->fullWidth=3.f;
-        Brush->taper=FMath::Max(0.f,Taper.GetValueOnRenderThread()); Brush->IndirectArgs=Args(Total,0,6);
+        Brush->taper=FMath::Max(0.f,CVarToonStrokeTaper.GetValueOnRenderThread()); Brush->IndirectArgs=Args(Total,0,6);
         Brush->RenderTargets[0]=FRenderTargetBinding(Ink,ERenderTargetLoadAction::EClear);
         DrawStrips<FStrokeBrushVS,FStrokeBrushPS>(G,View,Brush,Extent,false);
     }
