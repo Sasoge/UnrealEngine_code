@@ -31,7 +31,7 @@ def setup():
     camera(-80)
     for setting in (
         "r.EyeAdaptationQuality 0", "r.AntiAliasingMethod 0", "r.ScreenPercentage 100",
-        "r.Toon.DeferredVolumes.RegionForceTier 0", "r.Toon.Stroke.Preview 0", "r.Toon.Stroke.Taper 8",
+        "r.Toon.DeferredVolumes.RegionForceTier 0", "r.Toon.Stroke.Preview 0", "r.Toon.Stroke.Width 3", "r.Toon.Stroke.Taper 8",
         "Toon.Stroke.Target BP_Building_71 SM_Eave_01",
     ):
         command(setting)
@@ -49,6 +49,8 @@ steps = [
     (command, "r.Toon.Stroke.Taper 8"), (camera, -200, 740, 130, 130),
     (command, "r.Toon.Stroke.Preview 3"), (shot, "building_eave_only"),
     (command, "Toon.Stroke.Target BP_Building_71"), (shot, "building_ink"),
+    (command, "r.Toon.Stroke.Width 2"), (shot, "width_2"),
+    (command, "r.Toon.Stroke.Width 1.5"), (shot, "width_1_5"), (command, "r.Toon.Stroke.Width 3"),
     (command, "r.Toon.Stroke.Pen 0"), (shot, "round_ink"), (command, "r.Toon.Stroke.Pen 1"),
     (command, "r.Toon.Stroke.Preview 4"), (shot, "building_overlay"),
     (camera, -80), (command, "r.Toon.Stroke.Preview 3"), (shot, "building_close"),

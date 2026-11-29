@@ -16,6 +16,7 @@ struct FStrokeInkHistory
     int32 RasterStep;
     float Taper;
     float Pen;
+    float Width;
 };
 TMap<uint32, FStrokeInkHistory> StrokeInkHistories;
 FSceneInterface* StrokeScene=nullptr;
@@ -40,6 +41,8 @@ namespace
 {
 TAutoConsoleVariable<int32> CVarToonStrokePreview(TEXT("r.Toon.Stroke.Preview"),0,
     TEXT("Editor target only. 0 off, 1 oriented contour pixels, 2 arc length, 3 tapered coverage, 4 scene overlay."),ECVF_RenderThreadSafe);
+TAutoConsoleVariable<float> CVarToonStrokeWidth(TEXT("r.Toon.Stroke.Width"), 2.f,
+    TEXT("Base brush width in input pixels, 0 to 4. Applied before nib shaping and taper."), ECVF_RenderThreadSafe);
 TAutoConsoleVariable<float> CVarToonStrokeTaper(TEXT("r.Toon.Stroke.Taper"),8.f,TEXT("End taper in input pixels; zero for uniform width."),ECVF_RenderThreadSafe);
 
 TAutoConsoleVariable<float> CVarToonStrokePen(TEXT("r.Toon.Stroke.Pen"), 1.f,
@@ -204,7 +207,7 @@ public:
 IMPLEMENT_GLOBAL_SHADER(FStrokeStableInkPS,"/Engine/Private/DeferredToonStroke/StableInk.usf","MainPS",SF_Pixel);
 
 FRDGTextureRef StabilizeStrokeInk(FRDGBuilder& G, const FViewInfo& View, FRDGTextureRef Ink,
-    FIntRect Rect, FIntRect ROI, int32 RasterStep, float Taper, float Pen)
+    FIntRect Rect, FIntRect ROI, int32 RasterStep, float Taper, float Pen, float Width)
 {
     if (!View.ViewState || View.bStatePrevViewInfoIsReadOnly || View.bIsSceneCapture || GIsHighResScreenshot) { return Ink; }
     const uint32 Frame = View.Family->FrameNumber;
@@ -214,7 +217,7 @@ FRDGTextureRef StabilizeStrokeInk(FRDGBuilder& G, const FViewInfo& View, FRDGTex
     }
     FStrokeInkHistory* Prev = StrokeInkHistories.Find(View.GetViewKey());
     bool Valid = Prev && Prev->Frame + 1 == Frame && Prev->ViewRect == Rect && Prev->RasterStep == RasterStep
-        && Prev->Pen == Pen && Prev->Taper == Taper && !View.bCameraCut && !View.bPrevTransformsReset;
+        && Prev->Width == Width && Prev->Pen == Pen && Prev->Taper == Taper && !View.bCameraCut && !View.bPrevTransformsReset;
     auto* P = G.AllocParameters<FStrokeStableInkPS::FParameters>();
     P->View = View.ViewUniformBuffer;
     P->CurrentInk = Ink;
@@ -231,7 +234,7 @@ FRDGTextureRef StabilizeStrokeInk(FRDGBuilder& G, const FViewInfo& View, FRDGTex
     FScreenPassTextureViewport VP(ROI.Size());
     TShaderMapRef<FStrokeStableInkPS> PS(View.ShaderMap);
     AddDrawScreenPass(G, RDG_EVENT_NAME("StrokeGen StableInk"), View, VP, VP, PS, P);
-    StrokeInkHistories.Add(View.GetViewKey(), {G.ConvertToExternalTexture(Out), ROI, Rect, Frame, RasterStep, Taper, Pen});
+    StrokeInkHistories.Add(View.GetViewKey(), {G.ConvertToExternalTexture(Out), ROI, Rect, Frame, RasterStep, Taper, Pen, Width});
     return Out;
 }
 
@@ -381,13 +384,14 @@ FScreenPassTextureSlice DrawDeferredToonStrokePreview(FRDGBuilder& G,const FView
         Brush->projectionJitter = Raster->projectionJitter;
         Brush->pen = FMath::Clamp(CVarToonStrokePen.GetValueOnRenderThread(), 0.f, 1.f);
         Brush->contour = Pixels;
-        Brush->inputPos=G.CreateSRV(Pos); Brush->arcIn=G.CreateSRV(Arc); Brush->fullWidth=3.f;
+        Brush->inputPos=G.CreateSRV(Pos); Brush->arcIn=G.CreateSRV(Arc);
+        Brush->fullWidth = FMath::Clamp(CVarToonStrokeWidth.GetValueOnRenderThread(), 0.f, 4.f);
         Brush->taper=FMath::Max(0.f,CVarToonStrokeTaper.GetValueOnRenderThread())/RasterStep; Brush->IndirectArgs=Args(Total,0,6);
         Brush->RenderTargets[0]=FRenderTargetBinding(Ink,ERenderTargetLoadAction::EClear);
         DrawStrips<FStrokeBrushVS,FStrokeBrushPS>(G,View,Brush,ROI.Size(),false);
         if (Mode >= 3)
         {
-            Ink = StabilizeStrokeInk(G, View, Ink, Rect, ROI, RasterStep, Brush->taper, Brush->pen);
+            Ink = StabilizeStrokeInk(G, View, Ink, Rect, ROI, RasterStep, Brush->taper, Brush->pen, Brush->fullWidth);
         }
     }
 #undef RUN_STAGE
