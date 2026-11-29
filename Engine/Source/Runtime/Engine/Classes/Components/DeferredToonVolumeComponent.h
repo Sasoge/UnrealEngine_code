@@ -293,7 +293,7 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Outline Color", HideAlphaChannel, EditCondition="bEnableOutline", EditConditionHides, ToolTip="With TSR, display-linear ink is composed after post processing using temporally reconstructed coverage. Black stays black at full coverage. Other AA methods retain the pre-tonemap path."))
     FLinearColor OutlineColor = FLinearColor(0.015f, 0.01f, 0.008f, 1.0f);
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Line Width", ClampMin="1.0", ClampMax="3.0", EditCondition="bEnableOutline", EditConditionHides, ToolTip="Target width in display pixels (1-3). Low rendering resolution may require a wider minimum footprint."))
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Line Width", ClampMin="0.0", ClampMax="4.0", UIMin="0.0", UIMax="4.0", Delta="0.05", EditCondition="bEnableOutline", EditConditionHides, ToolTip="Target width in display pixels (0-4). Zero hides the outline. Fractional widths use partial pixel coverage."))
     float OutlineWidth = 2.0f;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Outline Opacity", ClampMin="0.0", ClampMax="1.0", EditCondition="bEnableOutline", EditConditionHides))

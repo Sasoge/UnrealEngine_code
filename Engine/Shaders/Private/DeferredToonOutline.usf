@@ -105,7 +105,8 @@ float MagnifiedTextureBoundary(float2 UV, float4 Feature, float3 Center, float3 
     float StepPerPixel = abs(dot(Slope, UnitDelta));
     float Distance = abs(dot(Center - 0.5 * (Low + High), UnitDelta)) / max(StepPerPixel, 1e-6);
     float RenderScale = AlongX ? RenderToDisplayScale.x : RenderToDisplayScale.y;
-    float Coverage = saturate(0.5 + HalfWidth * RenderScale - Distance);
+    float HalfWidthPixels = HalfWidth * RenderScale;
+    float Coverage = min(2.0 * HalfWidthPixels, saturate(0.5 + HalfWidthPixels - Distance));
     if (Coverage <= 0.0 || StepPerPixel < Contrast / Span) { return 0.0; }
 
     // Require relatively flat colours beyond the transition. A smooth lighting
@@ -179,7 +180,7 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
     {
         float2 Axis = float2(Directions[Direction]);
         float DisplayStep = length(Axis / max(RenderToDisplayScale, 0.01));
-        [loop] for (int Radius = 1; Radius <= 3; ++Radius)
+        [loop] for (int Radius = 1; Radius <= 4; ++Radius)
         {
             float2 Coverage = saturate(EdgeWidths / DisplayStep - float(Radius - 1));
             if (max(Coverage.x, Coverage.y) <= 0.0) { break; }
@@ -362,7 +363,7 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
         Extra = OutlineStyleBuffer[(Owner - 1u) * 4u + 3u];
     }
 #if OUTLINE_STAGE == 0
-    float3 Mask = HasOwner && Color.a > 0.0 ? Edges(UV, Feature, Style, Sources, Extra) : float3(0,0,0);
+    float3 Mask = HasOwner && Color.a > 0.0 && Style.x > 0.0 ? Edges(UV, Feature, Style, Sources, Extra) : float3(0,0,0);
     OutColor = float4(Mask,0);
 #elif OUTLINE_STAGE == 1
     float3 P = Position(UV);

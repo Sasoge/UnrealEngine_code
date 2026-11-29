@@ -19,6 +19,10 @@ def check(folder):
     # Final debug presentation can round a boundary by one display pixel.
     owner_support = np.asarray(Image.fromarray(owner).filter(ImageFilter.MaxFilter(3)))
     assert not (silhouette & ~owner_support).any(), 'Silhouette leaked beyond foreground boundary'
+    # Integrated coverage also distinguishes subpixel widths with the same support.
+    widths = ['zero-width', 'quarter', 'half', 'thin', 'thick', 'widest']
+    coverage = [rgb(name)[:, :, 0].sum() for name in widths]
+    assert coverage[0] == 0 and all(a < b for a, b in zip(coverage, coverage[1:])), coverage
     assert mask('thick').sum() > mask('thin').sum()*1.25, 'Width does not widen the line'
     assert not mask('equal-bands').any(), 'Equivalent palette bands must not generate lines'
     assert not mask('overlap-bands').any(), 'Volume ownership boundary must not generate lines'

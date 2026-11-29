@@ -100,7 +100,7 @@ void Apply(bool bChinese)
         {TEXT("AdditionalOutlineSources"), TEXT("附加描边来源"), TEXT("多选已有风格化层的边界；关闭、无数据或强度为零的层不产生描边。")},
         {TEXT("bStabilizeOutlines"), TEXT("稳定描边"), TEXT("主时域抗锯齿前的短历史重投影及邻域限制。关闭此项不会关闭主 TSR 的遮罩重建，也不会冻结持续变化的 AO 或倒影。")},
         {TEXT("OutlineTextureContrast"), TEXT("纹理边缘对比度"), TEXT("阴影纹理相邻 RGB 的相对差异阈值；提高以忽略细碎纹理。")},
-        {TEXT("OutlineWidth"), TEXT("线宽"), TEXT("目标显示像素宽度 1～3；低渲染比例下保留最小采样覆盖，实际宽度可能增加。")},
+        {TEXT("OutlineWidth"), TEXT("线宽"), TEXT("目标线宽为 0～4 个显示像素。0 隐藏描边，小于 1 时按像素覆盖比例显示。")},
         {TEXT("OutlineOpacity"), TEXT("描边强度"), TEXT("0 关闭描边，1 完整应用；盒体羽化和混合强度仍会影响线条。")},
         {TEXT("bOutlineSilhouette"), TEXT("物体轮廓"), TEXT("沿深度不连续处的前景内侧绘制。不检测共面 Actor 编号或法线贴图细节。")},
         {TEXT("bOutlineDiffuseBands"), TEXT("明暗色块交界"), TEXT("比较实际直接漫反射档位标签；同配置档位合并，不描绘盒体边框。")},

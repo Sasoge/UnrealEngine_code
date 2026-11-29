@@ -205,7 +205,7 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
     AdditionalOutlineSources = uint32(Style_AdditionalOutlineSources) & 63u;
     bStabilizeOutlines = Style_bStabilizeOutlines;
     OutlineTextureContrast = FMath::IsFinite(Style_OutlineTextureContrast) ? FMath::Clamp(Style_OutlineTextureContrast, 0.01f, 1.0f) : 0.15f;
-    OutlineWidth = FMath::IsFinite(Style_OutlineWidth) ? FMath::Clamp(Style_OutlineWidth, 1.0f, 3.0f) : 2.0f;
+    OutlineWidth = FMath::IsFinite(Style_OutlineWidth) ? FMath::Clamp(Style_OutlineWidth, 0.0f, 4.0f) : 2.0f;
     OutlineOpacity = FMath::IsFinite(Style_OutlineOpacity) ? FMath::Clamp(Style_OutlineOpacity, 0.0f, 1.0f) : 1.0f;
     OutlineDepthThreshold = FMath::IsFinite(Style_OutlineDepthThreshold) ? FMath::Clamp(Style_OutlineDepthThreshold, 0.001f, 0.2f) : 0.02f;
     OutlineColor = Style_OutlineColor;

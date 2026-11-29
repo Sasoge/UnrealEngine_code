@@ -69,6 +69,10 @@ v.set_use_light_bands(True)
 v.set_debug_view(unreal.DeferredToonDebugView.CONSOLE_GLOBAL)
 
 def palette(equal=False):
+    # DirectLightGrade scales lit bands by light response; equal RGB alone
+    # defines equivalent bands only in the fixed-palette recomposition mode.
+    mode = unreal.DeferredToonVolumeOutputMode
+    v.set_output_mode(mode.TOON_RECOMPOSE if equal else mode.DIRECT_LIGHT_GRADE)
     bands = []
     for index, (minimum, value, color) in enumerate([
         (0, 0, (.12, .09, .32)), (.15, .3, (.22, .20, .45)),
@@ -100,7 +104,7 @@ def overlap():
     secondary = a.get_component_by_class(unreal.DeferredToonVolumeComponent)
     secondary.set_box_extent(unreal.Vector(180,4000,4000))
     secondary.set_priority(-1)
-    secondary.set_output_mode(unreal.DeferredToonVolumeOutputMode.DIRECT_LIGHT_GRADE)
+    secondary.set_output_mode(v.get_editor_property('output_mode'))
     secondary.set_other_lighting_weight(0)
     secondary.set_light_bands(v.get_editor_property('light_bands'))
     secondary.set_use_light_bands(True)
@@ -118,7 +122,11 @@ phases = [
     ('regions', [lambda: debug(123)]),
     ('owner', [lambda: debug(124)]),
     ('thin', [lambda: outline(width=1), lambda: debug(120)]),
+    ('quarter', [lambda: outline(width=.25)]),
+    ('half', [lambda: outline(width=.5)]),
+    ('zero-width', [lambda: outline(width=0)]),
     ('thick', [lambda: outline(width=3)]),
+    ('widest', [lambda: outline(width=4)]),
     ('old-debug-on', [lambda: debug(21)]),
     ('old-debug-off', [lambda: outline(False)]),
     ('zero-opacity', [lambda: outline(opacity=0), lambda: debug(0)]),
