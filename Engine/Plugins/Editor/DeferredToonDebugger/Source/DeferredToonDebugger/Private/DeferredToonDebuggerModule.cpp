@@ -1,5 +1,6 @@
 #include "Modules/ModuleManager.h"
 #include "SToonLightingDebugger.h"
+#include "DeferredToonStrokeViewData.h"
 #include "Framework/Docking/TabManager.h"
 #include "Widgets/Docking/SDockTab.h"
 #include "ToolMenus.h"
@@ -45,6 +46,7 @@ public:
     }
     virtual void ShutdownModule() override
     {
+        SetDeferredToonStrokeTarget(nullptr,nullptr,FTransform::Identity);
         OpenCommand.Reset();
         if (auto Widget = Panel.Pin()) { Widget->StopPreview(); }
         if (auto OpenTab = Tab.Pin()) { OpenTab->RequestCloseTab(); }

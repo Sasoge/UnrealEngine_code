@@ -2,6 +2,7 @@
 #include "DeferredToonDistanceViewData.h"
 #include "PostProcess/DeferredToonFarImage.h"
 #include "PostProcess/DeferredToonOutline.h"
+#include "PostProcess/DeferredToonStroke.h"
 #include "PostProcess/DeferredToonReflectionStabilization.h"
 #include "PostProcess/DeferredToonRegions.h"
 #include "PostProcess/DeferredToonAOViewport.h"
@@ -1062,6 +1063,8 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
         Current = DrawVolumes(GraphBuilder, View, BatchInput, Parameters, bBatch && Parameters.Num() > 1,
             bOutlineNeeded ? &OutlineFeatures : nullptr, bOutlineLayers ? &OutlineLayers : nullptr, bOutlineLayers ? &OutlineTexture : nullptr);
     }
+    const FScreenPassTextureSlice StrokePreview = DrawDeferredToonStrokePreview(GraphBuilder, View, Current);
+    if (StrokePreview.TextureSRV != Current.TextureSRV) { return StrokePreview; }
     if (bOutlineNeeded)
     {
         Current = AddDeferredToonOutlinePasses(GraphBuilder, View, Current, Inputs.SceneTextures, OutlineFeatures, OutlineLayers, OutlineTexture, Volumes, OutlineDebug, Inputs.OutlineInk, RegionPlan.LayoutHash);

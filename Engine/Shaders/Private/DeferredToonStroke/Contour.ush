@@ -1,0 +1,132 @@
+// D3D12 reference fixture: the complete static mesh fits inside the view frustum.
+// Geometry is in OBJ coordinates. Device depth is conventional 0..1 in this fixture.
+uint2 size;
+float3 eye;
+float3 rightAxis;
+float3 upAxis;
+float3 forwardAxis;
+float focal;
+StructuredBuffer<float3> vertices;
+StructuredBuffer<uint> indices;
+StructuredBuffer<uint4> edges; // oriented A,B and the opposite vertices of each face
+uint edgeCount;
+#if STROKE_UE
+float4x4 localToClip;
+int2 roiMin;
+int2 viewMin;
+int2 viewSize;
+uint reverseWinding;
+#endif
+float4 project(uint i)
+{
+#if STROKE_UE
+    return mul(float4(vertices[i],1),localToClip);
+#else
+    float3 p = vertices[i] - eye;
+    float z = dot(p, forwardAxis);
+    return float4(2*focal*dot(p,rightAxis)/size.x, 2*focal*dot(p,upAxis)/size.y,
+                  z*2000.0/1999.0 - 2000.0/1999.0, z);
+#endif
+}
+float2 screen(float4 p) { float2 uv=p.xy/p.w * float2(0.5,-0.5)+0.5;
+#if STROKE_UE
+    return uv * viewSize + viewMin - roiMin;
+#else
+    return uv * size;
+#endif
+ }
+
+
+#if !STROKE_UE
+[shader("vertex")]
+#endif
+float4 DepthVS(uint id : SV_VertexID) : SV_Position { return project(indices[id]); }
+
+#if !STROKE_UE
+[shader("fragment")]
+#endif
+float DepthPS(float4 p : SV_Position) : SV_Target { return p.z; }
+
+RWStructuredBuffer<uint> counts;
+RWStructuredBuffer<uint> offsets;
+RWStructuredBuffer<float4> projected; // screen endpoints and depths; one pair per edge
+
+[numthreads(64,1,1)]
+void Extract(uint i : SV_DispatchThreadID)
+{
+    if (i >= edgeCount) return;
+    uint4 e = edges[i];
+    float4 a = project(e.x), b = project(e.y);
+    float3 ab = vertices[e.y]-vertices[e.x];
+    bool frontA = dot(cross(ab,vertices[e.z]-vertices[e.x]),eye-vertices[e.x]) > 0;
+    bool frontB = dot(cross(-ab,vertices[e.w]-vertices[e.y]),eye-vertices[e.y]) > 0;
+    counts[i] = 0;
+#if STROKE_UE
+    if (reverseWinding != 0) { frontA=!frontA; frontB=!frontB; }
+#endif
+    if (frontA == frontB) return;
+    float4 start = frontA ? a : b, end = frontA ? b : a;
+    float2 p = screen(start), q = screen(end);
+    int2 delta = abs(int2(floor(q))-int2(floor(p)));
+    if (max(delta.x,delta.y)==0) return;
+    projected[2*i] = float4(p,start.z/start.w,0);
+    projected[2*i+1] = float4(q,end.z/end.w,0);
+    counts[i] = 1 + max(delta.x,delta.y);
+}
+
+StructuredBuffer<uint> scanIn;
+RWStructuredBuffer<uint> scanOut;
+uint stride;
+[numthreads(64,1,1)]
+void ScanCounts(uint i : SV_DispatchThreadID)
+{
+    if (i<edgeCount) scanOut[i] = scanIn[i] + (i>=stride ? scanIn[i-stride] : 0);
+}
+
+// Fragment work is allocated by the inclusive edge-count scan. The integer
+// major-axis equation computes the Bresenham sample for any lane independently.
+#if STROKE_UE
+StructuredBuffer<float4> DrawProjected;
+StructuredBuffer<uint> DrawOffsets;
+#define projected DrawProjected
+#define offsets DrawOffsets
+#endif
+struct PixelVertex { float4 pos : SV_Position; nointerpolation float2 direction : TEXCOORD0; };
+Texture2D<float> sceneDepth;
+
+#if !STROKE_UE
+[shader("vertex")]
+#endif
+PixelVertex PixelVS(uint id : SV_VertexID)
+{
+    PixelVertex v;
+    v.pos=float4(-2,-2,0,1); v.direction=0;
+    if (id>=offsets[edgeCount-1]) return v;
+    uint lo=0, hi=edgeCount-1;
+    while(lo<hi) { uint m=(lo+hi)/2; if(offsets[m]<=id) lo=m+1; else hi=m; }
+    uint k=id-(lo>0 ? offsets[lo-1] : 0);
+    float4 a=projected[2*lo], b=projected[2*lo+1];
+    int2 p=int2(floor(a.xy)), d=int2(floor(b.xy))-p;
+    int major=max(abs(d.x),abs(d.y));
+    p+=int2(sign(d))*((2*abs(d)*int(k)+major)/(2*major));
+    if(any(p<0)||any(p>=int2(size))) return v;
+    float2 dir=b.xy-a.xy;
+    float t=saturate(dot(float2(p)+0.5-a.xy,dir)/dot(dir,dir));
+    float z=lerp(a.z,b.z,t);
+    uint votes=0;
+    for(int y=-1;y<=1;++y) for(int x=-1;x<=1;++x)
+#if STROKE_UE
+        votes+=uint(z+1e-6 >= sceneDepth.Load(int3(clamp(p+roiMin+int2(x,y),viewMin,viewMin+viewSize-1),0)));
+#else
+        votes+=uint(z<=sceneDepth.Load(int3(clamp(p+int2(x,y),0,int2(size)-1),0))+1e-6);
+#endif
+    if(votes<2) return v;
+    v.pos=float4(((float2(p)+0.5)/float2(size)*2-1)*float2(1,-1),z,1);
+    v.direction=normalize(dir);
+    return v;
+}
+
+#if !STROKE_UE
+[shader("fragment")]
+#endif
+float4 PixelPS(PixelVertex v) : SV_Target { return float4(v.direction,1,1); }

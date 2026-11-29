@@ -1,0 +1,214 @@
+// Coordinates use a top-left origin. Sides 0..3 follow east, south, west, north.
+uint2 size;
+uint capacity;
+static const uint invalid = 0xffffffffu;
+static const int2 stepDir[4] = {int2(1,0),int2(0,1),int2(-1,0),int2(0,-1)};
+Texture2D<float4> contour;
+RWStructuredBuffer<uint> nextEdge;
+RWStructuredBuffer<uint> prevEdge;
+RWStructuredBuffer<uint> heads;
+RWStructuredBuffer<uint> bases;
+RWStructuredBuffer<uint> total;
+RWStructuredBuffer<uint2> listOut; // jump target, aggregate
+StructuredBuffer<uint2> listIn;
+RWStructuredBuffer<uint4> rings; // base, rank, length, original edge ID
+RWStructuredBuffer<float2> positions;
+StructuredBuffer<float2> inputPos;
+RWStructuredBuffer<float2> tangents;
+RWStructuredBuffer<uint> keep;
+RWStructuredBuffer<float4> arcOut;
+StructuredBuffer<float4> arcIn; // distance from/to endpoint, two jump indices (bitcast)
+uint pixelID(int2 p,uint side) { return 4*(uint(p.y)*size.x+uint(p.x))+side; }
+int2 pixel(uint id) { return int2((id/4)%size.x,(id/4)/size.x); }
+bool occupied(int2 p)
+{
+    if(any(p<0)||any(p>=int2(size))) return false;
+    return contour.Load(int3(p,0)).z>0;
+}
+uint spread(uint a)
+{
+    a=(a|(a<<8))&0x00ff00ff; a=(a|(a<<4))&0x0f0f0f0f;
+    a=(a|(a<<2))&0x33333333; return (a|(a<<1))&0x55555555;
+}
+uint key(uint id)
+{
+    uint2 p=uint2(pixel(id));
+    return ((spread(p.x)|(spread(p.y)<<1))<<2)|(id&3);
+}
+[numthreads(64,1,1)]
+void Link(uint id:SV_DispatchThreadID)
+{
+    if(id>=capacity) return;
+    int2 p=pixel(id); uint side=id&3;
+    int2 ahead=stepDir[side], outside=stepDir[(side+3)%4];
+    uint n=invalid;
+    if(occupied(p)&&!occupied(p+outside))
+    {
+        // Turn into a diagonal foreground cell at a saddle (8-connected ink).
+        if(occupied(p+ahead+outside)) n=pixelID(p+ahead+outside,(side+3)%4);
+        else if(occupied(p+ahead)) n=pixelID(p+ahead,side);
+        else n=pixelID(p,(side+1)%4);
+        prevEdge[n]=id;
+    }
+    nextEdge[id]=n;
+    listOut[id]=uint2(n,id);
+}
+[numthreads(64,1,1)]
+void FindHead(uint i:SV_DispatchThreadID)
+{
+    if(i>=capacity) return;
+    uint2 a=listIn[i]; if(a.x==invalid) { listOut[i]=a; return; }
+    uint2 b=listIn[a.x];
+    listOut[i]=uint2(b.x,key(a.y)>key(b.y)?a.y:b.y);
+}
+[numthreads(64,1,1)]
+void StartRank(uint i:SV_DispatchThreadID)
+{
+    if(i>=capacity) return;
+    uint head=listIn[i].y;
+    heads[i]=head;
+    bool stop=nextEdge[i]==invalid || i==head;
+    listOut[i]=uint2(stop?invalid:prevEdge[i],stop?0:1);
+}
+[numthreads(64,1,1)]
+void Rank(uint i:SV_DispatchThreadID)
+{
+    if(i>=capacity) return;
+    uint2 a=listIn[i]; if(a.x!=invalid) { uint2 b=listIn[a.x]; a=uint2(b.x,a.y+b.y); }
+    listOut[i]=a;
+}
+[numthreads(64,1,1)]
+void Allocate(uint i:SV_DispatchThreadID)
+{
+    if(i>=capacity || nextEdge[i]==invalid || heads[i]!=i) return;
+    uint count=listIn[prevEdge[i]].y+1, base;
+    InterlockedAdd(total[0],count,base); bases[i]=base;
+}
+[numthreads(64,1,1)]
+void Serialize(uint i:SV_DispatchThreadID)
+{
+    if(i>=capacity || nextEdge[i]==invalid) return;
+    uint head=heads[i], base=bases[head], rank=listIn[i].y;
+    uint at=base+rank;
+    rings[at]=uint4(base,rank,listIn[prevEdge[head]].y+1,i);
+    positions[at]=float2(pixel(i))+0.5+0.5*float2(stepDir[((i&3)+3)%4]);
+}
+uint around(uint4 ring,int offset)
+{
+    int n=int(ring.z);
+    return ring.x+uint((int(ring.y)+offset%n+n)%n);
+}
+[numthreads(64,1,1)]
+void Smooth(uint i:SV_DispatchThreadID)
+{
+    if(i>=total[0]) return;
+    uint4 r=rings[i]; float2 sum=0; float wsum=0;
+    for(int k=-2;k<=2;++k)
+    {
+        float w=exp(-0.5*k*k); sum+=w*inputPos[around(r,k)]; wsum+=w;
+    }
+    positions[i]=sum/wsum;
+}
+[numthreads(64,1,1)]
+void FitAndVote(uint i:SV_DispatchThreadID)
+{
+    if(i>=total[0]) return;
+    uint4 r=rings[i]; int radius=min(8,int((r.z-1)/2));
+    float2 center=inputPos[i], rhs1=0, rhs2=0;
+    float aa=0,ab=0,bb=0;
+    for(int side=-1;side<=1;side+=2)
+    {
+        float s=0; float2 last=center;
+        for(int k=1;k<=radius;++k)
+        {
+            float2 p=inputPos[around(r,side*k)];
+            s+=side*length(p-last); last=p;
+            float2 delta=p-center;
+            float w=exp(-dot(delta,delta)/32.0), s2=s*s;
+            aa+=w*s2; ab+=w*s2*s; bb+=w*s2*s2;
+            rhs1+=w*s*delta; rhs2+=w*s2*delta;
+        }
+    }
+    // Linear coefficient of p(s)-p(0) = A*s+B*s*s gives the tangent at s=0.
+    float2 a=bb*rhs1-ab*rhs2;
+    float2 t=(aa*bb-ab*ab>1e-12 && dot(a,a)>1e-20)?normalize(a):float2(stepDir[r.w&3]);
+    tangents[i]=t;
+    uint votes=0;
+    for(int k=-radius;k<=radius;++k)
+        votes+=uint(dot(t,contour.Load(int3(pixel(rings[around(r,k)].w),0)).xy)>0.6);
+    keep[i]=uint(votes>uint(radius));
+}
+// Keep the artificial storage seam only for wholly visible loops. For open
+// runs the seam is transparent: segmented scans follow the original links.
+RWStructuredBuffer<uint> rejected;
+[numthreads(64,1,1)]
+void CountRejected(uint i:SV_DispatchThreadID)
+{
+    if(i<total[0] && keep[i]==0) InterlockedAdd(rejected[rings[i].x],1);
+}
+[numthreads(64,1,1)]
+void StartArc(uint i:SV_DispatchThreadID)
+{
+    if(i>=total[0]) return;
+    uint4 r=rings[i]; uint p=around(r,-1),n=around(r,1);
+    bool closed=rejected[r.x]==0;
+    if(keep[i]==0 || keep[p]==0 || (closed && r.y==0)) p=invalid;
+    if(keep[i]==0 || keep[n]==0 || (closed && r.y+1==r.z)) n=invalid;
+    arcOut[i]=float4(p==invalid?0:length(inputPos[p]-inputPos[i]),
+                     n==invalid?0:length(inputPos[n]-inputPos[i]),asfloat(p==invalid ? (0x80000000u|i) : p),asfloat(n));
+}
+[numthreads(64,1,1)]
+void ScanArc(uint i:SV_DispatchThreadID)
+{
+    if(i>=total[0]) return;
+    float4 a=arcIn[i]; uint p=asuint(a.z), n=asuint(a.w);
+    if((p&0x80000000u)==0) {float4 b=arcIn[p]; a.x+=b.x; a.z=b.z;}
+    if(n!=invalid) {float4 b=arcIn[n]; a.y+=b.y; a.w=b.w;}
+    arcOut[i]=a;
+}
+
+#if STROKE_UE
+StructuredBuffer<uint> DrawTotal;
+StructuredBuffer<uint> DrawKeep;
+StructuredBuffer<uint> DrawRejected;
+StructuredBuffer<uint4> DrawRings;
+StructuredBuffer<float2> DrawTangents;
+#define total DrawTotal
+#define keep DrawKeep
+#define rejected DrawRejected
+#define rings DrawRings
+#define tangents DrawTangents
+#endif
+float fullWidth;
+float taper;
+struct BrushVertex { float4 clip:SV_Position; float along:TEXCOORD0; };
+
+#if !STROKE_UE
+[shader("vertex")]
+#endif
+BrushVertex BrushVS(uint id:SV_VertexID)
+{
+    uint i=id/6;
+    BrushVertex v; v.clip=float4(-2,-2,0,1); v.along=0;
+    if(i>=total[0]) return v;
+    uint4 r=rings[i]; uint n=around(r,1);
+    if(keep[i]==0 || keep[n]==0) return v;
+    static const uint corner[6]={0,1,2,2,1,3};
+    uint c=corner[id%6], j=c>=2?n:i;
+    float2 s=arcIn[j].xy;
+    bool closed=rejected[r.x]==0;
+    float w=0.5*fullWidth;
+    if(!closed && taper>0) w*=smoothstep(0,taper,min(s.x,s.y));
+    float2 t=tangents[j];
+    float2 brushPosition=inputPos[j]+float2(-t.y,t.x)*((c&1)!=0?w:-w);
+    v.clip=float4((brushPosition/float2(size)*2-1)*float2(1,-1),0,1);
+    float lengthPx=s.x+s.y;
+    if(closed) lengthPx+=length(inputPos[r.x]-inputPos[r.x+r.z-1]);
+    v.along=(closed && c>=2 && n==r.x)?1:s.x/max(1e-8,lengthPx);
+    return v;
+}
+
+#if !STROKE_UE
+[shader("fragment")]
+#endif
+float4 BrushPS(BrushVertex v):SV_Target { return float4(v.along,1-v.along,1,1); }

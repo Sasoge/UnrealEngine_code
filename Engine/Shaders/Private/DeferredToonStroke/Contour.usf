@@ -1,0 +1,3 @@
+#include "/Engine/Public/Platform.ush"
+#define STROKE_UE 1
+#include "Contour.ush"

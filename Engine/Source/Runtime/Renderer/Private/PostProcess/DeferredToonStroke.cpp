@@ -1,0 +1,299 @@
+#include "PostProcess/DeferredToonStroke.h"
+#include "DeferredToonStrokeViewData.h"
+#include "ScenePrivate.h"
+#include "CommonRenderResources.h"
+#include "PipelineStateCache.h"
+#include "RenderGraphUtils.h"
+
+namespace
+{
+FSceneInterface* StrokeScene=nullptr;
+TSharedPtr<const FDeferredToonStrokeMesh, ESPMode::ThreadSafe> StrokeMesh;
+FTransform StrokeTransform;
+}
+
+void SetDeferredToonStrokeTarget(FSceneInterface* Scene,
+    TSharedPtr<const FDeferredToonStrokeMesh, ESPMode::ThreadSafe> Mesh, const FTransform& Transform)
+{
+    check(IsInGameThread());
+    ENQUEUE_RENDER_COMMAND(UpdateToonStrokeTarget)([Scene,Mesh=MoveTemp(Mesh),Transform](FRHICommandListImmediate&)
+    {
+        StrokeScene=Scene;
+        StrokeMesh=Mesh;
+        StrokeTransform=Transform;
+    });
+}
+
+namespace
+{
+TAutoConsoleVariable<int32> Preview(TEXT("r.Toon.Stroke.Preview"),0,
+    TEXT("Editor target only. 0 off, 1 oriented contour pixels, 2 arc length, 3 tapered coverage, 4 scene overlay."),ECVF_RenderThreadSafe);
+TAutoConsoleVariable<float> Taper(TEXT("r.Toon.Stroke.Taper"),8.f,TEXT("End taper in input pixels; zero for uniform width."),ECVF_RenderThreadSafe);
+
+BEGIN_SHADER_PARAMETER_STRUCT(FComputeParams,)
+    SHADER_PARAMETER(FUintVector2,size)
+    SHADER_PARAMETER(FIntPoint,roiMin)
+    SHADER_PARAMETER(FIntPoint,viewMin)
+    SHADER_PARAMETER(FIntPoint,viewSize)
+    SHADER_PARAMETER(FMatrix44f,localToClip)
+    SHADER_PARAMETER(FVector3f,eye)
+    SHADER_PARAMETER(uint32,reverseWinding)
+    SHADER_PARAMETER(uint32,edgeCount)
+    SHADER_PARAMETER(uint32,capacity)
+    SHADER_PARAMETER(uint32,stride)
+    SHADER_PARAMETER_RDG_TEXTURE(Texture2D,contour)
+    SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float3>,vertices)
+    SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint4>,edges)
+    SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>,scanIn)
+    SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint2>,listIn)
+    SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float2>,inputPos)
+    SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>,arcIn)
+    SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint>,counts)
+    SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<float4>,projected)
+    SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint>,scanOut)
+    SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint>,nextEdge)
+    SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint>,prevEdge)
+    SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint>,heads)
+    SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint>,bases)
+    SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint>,total)
+    SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint2>,listOut)
+    SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint4>,rings)
+    SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<float2>,positions)
+    SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<float2>,tangents)
+    SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint>,keep)
+    SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint>,rejected)
+    SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<float4>,arcOut)
+END_SHADER_PARAMETER_STRUCT()
+
+#define STROKE_CS(Entry,File) \
+class FStroke##Entry : public FGlobalShader { public: \
+    DECLARE_GLOBAL_SHADER(FStroke##Entry); SHADER_USE_PARAMETER_STRUCT(FStroke##Entry,FGlobalShader); \
+    using FParameters=FComputeParams; \
+    static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& P) { return IsPCPlatform(P.Platform) && IsFeatureLevelSupported(P.Platform,ERHIFeatureLevel::SM6); } }; \
+IMPLEMENT_GLOBAL_SHADER(FStroke##Entry,"/Engine/Private/DeferredToonStroke/" File ".usf",#Entry,SF_Compute);
+STROKE_CS(Extract,"Contour")
+STROKE_CS(ScanCounts,"Contour")
+STROKE_CS(Link,"Strokes")
+STROKE_CS(FindHead,"Strokes")
+STROKE_CS(StartRank,"Strokes")
+STROKE_CS(Rank,"Strokes")
+STROKE_CS(Allocate,"Strokes")
+STROKE_CS(Serialize,"Strokes")
+STROKE_CS(Smooth,"Strokes")
+STROKE_CS(FitAndVote,"Strokes")
+STROKE_CS(CountRejected,"Strokes")
+STROKE_CS(StartArc,"Strokes")
+STROKE_CS(ScanArc,"Strokes")
+#undef STROKE_CS
+
+class FStrokeArgsCS : public FGlobalShader
+{
+public:
+    DECLARE_GLOBAL_SHADER(FStrokeArgsCS);
+    SHADER_USE_PARAMETER_STRUCT(FStrokeArgsCS,FGlobalShader);
+    BEGIN_SHADER_PARAMETER_STRUCT(FParameters,)
+        SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>,CountSource)
+        SHADER_PARAMETER_RDG_BUFFER_UAV(RWBuffer<uint>,DrawArgs)
+        SHADER_PARAMETER(uint32,last)
+        SHADER_PARAMETER(uint32,multiplier)
+    END_SHADER_PARAMETER_STRUCT()
+};
+IMPLEMENT_GLOBAL_SHADER(FStrokeArgsCS,"/Engine/Private/DeferredToonStroke/DrawArgs.usf","MainCS",SF_Compute);
+
+BEGIN_SHADER_PARAMETER_STRUCT(FStrokeDrawParameters,)
+    SHADER_PARAMETER(FUintVector2,size)
+    SHADER_PARAMETER(FIntPoint,roiMin)
+    SHADER_PARAMETER(FIntPoint,viewMin)
+    SHADER_PARAMETER(FIntPoint,viewSize)
+    SHADER_PARAMETER(uint32,edgeCount)
+    SHADER_PARAMETER(float,fullWidth)
+    SHADER_PARAMETER(float,taper)
+    SHADER_PARAMETER_RDG_TEXTURE(Texture2D,sceneDepth)
+    SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>,DrawOffsets)
+    SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>,DrawProjected)
+    SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>,DrawTotal)
+    SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint4>,DrawRings)
+    SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>,DrawRejected)
+    SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>,DrawKeep)
+    SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float2>,DrawTangents)
+    SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float2>,inputPos)
+    SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>,arcIn)
+    RDG_BUFFER_ACCESS(IndirectArgs,ERHIAccess::IndirectArgs)
+    RENDER_TARGET_BINDING_SLOTS()
+END_SHADER_PARAMETER_STRUCT()
+#define STROKE_DRAW(Name,File,Frequency) \
+class FStroke##Name : public FGlobalShader { public: \
+    DECLARE_GLOBAL_SHADER(FStroke##Name); SHADER_USE_PARAMETER_STRUCT(FStroke##Name,FGlobalShader); \
+    using FParameters=FStrokeDrawParameters; \
+    static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& P) { return IsPCPlatform(P.Platform) && IsFeatureLevelSupported(P.Platform,ERHIFeatureLevel::SM6); } }; \
+IMPLEMENT_GLOBAL_SHADER(FStroke##Name,"/Engine/Private/DeferredToonStroke/" File ".usf",#Name,Frequency);
+STROKE_DRAW(PixelVS,"Contour",SF_Vertex)
+STROKE_DRAW(PixelPS,"Contour",SF_Pixel)
+STROKE_DRAW(BrushVS,"Strokes",SF_Vertex)
+STROKE_DRAW(BrushPS,"Strokes",SF_Pixel)
+#undef STROKE_DRAW
+
+template<class TVS,class TPS>
+void DrawStrips(FRDGBuilder& G,const FViewInfo& View,FStrokeDrawParameters* P,FIntPoint Extent,bool bPoints)
+{
+    TShaderMapRef<TVS> VS(View.ShaderMap);
+    TShaderMapRef<TPS> PS(View.ShaderMap);
+    ClearUnusedGraphResources(VS,PS,P);
+    G.AddPass(RDG_EVENT_NAME("StrokeGen %s",bPoints?TEXT("ContourPixels"):TEXT("BrushStrips")),P,ERDGPassFlags::Raster,
+        [P,Extent,VS,PS,bPoints](FRHICommandList& Cmd)
+        {
+            FGraphicsPipelineStateInitializer State;
+            Cmd.ApplyCachedRenderTargets(State);
+            Cmd.SetViewport(0,0,0,Extent.X,Extent.Y,1);
+            State.BlendState=TStaticBlendState<>::GetRHI();
+            State.RasterizerState=TStaticRasterizerState<FM_Solid,CM_None>::GetRHI();
+            State.DepthStencilState=bPoints?TStaticDepthStencilState<true,CF_GreaterEqual>::GetRHI():TStaticDepthStencilState<false,CF_Always>::GetRHI();
+            State.PrimitiveType=bPoints?PT_PointList:PT_TriangleList;
+            State.BoundShaderState.VertexDeclarationRHI=GEmptyVertexDeclaration.VertexDeclarationRHI;
+            State.BoundShaderState.VertexShaderRHI=VS.GetVertexShader();
+            State.BoundShaderState.PixelShaderRHI=PS.GetPixelShader();
+            SetGraphicsPipelineState(Cmd,State,0);
+            SetShaderParameters(Cmd,VS,VS.GetVertexShader(),*P);
+            SetShaderParameters(Cmd,PS,PS.GetPixelShader(),*P);
+            Cmd.DrawPrimitiveIndirect(P->IndirectArgs->GetRHI(),0);
+        });
+}
+
+class FStrokePreviewPS : public FGlobalShader
+{
+public:
+    DECLARE_GLOBAL_SHADER(FStrokePreviewPS);
+    SHADER_USE_PARAMETER_STRUCT(FStrokePreviewPS,FGlobalShader);
+    BEGIN_SHADER_PARAMETER_STRUCT(FParameters,)
+        SHADER_PARAMETER(FIntPoint,roiMin)
+        SHADER_PARAMETER(FIntPoint,roiSize)
+        SHADER_PARAMETER(uint32,preview)
+        SHADER_PARAMETER(float,exposure)
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2D,Ink)
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2D,Source)
+        RENDER_TARGET_BINDING_SLOTS()
+    END_SHADER_PARAMETER_STRUCT()
+};
+IMPLEMENT_GLOBAL_SHADER(FStrokePreviewPS,"/Engine/Private/DeferredToonStroke/Preview.usf","MainPS",SF_Pixel);
+}
+
+FScreenPassTextureSlice DrawDeferredToonStrokePreview(FRDGBuilder& G,const FViewInfo& View,const FScreenPassTextureSlice& Input)
+{
+    const int32 Mode=Preview.GetValueOnRenderThread();
+    if (Mode<1 || Mode>4 || View.GetFeatureLevel()<ERHIFeatureLevel::SM6 || !IsPCPlatform(View.GetShaderPlatform())) { return Input; }
+    if (View.Family->Scene!=StrokeScene || !StrokeMesh) { return Input; }
+    const auto& Mesh=*StrokeMesh;
+    const FMatrix Matrix=StrokeTransform.ToMatrixWithScale()*View.ViewMatrices.GetViewProjectionMatrix();
+    FVector2D Lo(UE_BIG_NUMBER), Hi(-UE_BIG_NUMBER);
+    const auto Rect=Input.ViewRect;
+    for (uint32 I=0; I<8; ++I)
+    {
+        const FVector Corner((I&1)?Mesh.Bounds.Max.X:Mesh.Bounds.Min.X,(I&2)?Mesh.Bounds.Max.Y:Mesh.Bounds.Min.Y,
+            (I&4)?Mesh.Bounds.Max.Z:Mesh.Bounds.Min.Z);
+        const FVector4 C=Matrix.TransformFVector4(FVector4(Corner,1));
+        if (C.W<=0 || C.Z>C.W) { return Input; } // Near-plane clipping is outside this fixture.
+        FVector2D P=FVector2D(Rect.Min)+FVector2D((C.X/C.W+1)*0.5*Rect.Width(),(1-C.Y/C.W)*0.5*Rect.Height());
+        Lo=Lo.ComponentMin(P); Hi=Hi.ComponentMax(P);
+    }
+    if (Hi.X<Rect.Min.X || Hi.Y<Rect.Min.Y || Lo.X>=Rect.Max.X || Lo.Y>=Rect.Max.Y ||
+        Hi.X-Lo.X>2048 || Hi.Y-Lo.Y>2048) { return Input; }
+    FIntRect ROI(FMath::FloorToInt(Lo.X)-4,FMath::FloorToInt(Lo.Y)-4,FMath::CeilToInt(Hi.X)+5,FMath::CeilToInt(Hi.Y)+5);
+    ROI.Clip(Rect);
+    const FIntPoint Extent=ROI.Size();
+    if (Extent.X<=0 || Extent.Y<=0 || Extent.X*Extent.Y>192*1024) { return Input; }
+    const uint32 Cap=4*Extent.X*Extent.Y, Edges=Mesh.Edges.Num();
+    RDG_EVENT_SCOPE(G,"StrokeGen");
+    auto Buffer=[&](uint32 Bytes,uint32 Count,const TCHAR* Label)
+    { return G.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(Bytes,Count),Label); };
+    auto Args=[&](FRDGBufferRef Count,uint32 Last,uint32 Multiplier)
+    {
+        auto* P=G.AllocParameters<FStrokeArgsCS::FParameters>();
+        auto* Out=G.CreateBuffer(FRDGBufferDesc::CreateIndirectDesc<FRHIDrawIndirectParameters>(),TEXT("Stroke.DrawArgs"));
+        P->CountSource=G.CreateSRV(Count); P->DrawArgs=G.CreateUAV(Out,PF_R32_UINT); P->last=Last; P->multiplier=Multiplier;
+        TShaderMapRef<FStrokeArgsCS> Shader(View.ShaderMap);
+        FComputeShaderUtils::AddPass(G,RDG_EVENT_NAME("StrokeGen DrawArgs"),Shader,P,FIntVector(1,1,1));
+        return Out;
+    };
+    auto Texture=[&](const TCHAR* Label)
+    { return G.CreateTexture(FRDGTextureDesc::Create2D(Extent,PF_FloatRGBA,FClearValueBinding::Transparent,
+        TexCreate_ShaderResource|TexCreate_RenderTargetable),Label); };
+    FComputeParams State{};
+    State.size=FUintVector2(Extent.X,Extent.Y); State.capacity=Cap; State.edgeCount=Edges;
+    State.roiMin=ROI.Min; State.viewMin=Rect.Min; State.viewSize=Rect.Size(); State.localToClip=FMatrix44f(Matrix);
+    State.eye=FVector3f(StrokeTransform.InverseTransformPosition(View.ViewMatrices.GetViewOrigin()));
+    State.reverseWinding=1; // Local positions use UE winding; object-space camera accounts for instance transform.
+    State.vertices=G.CreateSRV(CreateStructuredBuffer(G,TEXT("Stroke.Vertices"),MakeArrayView(Mesh.Vertices)));
+    State.edges=G.CreateSRV(CreateStructuredBuffer(G,TEXT("Stroke.Edges"),MakeArrayView(Mesh.Edges)));
+    auto* Projected=Buffer(16,Edges*2,TEXT("Stroke.Projected"));
+    auto* Counts=Buffer(4,Edges,TEXT("Stroke.Counts"));
+    auto* Scratch=Buffer(4,Edges,TEXT("Stroke.CountScratch"));
+    State.projected=G.CreateUAV(Projected); State.counts=G.CreateUAV(Counts);
+#define RUN_STAGE(Name,N) { auto* Parameters=G.AllocParameters<FComputeParams>(); *Parameters=State; \
+    TShaderMapRef<FStroke##Name> Shader(View.ShaderMap); \
+    FComputeShaderUtils::AddPass(G,RDG_EVENT_NAME("StrokeGen " #Name),Shader,Parameters,FIntVector(FMath::DivideAndRoundUp(uint32(N),64u),1,1)); }
+    RUN_STAGE(Extract,Edges);
+    for (uint32 S=1; S<Edges; S*=2)
+    {
+        State.stride=S; State.scanIn=G.CreateSRV(Counts); State.scanOut=G.CreateUAV(Scratch);
+        RUN_STAGE(ScanCounts,Edges); Swap(Counts,Scratch);
+    }
+    auto* Pixels=Texture(TEXT("Stroke.Contour"));
+    auto* Z=G.CreateTexture(FRDGTextureDesc::Create2D(Extent,PF_DepthStencil,FClearValueBinding::DepthFar,
+        TexCreate_DepthStencilTargetable),TEXT("Stroke.HardDepth"));
+    auto* Raster=G.AllocParameters<FStrokeDrawParameters>();
+    Raster->size=State.size; Raster->viewMin=Rect.Min; Raster->viewSize=Rect.Size(); Raster->roiMin=ROI.Min; Raster->edgeCount=Edges;
+    Raster->sceneDepth=View.GetSceneTextures().Depth.Resolve; Raster->DrawOffsets=G.CreateSRV(Counts);
+    Raster->DrawProjected=G.CreateSRV(Projected); Raster->IndirectArgs=Args(Counts,Edges-1,1);
+    Raster->RenderTargets[0]=FRenderTargetBinding(Pixels,ERenderTargetLoadAction::EClear);
+    Raster->RenderTargets.DepthStencil=FDepthStencilBinding(Z,ERenderTargetLoadAction::EClear,ERenderTargetLoadAction::ENoAction,FExclusiveDepthStencil::DepthWrite_StencilNop);
+    DrawStrips<FStrokePixelVS,FStrokePixelPS>(G,View,Raster,Extent,true);
+    FRDGTextureRef Ink=Pixels;
+    if (Mode>1)
+    {
+        auto* Total=Buffer(4,1,TEXT("Stroke.Total"));
+        auto* Rejected=Buffer(4,Cap,TEXT("Stroke.Rejected"));
+        auto* Rings=Buffer(16,Cap,TEXT("Stroke.Rings"));
+        auto* Keep=Buffer(4,Cap,TEXT("Stroke.Keep"));
+        auto* Tangents=Buffer(8,Cap,TEXT("Stroke.Tangents"));
+        auto* A=Buffer(8,Cap,TEXT("Stroke.ListA")); auto* B=Buffer(8,Cap,TEXT("Stroke.ListB"));
+        State.nextEdge=G.CreateUAV(Buffer(4,Cap,TEXT("Stroke.Next"))); State.prevEdge=G.CreateUAV(Buffer(4,Cap,TEXT("Stroke.Previous")));
+        State.heads=G.CreateUAV(Buffer(4,Cap,TEXT("Stroke.Heads"))); State.bases=G.CreateUAV(Buffer(4,Cap,TEXT("Stroke.Bases")));
+        State.total=G.CreateUAV(Total); State.rejected=G.CreateUAV(Rejected);
+        AddClearUAVPass(G,State.total,0u); AddClearUAVPass(G,State.rejected,0u);
+        State.contour=Pixels; State.listOut=G.CreateUAV(A); RUN_STAGE(Link,Cap);
+        auto ListPair=[&] { State.listIn=G.CreateSRV(A); State.listOut=G.CreateUAV(B); Swap(A,B); };
+        for(uint32 S=1;S<Cap;S*=2) { ListPair(); RUN_STAGE(FindHead,Cap); }
+        ListPair(); RUN_STAGE(StartRank,Cap);
+        for(uint32 S=1;S<Cap;S*=2) { ListPair(); RUN_STAGE(Rank,Cap); }
+        State.listIn=G.CreateSRV(A); RUN_STAGE(Allocate,Cap);
+        auto* Pos=Buffer(8,Cap,TEXT("Stroke.Position")); auto* Temp=Buffer(8,Cap,TEXT("Stroke.Smooth"));
+        State.rings=G.CreateUAV(Rings); State.positions=G.CreateUAV(Pos); RUN_STAGE(Serialize,Cap);
+        for(int32 I=0;I<2;++I) { State.inputPos=G.CreateSRV(Pos); State.positions=G.CreateUAV(Temp); RUN_STAGE(Smooth,Cap); Swap(Pos,Temp); }
+        State.inputPos=G.CreateSRV(Pos); State.tangents=G.CreateUAV(Tangents); State.keep=G.CreateUAV(Keep);
+        RUN_STAGE(FitAndVote,Cap); RUN_STAGE(CountRejected,Cap);
+        auto* Arc=Buffer(16,Cap,TEXT("Stroke.Arc")); auto* ArcTemp=Buffer(16,Cap,TEXT("Stroke.ArcScratch"));
+        State.arcOut=G.CreateUAV(Arc); RUN_STAGE(StartArc,Cap);
+        for(uint32 S=1;S<Cap;S*=2)
+        {
+            State.arcIn=G.CreateSRV(Arc); State.arcOut=G.CreateUAV(ArcTemp); RUN_STAGE(ScanArc,Cap); Swap(Arc,ArcTemp);
+        }
+        Ink=Texture(TEXT("Stroke.Brush"));
+        auto* Brush=G.AllocParameters<FStrokeDrawParameters>();
+        Brush->size=State.size; Brush->DrawTotal=G.CreateSRV(Total); Brush->DrawRings=G.CreateSRV(Rings);
+        Brush->DrawKeep=G.CreateSRV(Keep); Brush->DrawRejected=G.CreateSRV(Rejected); Brush->DrawTangents=G.CreateSRV(Tangents);
+        Brush->inputPos=G.CreateSRV(Pos); Brush->arcIn=G.CreateSRV(Arc); Brush->fullWidth=3.f;
+        Brush->taper=FMath::Max(0.f,Taper.GetValueOnRenderThread()); Brush->IndirectArgs=Args(Total,0,6);
+        Brush->RenderTargets[0]=FRenderTargetBinding(Ink,ERenderTargetLoadAction::EClear);
+        DrawStrips<FStrokeBrushVS,FStrokeBrushPS>(G,View,Brush,Extent,false);
+    }
+#undef RUN_STAGE
+    const auto Scene=FScreenPassTexture::CopyFromSlice(G,Input);
+    const auto Out=FScreenPassRenderTarget::CreateFromInput(G,Scene,View.GetOverwriteLoadAction(),TEXT("Stroke.Preview"));
+    auto* P=G.AllocParameters<FStrokePreviewPS::FParameters>();
+    P->Ink=Ink; P->Source=Scene.Texture; P->roiMin=ROI.Min; P->roiSize=Extent; P->preview=Mode; P->exposure=View.PreExposure;
+    P->RenderTargets[0]=Out.GetRenderTargetBinding();
+    TShaderMapRef<FStrokePreviewPS> PS(View.ShaderMap);
+    const FScreenPassTextureViewport VP(Scene);
+    AddDrawScreenPass(G,RDG_EVENT_NAME("StrokeGen Preview"),View,VP,VP,PS,P);
+    return FScreenPassTextureSlice::CreateFromScreenPassTexture(G,FScreenPassTexture(Out));
+}
