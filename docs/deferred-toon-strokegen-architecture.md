@@ -130,6 +130,7 @@ r.Toon.Stroke.Preview 1
 | `r.Toon.Stroke.Preview 2` | 显示每笔从起点到末端的弧长渐变。 |
 | `r.Toon.Stroke.Preview 3` | 在浅色背景上单独查看黑线。 |
 | `r.Toon.Stroke.Taper 0` / `8` | 保持视角与线宽不变，对照等宽与 8 个输入像素的收尖。 |
+| `r.Toon.Stroke.Pen 0` / `1` | 同机位比较圆笔与方向性笔尖。中间值连续调节粗细变化，收尖长度由 Taper 控制。 |
 | `r.Toon.Stroke.Preview 4` | 将本次笔画临时叠到场景上，核对落点。 |
 | `r.Toon.Stroke.Preview 0` | 返回平常的场景描边。无参数执行 `Toon.Stroke.Target` 可释放目标。 |
 
@@ -140,12 +141,20 @@ $root = (Get-Location).Path
 & "$root/Engine/Binaries/Win64/UnrealEditor-Cmd.exe" "$root/Project/test/test.uproject" /Game/CartoonStreet/Levels/Level_Day -d3d12 -sm6 -RenderOffscreen -unattended -nosound -NoAutoSave -EnablePlugins=PythonScriptPlugin "-ExecutePythonScript=$root/Tests/DeferredToon/StrokeGen/verify_editor.py"
 ```
 
-在关卡实际视口的 800 × 480 截图中，使用同一机位、3 像素全宽、100% 屏幕百分比并关闭 AA。模式 3 下，将收尖长度从 0 调至 8 后，三个 RGB 通道均小于 80 的深色像素从 891 降到 792。长前沿仍连续，右下短笔明显缩短，左下的几个小点消失。这组计数来自经过色调映射的截图，与表中的线性覆盖量采用不同口径。
+在初版关卡实际视口的 800 × 480 截图中，使用同一机位、3 像素全宽、100% 屏幕百分比并关闭 AA。模式 3 下，将收尖长度从 0 调至 8 后，三个 RGB 通道均小于 80 的深色像素从 891 降到 792。长前沿仍连续，右下短笔明显缩短，左下的几个小点消失。这组计数来自经过色调映射的截图，与表中的线性覆盖量采用不同口径。
 
 要观察整栋建筑，执行 `Toon.Stroke.Target BP_Building_71`，再用 `r.Toon.Stroke.Preview 3` 看全部笔画或用 `4` 看场景叠图。带组件名的命令可随时切回单屋檐。输入来自该 Actor 自身已注册、可见的静态网格组件和 Instanced Static Mesh 实例的 LOD 0；样条变形网格、子 Actor 和贴图内部图案不参与。各网格独立构建邻接后，按实例变换汇合，共同执行场景深度测试、矢量化和分笔。
 
-`Level_Day` 的整栋建筑测试读到 5 个网格实例，共 2275 条候选边。使用上述 800 × 480、无 AA、收尖 8 像素的同一屋檐近景机位，单组件截图 `taper.png` 有 792 个深色像素，整栋截图 `building_close.png` 有 11284 个；增加的线分布在窗框、门边和立面边缘。把相机后移可以查看整栋的 `building_ink.png` 和 `building_overlay.png`。贴近屋檐的另一视角 `building_near_plane.png` 仍有 5536 个深色像素。这些数值用于画面对照，不能作为独立笔画数或 GPU 用时。
+提交 `4d21a00` 的 `Level_Day` 整栋建筑测试读到 5 个网格实例，共 2275 条候选边。使用上述 800 × 480、无 AA、收尖 8 像素的同一屋檐近景机位，单组件截图 `taper.png` 有 792 个深色像素，整栋截图 `building_close.png` 有 11284 个；增加的线分布在窗框、门边和立面边缘。把相机后移可以查看整栋的 `building_ink.png` 和 `building_overlay.png`。贴近屋檐的另一视角 `building_near_plane.png` 仍有 5536 个深色像素。这些数值用于画面对照，不能作为独立笔画数或 GPU 用时。
 
-原型共用[轮廓光栅化着色器](../Engine/Shaders/Private/DeferredToonStroke/Contour.ush)和[矢量化与画笔着色器](../Engine/Shaders/Private/DeferredToonStroke/Strokes.ush)。UE 侧通过 [RDG 调度](../Engine/Source/Runtime/Renderer/Private/PostProcess/DeferredToonStroke.cpp)绑定当前视图的深度与反向 Z 测试。轮廓边在齐次裁剪空间裁到视锥内，然后再作透视除法与光栅化。预览工作栅格最多 196608 个格子。屏幕包围矩形越大，采样步长按整数增加，直到工作栅格可以容纳。软深度测试回到原分辨率的场景深度取样。放大时细小构件可能合并，斜线也可能显出较粗的台阶。内存与各阶段 GPU 毫秒数尚待测量。
+原型共用[轮廓光栅化着色器](../Engine/Shaders/Private/DeferredToonStroke/Contour.ush)和[矢量化与画笔着色器](../Engine/Shaders/Private/DeferredToonStroke/Strokes.ush)。UE 侧通过 [RDG 调度](../Engine/Source/Runtime/Renderer/Private/PostProcess/DeferredToonStroke.cpp)绑定当前视图的深度与反向 Z 测试。轮廓边在齐次裁剪空间裁到视锥内，然后再作透视除法与光栅化。预览工作栅格最多 196608 个格子。屏幕包围矩形越大，采样步长按整数增加，直到工作栅格可以容纳。软深度测试回到原分辨率的场景深度取样。放大时细小构件可能在拓扑栅格合并。笔画着色另用主视图输入分辨率，笔宽以输入像素计。内存与各阶段 GPU 毫秒数尚待测量。
 
 下一处接入点是第 6 节的几何线来源。需要用组件归属撤掉该屋檐原有的整条等宽几何线，再把新覆盖率送进遮罩稳定、TSR 和 FinalInk。当前预览可用来检查分笔与收尖，暂不能用它验收最终上墨或跨帧稳定性。
+
+### 建筑笔画质量复测
+
+分笔用去除时域采样偏移的投影。每个轮廓像素保留几何边方向及中心到几何直线的有符号偏移，直线段落笔时用该偏移校正中心位置，转角处保留拟合结果。最终三角带在主视图输入分辨率绘制，边缘按到中心线的距离计算分数覆盖率，重叠处取最大覆盖。笔宽由切线相对笔尖的角度、沿程力度和首尾弧长决定；闭环使用方向性笔宽。极短的可见段平滑淡出，避免孤立墨点。
+
+普通视口的预览 3 和 4 按视图保留上一帧覆盖和深度。通过含采样偏移的矩阵重投影，检查历史深度并用当前邻域的最大覆盖限制历史墨量。切镜、帧不连续、目标变化或笔刷设置变化会使旧历史失效。方向图、弧长图及高分辨率截图可以独立检查当前帧。快照与连续帧采用不同测试入口，[静帧脚本](../Tests/DeferredToon/StrokeGen/verify_editor.py)及[普通 PIE 连续帧脚本](../Tests/DeferredToon/StrokeGen/verify_motion_editor.py)均在独立编辑器进程中运行。后者采集固定相机和每帧水平移动 0.7 个 UE 单位并看向同一目标的两个序列。
+
+在 RTX 4060 Laptop、800 × 480 的同一建筑机位，与提交 `4d21a00` 对照。关闭 AA 的静帧里，取屋顶 255 列像素的墨线亮度重心，与最佳拟合直线的均方根距离由 0.244 降至 0.060 输入像素。普通 PIE 使用 TSR、100% 屏幕百分比。取两版本共同的比较区域（任一帧亮度低于 140 的像素并集），计算相邻帧 8 位亮度绝对差的平均值。静止时由 6.62 降至 1.01（排除起始两帧，比较余下六帧）；缓慢横移时由 9.53 降至 5.02（八帧）。运动值也包括真实的相机位移。该组数据覆盖这个机位；快速绕角、遮挡变化及长时间的分笔连续性仍需单独验证。窗口上沿仍可见零星短笔。新增一张按视图保存的局部 FloatRGBA 历史纹理和一次稳定处理，尚无可信的 GPU 计时。[测量脚本](../Tests/DeferredToon/StrokeGen/measure_pen.py)

@@ -17,6 +17,7 @@ int2 viewMin;
 int2 viewSize;
 uint reverseWinding;
 uint rasterStep;
+float2 projectionJitter;
 #endif
 float4 project(uint i)
 {
@@ -109,7 +110,7 @@ StructuredBuffer<uint> DrawOffsets;
 #define projected DrawProjected
 #define offsets DrawOffsets
 #endif
-struct PixelVertex { float4 pos : SV_Position; nointerpolation float2 direction : TEXCOORD0; };
+struct PixelVertex { float4 pos : SV_Position; nointerpolation float2 direction : TEXCOORD0; nointerpolation float lineOffset : TEXCOORD1; };
 Texture2D<float> sceneDepth;
 
 #if !STROKE_UE
@@ -118,7 +119,7 @@ Texture2D<float> sceneDepth;
 PixelVertex PixelVS(uint id : SV_VertexID)
 {
     PixelVertex v;
-    v.pos=float4(-2,-2,0,1); v.direction=0;
+    v.pos=float4(-2,-2,0,1); v.direction=0; v.lineOffset=0;
     if (id>=offsets[edgeCount-1]) return v;
     uint lo=0, hi=edgeCount-1;
     while(lo<hi) { uint m=(lo+hi)/2; if(offsets[m]<=id) lo=m+1; else hi=m; }
@@ -134,17 +135,26 @@ PixelVertex PixelVS(uint id : SV_VertexID)
     uint votes=0;
     for(int y=-1;y<=1;++y) for(int x=-1;x<=1;++x)
 #if STROKE_UE
-        votes+=uint(z+1e-6 >= sceneDepth.Load(int3(clamp(int2((float2(p)+0.5)*rasterStep)+roiMin+int2(x,y),viewMin,viewMin+viewSize-1),0)));
+        votes+=uint(z+1e-6 >= sceneDepth.Load(int3(clamp(int2((a.xy+t*dir)*rasterStep+projectionJitter)+roiMin+int2(x,y),viewMin,viewMin+viewSize-1),0)));
 #else
         votes+=uint(z<=sceneDepth.Load(int3(clamp(p+int2(x,y),0,int2(size)-1),0))+1e-6);
 #endif
     if(votes<2) return v;
     v.pos=float4(((float2(p)+0.5)/float2(size)*2-1)*float2(1,-1),z,1);
     v.direction=normalize(dir);
+#if STROKE_UE
+    v.lineOffset=dot(a.xy-(float2(p)+0.5),float2(-v.direction.y,v.direction.x));
+#endif
     return v;
 }
 
 #if !STROKE_UE
 [shader("fragment")]
 #endif
-float4 PixelPS(PixelVertex v) : SV_Target { return float4(v.direction,1,1); }
+float4 PixelPS(PixelVertex v) : SV_Target { return float4(v.direction,1,
+#if STROKE_UE
+    v.lineOffset
+#else
+    1
+#endif
+    ); }

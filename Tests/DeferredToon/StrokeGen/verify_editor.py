@@ -49,6 +49,7 @@ steps = [
     (command, "r.Toon.Stroke.Taper 8"), (camera, -200, 740, 130, 130),
     (command, "r.Toon.Stroke.Preview 3"), (shot, "building_eave_only"),
     (command, "Toon.Stroke.Target BP_Building_71"), (shot, "building_ink"),
+    (command, "r.Toon.Stroke.Pen 0"), (shot, "round_ink"), (command, "r.Toon.Stroke.Pen 1"),
     (command, "r.Toon.Stroke.Preview 4"), (shot, "building_overlay"),
     (camera, -80), (command, "r.Toon.Stroke.Preview 3"), (shot, "building_close"),
     (camera, -40, 60, 0, 15), (shot, "building_near_plane"),

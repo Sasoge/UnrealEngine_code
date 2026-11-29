@@ -181,7 +181,34 @@ StructuredBuffer<float2> DrawTangents;
 #endif
 float fullWidth;
 float taper;
-struct BrushVertex { float4 clip:SV_Position; float along:TEXCOORD0; };
+struct BrushVertex
+{
+    float4 clip : SV_Position;
+    float along : TEXCOORD0;
+#if STROKE_UE
+    float signedDistance : TEXCOORD1;
+    float halfWidth : TEXCOORD2;
+#endif
+};
+
+#if STROKE_UE
+uint rasterStep;
+int2 inkSize;
+float2 projectionJitter;
+float pen;
+
+// The raster pixel stores its winning model edge's normal offset. Put straight runs
+// back on that continuous edge; retain the fitted path around corners.
+float2 PenCenter(uint index, float2 tangent)
+{
+    int2 cell = pixel(rings[index].w);
+    float4 edge = contour.Load(int3(cell,0));
+    float2 normal = float2(-edge.y,edge.x);
+    float2 center = inputPos[index];
+    float correction = edge.w - dot(center - (float2(cell) + 0.5), normal);
+    return center + normal * correction * smoothstep(0.65, 0.95, dot(tangent,edge.xy));
+}
+#endif
 
 #if !STROKE_UE
 [shader("vertex")]
@@ -189,7 +216,7 @@ struct BrushVertex { float4 clip:SV_Position; float along:TEXCOORD0; };
 BrushVertex BrushVS(uint id:SV_VertexID)
 {
     uint i=id/6;
-    BrushVertex v; v.clip=float4(-2,-2,0,1); v.along=0;
+    BrushVertex v=(BrushVertex)0; v.clip=float4(-2,-2,0,1); v.along=0;
     if(i>=total[0]) return v;
     uint4 r=rings[i]; uint n=around(r,1);
     if(keep[i]==0 || keep[n]==0) return v;
@@ -198,10 +225,33 @@ BrushVertex BrushVS(uint id:SV_VertexID)
     float2 s=arcIn[j].xy;
     bool closed=rejected[r.x]==0;
     float w=0.5*fullWidth;
-    if(!closed && taper>0) w*=smoothstep(0,taper,min(s.x,s.y));
     float2 t=tangents[j];
+#if STROKE_UE
+    // A broad nib puts different weights on horizontal and vertical lines. The
+    // gentle belly and asymmetric tips follow the stroke, without frame noise.
+    float runLength = s.x+s.y;
+    float along = s.x/max(runLength,1e-5);
+    float nib = lerp(0.48,1.24,abs(dot(t,float2(0.35,0.93675))));
+    float belly = closed ? 1 : 0.78 + 0.32*(1-(2*along-1)*(2*along-1));
+    w *= lerp(1,nib*belly,pen);
+    if (!closed && taper>0)
+    {
+        float tip = min(taper,0.36*runLength);
+        float tipWeight = smoothstep(0,max(tip*lerp(1,0.65,pen),1e-5),s.x) * smoothstep(0,max(tip,1e-5),s.y);
+        // Subpixel visible runs should fade, rather than each making a dark dab.
+        w *= tipWeight * smoothstep(1.0,6.0,runLength*rasterStep);
+    }
+    float fringe = w+0.75;
+    v.signedDistance = (c&1)!=0 ? fringe : -fringe;
+    v.halfWidth = w;
+    float2 center = PenCenter(j,t)*rasterStep+projectionJitter;
+    float2 brushPosition = center+float2(-t.y,t.x)*v.signedDistance;
+    v.clip=float4((brushPosition/float2(inkSize)*2-1)*float2(1,-1),0,1);
+#else
+    if(!closed && taper>0) w*=smoothstep(0,taper,min(s.x,s.y));
     float2 brushPosition=inputPos[j]+float2(-t.y,t.x)*((c&1)!=0?w:-w);
     v.clip=float4((brushPosition/float2(size)*2-1)*float2(1,-1),0,1);
+#endif
     float lengthPx=s.x+s.y;
     if(closed) lengthPx+=length(inputPos[r.x]-inputPos[r.x+r.z-1]);
     v.along=(closed && c>=2 && n==r.x)?1:s.x/max(1e-8,lengthPx);
@@ -211,4 +261,12 @@ BrushVertex BrushVS(uint id:SV_VertexID)
 #if !STROKE_UE
 [shader("fragment")]
 #endif
-float4 BrushPS(BrushVertex v):SV_Target { return float4(v.along,1-v.along,1,1); }
+float4 BrushPS(BrushVertex v):SV_Target
+{
+    float coverage=1;
+#if STROKE_UE
+    float d=abs(v.signedDistance);
+    coverage=saturate(v.halfWidth+0.5-d)-saturate(0.5-v.halfWidth-d);
+#endif
+    return float4(v.along,1-v.along,1,1)*coverage;
+}

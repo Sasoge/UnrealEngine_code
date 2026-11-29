@@ -1,0 +1,50 @@
+#include "/Engine/Private/Common.ush"
+
+Texture2D CurrentInk;
+Texture2D PreviousInk;
+Texture2D Depth;
+int2 roiMin;
+int2 viewMin;
+int2 viewSize;
+int2 previousMin;
+int2 previousSize;
+uint historyValid;
+
+void MainPS(noperspective float4 UV : TEXCOORD0, float4 position : SV_Position, out float4 color : SV_Target0)
+{
+    int2 local = int2(position.xy);
+    int2 pixel = roiMin + local;
+    float z = Depth.Load(int3(pixel, 0)).r;
+    float coverage = CurrentInk.Load(int3(local, 0)).a;
+    color = float4(z, 0, 0, coverage);
+    if (!historyValid || z <= 0) return;
+
+    float2 ndc = ((float2(pixel-viewMin) + 0.5) / viewSize - 0.5) * float2(2,-2);
+    float4 prevClip = mul(float4(ndc,z,1), View.ClipToPrevClipWithAA);
+    if (prevClip.w <= 0) return;
+    float3 prev = prevClip.xyz/prevClip.w;
+    float2 oldPixel = (prev.xy * float2(0.5,-0.5) + 0.5) * viewSize + viewMin - previousMin - 0.5;
+    int2 base = int2(floor(oldPixel));
+    float2 fraction = frac(oldPixel);
+    float sum = 0, weight = 0;
+    [unroll] for (int y=0; y<2; ++y) [unroll] for (int x=0; x<2; ++x)
+    {
+        int2 tap = base+int2(x,y);
+        if (all(tap>=0) && all(tap<previousSize))
+        {
+            float4 old = PreviousInk.Load(int3(tap,0));
+            if (abs(old.r-prev.z) <= max(prev.z*0.004, 1e-7))
+            {
+                float w=(x ? fraction.x : 1-fraction.x)*(y ? fraction.y : 1-fraction.y);
+                sum+=w*old.a;
+                weight+=w;
+            }
+        }
+    }
+    if (weight < 0.25) return;
+    // Support from this frame bounds how far ink can follow a departing stroke.
+    float support = coverage;
+    [unroll] for (int dy=-1;dy<=1;++dy) [unroll] for (int dx=-1;dx<=1;++dx)
+        support=max(support,CurrentInk.Load(int3(local+int2(dx,dy),0)).a);
+    color.a=lerp(coverage,min(support,sum/weight),0.76*weight);
+}

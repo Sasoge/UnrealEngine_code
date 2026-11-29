@@ -7,6 +7,17 @@
 
 namespace
 {
+struct FStrokeInkHistory
+{
+    TRefCountPtr<IPooledRenderTarget> Texture;
+    FIntRect ROI;
+    FIntRect ViewRect;
+    uint32 Frame;
+    int32 RasterStep;
+    float Taper;
+    float Pen;
+};
+TMap<uint32, FStrokeInkHistory> StrokeInkHistories;
 FSceneInterface* StrokeScene=nullptr;
 TSharedPtr<const FDeferredToonStrokeMesh, ESPMode::ThreadSafe> StrokeMesh;
 FTransform StrokeTransform;
@@ -18,6 +29,7 @@ void SetDeferredToonStrokeTarget(FSceneInterface* Scene,
     check(IsInGameThread());
     ENQUEUE_RENDER_COMMAND(UpdateToonStrokeTarget)([Scene,Mesh=MoveTemp(Mesh),Transform](FRHICommandListImmediate&)
     {
+        StrokeInkHistories.Reset();
         StrokeScene=Scene;
         StrokeMesh=Mesh;
         StrokeTransform=Transform;
@@ -29,6 +41,9 @@ namespace
 TAutoConsoleVariable<int32> CVarToonStrokePreview(TEXT("r.Toon.Stroke.Preview"),0,
     TEXT("Editor target only. 0 off, 1 oriented contour pixels, 2 arc length, 3 tapered coverage, 4 scene overlay."),ECVF_RenderThreadSafe);
 TAutoConsoleVariable<float> CVarToonStrokeTaper(TEXT("r.Toon.Stroke.Taper"),8.f,TEXT("End taper in input pixels; zero for uniform width."),ECVF_RenderThreadSafe);
+
+TAutoConsoleVariable<float> CVarToonStrokePen(TEXT("r.Toon.Stroke.Pen"), 1.f,
+    TEXT("Nib and pressure influence, 0 for a round uniform body, 1 for full pen shaping."), ECVF_RenderThreadSafe);
 
 BEGIN_SHADER_PARAMETER_STRUCT(FComputeParams,)
     SHADER_PARAMETER(FUintVector2,size)
@@ -108,6 +123,10 @@ BEGIN_SHADER_PARAMETER_STRUCT(FStrokeDrawParameters,)
     SHADER_PARAMETER(FIntPoint,viewMin)
     SHADER_PARAMETER(FIntPoint,viewSize)
     SHADER_PARAMETER(uint32,edgeCount)
+    SHADER_PARAMETER(FIntPoint,inkSize)
+    SHADER_PARAMETER(FVector2f,projectionJitter)
+    SHADER_PARAMETER(float,pen)
+    SHADER_PARAMETER_RDG_TEXTURE(Texture2D,contour)
     SHADER_PARAMETER(float,fullWidth)
     SHADER_PARAMETER(float,taper)
     SHADER_PARAMETER_RDG_TEXTURE(Texture2D,sceneDepth)
@@ -147,7 +166,9 @@ void DrawStrips(FRDGBuilder& G,const FViewInfo& View,FStrokeDrawParameters* P,FI
             FGraphicsPipelineStateInitializer State;
             Cmd.ApplyCachedRenderTargets(State);
             Cmd.SetViewport(0,0,0,Extent.X,Extent.Y,1);
-            State.BlendState=TStaticBlendState<>::GetRHI();
+            // Overlapping segments represent the same ink. Retain their strongest coverage.
+            State.BlendState=bPoints ? TStaticBlendState<>::GetRHI() :
+                TStaticBlendState<CW_RGBA,BO_Max,BF_One,BF_One,BO_Max,BF_One,BF_One>::GetRHI();
             State.RasterizerState=TStaticRasterizerState<FM_Solid,CM_None>::GetRHI();
             State.DepthStencilState=bPoints?TStaticDepthStencilState<true,CF_GreaterEqual>::GetRHI():TStaticDepthStencilState<false,CF_Always>::GetRHI();
             State.PrimitiveType=bPoints?PT_PointList:PT_TriangleList;
@@ -159,6 +180,59 @@ void DrawStrips(FRDGBuilder& G,const FViewInfo& View,FStrokeDrawParameters* P,FI
             SetShaderParameters(Cmd,PS,PS.GetPixelShader(),*P);
             Cmd.DrawPrimitiveIndirect(P->IndirectArgs->GetRHI(),0);
         });
+}
+
+class FStrokeStableInkPS : public FGlobalShader
+{
+public:
+    DECLARE_GLOBAL_SHADER(FStrokeStableInkPS);
+    SHADER_USE_PARAMETER_STRUCT(FStrokeStableInkPS, FGlobalShader);
+    BEGIN_SHADER_PARAMETER_STRUCT(FParameters,)
+        SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
+        SHADER_PARAMETER(FIntPoint, roiMin)
+        SHADER_PARAMETER(FIntPoint, viewMin)
+        SHADER_PARAMETER(FIntPoint, viewSize)
+        SHADER_PARAMETER(FIntPoint, previousMin)
+        SHADER_PARAMETER(FIntPoint, previousSize)
+        SHADER_PARAMETER(uint32, historyValid)
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2D, CurrentInk)
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2D, PreviousInk)
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2D, Depth)
+        RENDER_TARGET_BINDING_SLOTS()
+    END_SHADER_PARAMETER_STRUCT()
+};
+IMPLEMENT_GLOBAL_SHADER(FStrokeStableInkPS,"/Engine/Private/DeferredToonStroke/StableInk.usf","MainPS",SF_Pixel);
+
+FRDGTextureRef StabilizeStrokeInk(FRDGBuilder& G, const FViewInfo& View, FRDGTextureRef Ink,
+    FIntRect Rect, FIntRect ROI, int32 RasterStep, float Taper, float Pen)
+{
+    if (!View.ViewState || View.bStatePrevViewInfoIsReadOnly || View.bIsSceneCapture || GIsHighResScreenshot) { return Ink; }
+    const uint32 Frame = View.Family->FrameNumber;
+    for (auto It = StrokeInkHistories.CreateIterator(); It; ++It)
+    {
+        if (Frame - It.Value().Frame > 2u) { It.RemoveCurrent(); }
+    }
+    FStrokeInkHistory* Prev = StrokeInkHistories.Find(View.GetViewKey());
+    bool Valid = Prev && Prev->Frame + 1 == Frame && Prev->ViewRect == Rect && Prev->RasterStep == RasterStep
+        && Prev->Pen == Pen && Prev->Taper == Taper && !View.bCameraCut && !View.bPrevTransformsReset;
+    auto* P = G.AllocParameters<FStrokeStableInkPS::FParameters>();
+    P->View = View.ViewUniformBuffer;
+    P->CurrentInk = Ink;
+    P->PreviousInk = Valid ? G.RegisterExternalTexture(Prev->Texture) : Ink;
+    P->Depth = View.GetSceneTextures().Depth.Resolve;
+    P->roiMin = ROI.Min;
+    P->viewMin = Rect.Min;
+    P->viewSize = Rect.Size();
+    P->previousMin = Valid ? Prev->ROI.Min : ROI.Min;
+    P->previousSize = Valid ? Prev->ROI.Size() : ROI.Size();
+    P->historyValid = Valid;
+    auto* Out = G.CreateTexture(Ink->Desc, TEXT("Stroke.StableInk"));
+    P->RenderTargets[0] = FRenderTargetBinding(Out, ERenderTargetLoadAction::ENoAction);
+    FScreenPassTextureViewport VP(ROI.Size());
+    TShaderMapRef<FStrokeStableInkPS> PS(View.ShaderMap);
+    AddDrawScreenPass(G, RDG_EVENT_NAME("StrokeGen StableInk"), View, VP, VP, PS, P);
+    StrokeInkHistories.Add(View.GetViewKey(), {G.ConvertToExternalTexture(Out), ROI, Rect, Frame, RasterStep, Taper, Pen});
+    return Out;
 }
 
 class FStrokePreviewPS : public FGlobalShader
@@ -183,10 +257,11 @@ IMPLEMENT_GLOBAL_SHADER(FStrokePreviewPS,"/Engine/Private/DeferredToonStroke/Pre
 FScreenPassTextureSlice DrawDeferredToonStrokePreview(FRDGBuilder& G,const FViewInfo& View,const FScreenPassTextureSlice& Input)
 {
     const int32 Mode=CVarToonStrokePreview.GetValueOnRenderThread();
+    if ((Mode < 3 || Mode > 4) && !StrokeInkHistories.IsEmpty()) { StrokeInkHistories.Remove(View.GetViewKey()); }
     if (Mode<1 || Mode>4 || View.GetFeatureLevel()<ERHIFeatureLevel::SM6 || !IsPCPlatform(View.GetShaderPlatform())) { return Input; }
     if (View.Family->Scene!=StrokeScene || !StrokeMesh) { return Input; }
     const auto& Mesh=*StrokeMesh;
-    const FMatrix Matrix=StrokeTransform.ToMatrixWithScale()*View.ViewMatrices.GetViewProjectionMatrix();
+    const FMatrix Matrix=StrokeTransform.ToMatrixWithScale() * View.ViewMatrices.GetViewMatrix() * View.ViewMatrices.ComputeProjectionNoAAMatrix();
     FVector2D Lo(UE_BIG_NUMBER), Hi(-UE_BIG_NUMBER);
     const auto Rect=Input.ViewRect;
     uint32 FrontCorners = 0;
@@ -216,6 +291,8 @@ FScreenPassTextureSlice DrawDeferredToonStrokePreview(FRDGBuilder& G,const FView
     while (int64(Extent.X) * Extent.Y > 192*1024)
     {
         ++RasterStep;
+        ROI.Min.X = Rect.Min.X + ((ROI.Min.X-Rect.Min.X)/RasterStep)*RasterStep;
+        ROI.Min.Y = Rect.Min.Y + ((ROI.Min.Y-Rect.Min.Y)/RasterStep)*RasterStep;
         Extent = FIntPoint::DivideAndRoundUp(ROI.Size(), RasterStep);
     }
     const uint32 Cap=4*Extent.X*Extent.Y, Edges=Mesh.Edges.Num();
@@ -231,8 +308,8 @@ FScreenPassTextureSlice DrawDeferredToonStrokePreview(FRDGBuilder& G,const FView
         FComputeShaderUtils::AddPass(G,RDG_EVENT_NAME("StrokeGen DrawArgs"),Shader,P,FIntVector(1,1,1));
         return Out;
     };
-    auto Texture=[&](const TCHAR* Label)
-    { return G.CreateTexture(FRDGTextureDesc::Create2D(Extent,PF_FloatRGBA,FClearValueBinding::Transparent,
+    auto Texture=[&](const TCHAR* Label, FIntPoint TextureExtent)
+    { return G.CreateTexture(FRDGTextureDesc::Create2D(TextureExtent,PF_FloatRGBA,FClearValueBinding::Transparent,
         TexCreate_ShaderResource|TexCreate_RenderTargetable),Label); };
     FComputeParams State{};
     State.size=FUintVector2(Extent.X,Extent.Y); State.capacity=Cap; State.edgeCount=Edges;
@@ -254,10 +331,11 @@ FScreenPassTextureSlice DrawDeferredToonStrokePreview(FRDGBuilder& G,const FView
         State.stride=S; State.scanIn=G.CreateSRV(Counts); State.scanOut=G.CreateUAV(Scratch);
         RUN_STAGE(ScanCounts,Edges); Swap(Counts,Scratch);
     }
-    auto* Pixels=Texture(TEXT("Stroke.Contour"));
+    auto* Pixels=Texture(TEXT("Stroke.Contour"), Extent);
     auto* Z=G.CreateTexture(FRDGTextureDesc::Create2D(Extent,PF_DepthStencil,FClearValueBinding::DepthFar,
         TexCreate_DepthStencilTargetable),TEXT("Stroke.HardDepth"));
     auto* Raster=G.AllocParameters<FStrokeDrawParameters>();
+    Raster->projectionJitter = FVector2f(View.TemporalJitterPixels);
     Raster->rasterStep=RasterStep; Raster->size=State.size; Raster->viewMin=Rect.Min; Raster->viewSize=Rect.Size(); Raster->roiMin=ROI.Min; Raster->edgeCount=Edges;
     Raster->sceneDepth=View.GetSceneTextures().Depth.Resolve; Raster->DrawOffsets=G.CreateSRV(Counts);
     Raster->DrawProjected=G.CreateSRV(Projected); Raster->IndirectArgs=Args(Counts,Edges-1,1);
@@ -294,14 +372,23 @@ FScreenPassTextureSlice DrawDeferredToonStrokePreview(FRDGBuilder& G,const FView
         {
             State.arcIn=G.CreateSRV(Arc); State.arcOut=G.CreateUAV(ArcTemp); RUN_STAGE(ScanArc,Cap); Swap(Arc,ArcTemp);
         }
-        Ink=Texture(TEXT("Stroke.Brush"));
+        Ink=Texture(TEXT("Stroke.Brush"), ROI.Size());
         auto* Brush=G.AllocParameters<FStrokeDrawParameters>();
         Brush->size=State.size; Brush->DrawTotal=G.CreateSRV(Total); Brush->DrawRings=G.CreateSRV(Rings);
         Brush->DrawKeep=G.CreateSRV(Keep); Brush->DrawRejected=G.CreateSRV(Rejected); Brush->DrawTangents=G.CreateSRV(Tangents);
-        Brush->inputPos=G.CreateSRV(Pos); Brush->arcIn=G.CreateSRV(Arc); Brush->fullWidth=FMath::Max(1.f,3.f/RasterStep);
+        Brush->inkSize = ROI.Size();
+        Brush->rasterStep = RasterStep;
+        Brush->projectionJitter = Raster->projectionJitter;
+        Brush->pen = FMath::Clamp(CVarToonStrokePen.GetValueOnRenderThread(), 0.f, 1.f);
+        Brush->contour = Pixels;
+        Brush->inputPos=G.CreateSRV(Pos); Brush->arcIn=G.CreateSRV(Arc); Brush->fullWidth=3.f;
         Brush->taper=FMath::Max(0.f,CVarToonStrokeTaper.GetValueOnRenderThread())/RasterStep; Brush->IndirectArgs=Args(Total,0,6);
         Brush->RenderTargets[0]=FRenderTargetBinding(Ink,ERenderTargetLoadAction::EClear);
-        DrawStrips<FStrokeBrushVS,FStrokeBrushPS>(G,View,Brush,Extent,false);
+        DrawStrips<FStrokeBrushVS,FStrokeBrushPS>(G,View,Brush,ROI.Size(),false);
+        if (Mode >= 3)
+        {
+            Ink = StabilizeStrokeInk(G, View, Ink, Rect, ROI, RasterStep, Brush->taper, Brush->pen);
+        }
     }
 #undef RUN_STAGE
     const auto Scene=FScreenPassTexture::CopyFromSlice(G,Input);
