@@ -38,7 +38,7 @@ def setup():
     camera(-80)
     for setting in (
         "r.EyeAdaptationQuality 0", "r.AntiAliasingMethod 0", "r.ScreenPercentage 100",
-        "r.Toon.DeferredVolumes.RegionForceTier 0", "r.Toon.Stroke.Preview 0", "r.Toon.Stroke.Width 3", "r.Toon.Stroke.Taper 8",
+        "r.Toon.DeferredVolumes.RegionForceTier 0", "r.Toon.Stroke.Preview 0", "r.Toon.Stroke.Width 3", "r.Toon.Stroke.Taper 8", "r.Toon.Stroke.Sources 1",
         "Toon.Stroke.Target BP_Building_71 SM_Eave_01",
     ):
         command(setting)
@@ -64,16 +64,16 @@ steps = [
     (camera, -40, 60, 0, 15), (shot, "building_near_plane"),
     (command, "r.Toon.Stroke.Preview 0"), (command, "Toon.Stroke.Target"),
 ]
+def mask_target():
+    command("r.CustomDepth 3")
+    for part in building().get_components_by_class(unreal.StaticMeshComponent):
+        if part.static_mesh and part.is_visible():
+            part.set_render_custom_depth(True)
+            part.set_custom_depth_stencil_value(255)
+
+
 pending_task = None
 if "-strokealignment" in unreal.SystemLibrary.get_command_line().lower():
-    def mask_target():
-        command("r.CustomDepth 3")
-        for part in building().get_components_by_class(unreal.StaticMeshComponent):
-            if part.static_mesh and part.is_visible():
-                part.set_render_custom_depth(True)
-                part.set_custom_depth_stencil_value(255)
-
-
     def edge_shot(name, mask=False):
         global pending_task
         pending_task = unreal.AutomationLibrary.take_high_res_screenshot(
@@ -92,6 +92,32 @@ if "-strokealignment" in unreal.SystemLibrary.get_command_line().lower():
                   (command, "r.Toon.Stroke.Preview 4"), (edge_shot, label+"_overlay"),
                   (edge_shot, label+"_mask", True)]
     steps += [(command, "r.Toon.Stroke.Preview 0"), (command, "Toon.Stroke.Target")]
+
+if "-strokelayers" in unreal.SystemLibrary.get_command_line().lower():
+    def capture_layer(name, mask=False):
+        global pending_task
+        pending_task = unreal.AutomationLibrary.take_high_res_screenshot(
+            800, 480, str((folder / (name + ".png")).resolve()), mask_enabled=mask, delay=0.04)
+
+
+    def disable_highlight():
+        for actor in actors.get_all_level_actors():
+            for volume in actor.get_components_by_class(unreal.DeferredToonVolumeComponent):
+                volume.set_direct_specular_intensity(0)
+
+
+    steps = [(setup,), (camera, -200, 740, 130, 130), (mask_target,),
+             (command, "Toon.Stroke.Target BP_Building_71"), (command, "r.Toon.Stroke.Width 1.5"),
+             (command, "r.Toon.Stroke.Preview 3")]
+    for bits, label in ((0, "off"), (1, "geometry"), (2, "diffuse"), (4, "highlight"), (7, "combined"),
+                        (8, "material_ao"), (16, "indirect_ao"), (32, "indirect_diffuse"),
+                        (64, "reflection"), (128, "shadow_texture"), (255, "all")):
+        steps += [(command, f"r.Toon.Stroke.Sources {bits}"), (capture_layer, label)]
+    steps += [(command, "r.Toon.Stroke.Sources 7"), (command, "r.Toon.Stroke.Preview 4"),
+              (capture_layer, "overlay"), (capture_layer, "target", True),
+              (disable_highlight,), (command, "r.Toon.Stroke.Sources 4"), (command, "r.Toon.Stroke.Preview 3"),
+              (capture_layer, "highlight_off"),
+              (command, "r.Toon.Stroke.Preview 0"), (command, "Toon.Stroke.Target")]
 
 frame = 0
 

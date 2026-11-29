@@ -6,6 +6,7 @@ struct FDeferredToonStrokeMesh
 {
     TArray<FVector3f> Vertices;
     TArray<FUintVector4> Edges;
+    TArray<uint32> SurfaceIndices;
     FBox Bounds{ForceInit};
 };
 

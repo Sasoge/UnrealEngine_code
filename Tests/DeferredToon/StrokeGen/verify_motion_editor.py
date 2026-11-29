@@ -15,6 +15,7 @@ xf = part.get_world_transform()
 target = xf.transform_location(unreal.Vector(0, 32, 130))
 folder = Path(os.getenv("STROKEGEN_OUTPUT") or unreal.Paths.project_saved_dir()).resolve() / "StrokeGen"
 folder.mkdir(parents=True, exist_ok=True)
+sources = 7 if "-strokelayers" in unreal.SystemLibrary.get_command_line().lower() else 1
 cam = actors.spawn_actor_from_class(unreal.CameraActor, target)
 cam.set_actor_label("StrokeMotionCamera")
 cam.camera_component.set_editor_property("constrain_aspect_ratio", False)
@@ -51,7 +52,7 @@ def tick(_delta):
             pc.set_view_target_with_blend(cam, 0)
             for setting in ("Toon.Test.ViewportSize 800 480", "r.AntiAliasingMethod 4", "r.ScreenPercentage 100",
                             "r.EyeAdaptationQuality 0", "r.EyeAdaptation.PreExposureOverride 1", "ShowFlag.MotionBlur 0",
-                            "Toon.Stroke.Target BP_Building_71", "r.Toon.Stroke.Width 3", "r.Toon.Stroke.Preview 3", "t.IdleWhenNotForeground 0"):
+                            "Toon.Stroke.Target BP_Building_71", f"r.Toon.Stroke.Sources {sources}", "r.Toon.Stroke.Width 3", "r.Toon.Stroke.Preview 3", "t.IdleWhenNotForeground 0"):
                 unreal.SystemLibrary.execute_console_command(world, setting, pc)
         frame += 1
         if frame < 120:

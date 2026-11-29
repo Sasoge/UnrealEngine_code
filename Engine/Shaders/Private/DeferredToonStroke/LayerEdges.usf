@@ -1,0 +1,99 @@
+#include "/Engine/Public/Platform.ush"
+
+uint sources;
+uint rasterStep;
+int2 roiMin;
+int2 roiSize;
+float2 projectionJitter;
+float exposure;
+Texture2D<float> TargetSurface;
+Texture2D Features;
+Texture2D Layers;
+Texture2D TextureGuide;
+Texture2D BaseColor;
+Texture2D FillColor;
+Texture2D<float> SceneDepth;
+Texture2D Geometry;
+uint combineDirections;
+
+bool OnTarget(int2 p)
+{
+    int2 local = p-roiMin;
+    return all(local>=0) && all(local<roiSize) && TargetSurface.Load(int3(local,0))>0.5;
+}
+
+// Keep just one side of a boundary, even for equal-luminance colours.
+float SignedChannel(float3 delta)
+{
+    float3 d=abs(delta);
+    return d.r>=max(d.g,d.b) ? delta.r : (d.g>=d.b ? delta.g : delta.b);
+}
+
+bool LayerRise(float a,float b)
+{
+    return min(a,b)>=0 && b-a>0.005;
+}
+
+bool ShadowPaintRise(float3 a,float3 b)
+{
+    if (a.r<=-2 && b.r<=-2) { a.r=-2-a.r; b.r=-2-b.r; }
+    if (any(a<0) || any(b<0)) return false;
+    return SignedChannel(b-a)>0.15*max(max(length(a),length(b)),0.01);
+}
+
+bool FillRise(int2 p,int2 q,int2 axis)
+{
+    if (!OnTarget(p-axis) || !OnTarget(q+axis)) return false;
+    float3 a=BaseColor.Load(int3(p,0)).rgb, b=BaseColor.Load(int3(q,0)).rgb;
+    float3 materialContrast=abs(b-a)/max(max(a,b),0.025);
+    if (max(materialContrast.x,max(materialContrast.y,materialContrast.z))<0.12) return false;
+    a=FillColor.Load(int3(p,0)).rgb; b=FillColor.Load(int3(q,0)).rgb;
+    float3 scale=rcp(max(max(a,b),max(1e-6,0.006*exposure)));
+    float rise=SignedChannel((b-a)*scale);
+    if (rise<=0.12) return false;
+    float3 variation=max(abs(FillColor.Load(int3(p-axis,0)).rgb-a),abs(FillColor.Load(int3(q+axis,0)).rgb-b))*scale;
+    return max(variation.x,max(variation.y,variation.z))<0.35*rise;
+}
+
+void MainPS(noperspective float4 UV : TEXCOORD0,float4 pos : SV_Position,out float4 result : SV_Target0)
+{
+    int2 cell=int2(pos.xy);
+    result=combineDirections!=0 ? Geometry.Load(int3(cell,0)) : 0;
+    if (result.z>0) return;
+    int2 p=roiMin+int2(floor((cell+0.5)*rasterStep+projectionJitter));
+    if (!OnTarget(p)) return;
+    float4 f=Features.Load(int3(p,0));
+    if (f.a<0.5 || f.b<=0 || f.g<=0) return;
+    float4 l=Layers.Load(int3(p,0)), t=TextureGuide.Load(int3(p,0));
+    float z=SceneDepth.Load(int3(p,0));
+    float2 normal=0;
+    static const int2 axes[4]={int2(1,0),int2(0,1),int2(-1,0),int2(0,-1)};
+    [unroll] for(uint i=0;i<4;++i)
+    {
+        int2 axis=axes[i]*int(rasterStep), q=p+axis;
+        if (!OnTarget(q)) continue;
+        float4 g=Features.Load(int3(q,0));
+        if (g.g!=f.g || g.a<0.5 || g.b<=0) continue;
+        float nz=SceneDepth.Load(int3(q,0));
+        if (abs(nz-z)>0.015*max(z,nz)) continue;
+        // f.r is the authored diffuse region label. Negative values select far contours.
+        bool diffuse = f.r>0 && g.r>0 && g.r>f.r;
+        if ((sources&2u) && !diffuse && f.r>=0 && f.r==g.r)
+            diffuse=FillRise(p,q,axis);
+        bool found=(sources&2u) && diffuse;
+        if ((sources&252u) && f.r>=0 && g.r>=0)
+        {
+            float4 n=Layers.Load(int3(q,0)), u=TextureGuide.Load(int3(q,0));
+            found=found || ((sources&4u) && LayerRise(l.r,n.r))
+                || ((sources&8u) && LayerRise(l.g,n.g)) || ((sources&16u) && LayerRise(l.b,n.b))
+                || ((sources&32u) && LayerRise(l.a,n.a)) || ((sources&64u) && LayerRise(t.a,u.a))
+                || ((sources&128u) && ShadowPaintRise(t.rgb,u.rgb));
+        }
+        if(found) normal+=float2(axes[i]);
+    }
+    if(dot(normal,normal)>0)
+    {
+        normal=normalize(normal);
+        result=float4(normal.y,-normal.x,1,0.5);
+    }
+}

@@ -33,6 +33,7 @@ FStrokeMeshPtr ReadStrokeMesh(UStaticMesh* Asset, bool bNanite)
     {
         if (I0 == I1 || I1 == I2 || I2 == I0) { return; }
         const uint32 Triangle[] = {I0,I1,I2};
+        Mesh->SurfaceIndices.Append(Triangle, 3);
         for (uint32 K=0; K<3; ++K)
         {
             const uint32 A=Triangle[K], B=Triangle[(K+1)%3], C=Triangle[(K+2)%3];
@@ -159,7 +160,7 @@ public:
                 auto& Cache = Part.bNanite ? NaniteCache : RenderLODCache;
                 FStrokeMeshPtr* Cached = Cache.Find(Part.Asset);
                 if (!Cached) { Cached = &Cache.Add(Part.Asset, ReadStrokeMesh(Part.Asset.Get(), Part.bNanite)); }
-                if (!*Cached || (*Cached)->Edges.IsEmpty()) { continue; }
+                if (!*Cached || (*Cached)->SurfaceIndices.IsEmpty()) { continue; }
                 const auto& Source = **Cached;
                 const uint32 Base = Combined->Vertices.Num();
                 for (const FVector3f& Position : Source.Vertices)
@@ -174,11 +175,12 @@ public:
                     Combined->Edges.Emplace(Base + (bMirror ? Edge.Y : Edge.X), Base + (bMirror ? Edge.X : Edge.Y),
                         Base + Edge.Z, Base + Edge.W);
                 }
+                for (uint32 Index : Source.SurfaceIndices) { Combined->SurfaceIndices.Add(Base + Index); }
                 ++Used;
             }
             UE_LOG(LogTemp, Display, TEXT("StrokeGen: %s, %d/%d mesh instances, %d contour candidates"),
                 *Actor->GetActorLabel(), Used, Parts.Num(), Combined->Edges.Num());
-            Mesh = Combined->Edges.IsEmpty() ? FStrokeMeshPtr{} : FStrokeMeshPtr(Combined);
+            Mesh = Combined->SurfaceIndices.IsEmpty() ? FStrokeMeshPtr{} : FStrokeMeshPtr(Combined);
             LastParts = MoveTemp(Parts);
             SetDeferredToonStrokeTarget(Family.Scene, Mesh, Origin);
         }

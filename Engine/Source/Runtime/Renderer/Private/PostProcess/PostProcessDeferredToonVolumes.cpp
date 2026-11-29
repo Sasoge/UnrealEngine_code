@@ -970,16 +970,18 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
             && Volume->BlendWeight > 0.0f && (Volume->bOutlineSilhouette || Volume->bOutlineDiffuseBands || Volume->AdditionalOutlineSources != 0u);
     }
     bOutlineNeeded = !bOtherDebug && (bOutlineNeeded || OutlineDebug != 0u);
+    const uint32 StrokeSources = !bOtherDebug ? GetDeferredToonStrokeSources(View) : 0;
+    const bool bWriteFeatures = bOutlineNeeded || (StrokeSources & ~1u) != 0;
     if (!bOutlineNeeded && View.ViewState && !View.bStatePrevViewInfoIsReadOnly) { View.ViewState->PrevFrameViewInfo.DeferredToonOutlineHistory.Reset(); }
     FRDGTextureRef OutlineFeatures = nullptr;
-    if (bOutlineNeeded)
+    if (bWriteFeatures)
     {
         OutlineFeatures = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(Inputs.SceneColor.TextureSRV->Desc.Texture->Desc.Extent,
             PF_FloatRGBA, FClearValueBinding::Black, TexCreate_ShaderResource | TexCreate_RenderTargetable), TEXT("DeferredToon.OutlineInitial"));
         AddClearRenderTargetPass(GraphBuilder, OutlineFeatures, FLinearColor::Transparent);
     }
     FRDGTextureRef OutlineLayers = nullptr, OutlineTexture = nullptr;
-    bOutlineLayers &= bOutlineNeeded;
+    bOutlineLayers = (bOutlineLayers && bOutlineNeeded) || (StrokeSources & ~3u) != 0;
     if (bOutlineLayers)
     {
         auto MakeInitial = [&](const TCHAR* Name)
@@ -1053,7 +1055,7 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
         for (int32 Index = Start; Index < FMath::Min(Start + BatchSize, Volumes.Num()); ++Index)
         {
             Parameters.Add(PrepareVolume(GraphBuilder, View, BatchInput, OriginalSceneColor, *Volumes[Index], SharedAO, AOCache, ReflectionCache,
-                Preview, Inputs.SceneTextures, bOutlineNeeded ? &OutlineFeatures : nullptr, uint32(Index + 1),
+                Preview, Inputs.SceneTextures, bWriteFeatures ? &OutlineFeatures : nullptr, uint32(Index + 1),
                 bOutlineLayers ? &OutlineLayers : nullptr, bOutlineLayers ? &OutlineTexture : nullptr,
                 RegionSelection, RegionPlan.StyleIndices[Index], RegionPlan.FarOnlyStyles.Contains(RegionPlan.StyleIndices[Index]), RegionPlan.DistanceProfile));
             Parameters.Last()->FarImageTexture = FarImage.MaterialAndBand ? FarImage.MaterialAndBand : GSystemTextures.GetBlackDummy(GraphBuilder);
@@ -1061,9 +1063,9 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
             Parameters.Last()->FarImagePreview = FarPreview;
         }
         Current = DrawVolumes(GraphBuilder, View, BatchInput, Parameters, bBatch && Parameters.Num() > 1,
-            bOutlineNeeded ? &OutlineFeatures : nullptr, bOutlineLayers ? &OutlineLayers : nullptr, bOutlineLayers ? &OutlineTexture : nullptr);
+            bWriteFeatures ? &OutlineFeatures : nullptr, bOutlineLayers ? &OutlineLayers : nullptr, bOutlineLayers ? &OutlineTexture : nullptr);
     }
-    const FScreenPassTextureSlice StrokePreview = DrawDeferredToonStrokePreview(GraphBuilder, View, Current);
+    const FScreenPassTextureSlice StrokePreview = bOtherDebug ? Current : DrawDeferredToonStrokePreview(GraphBuilder, View, Current, OutlineFeatures, OutlineLayers, OutlineTexture);
     if (StrokePreview.TextureSRV != Current.TextureSRV) { return StrokePreview; }
     if (bOutlineNeeded)
     {

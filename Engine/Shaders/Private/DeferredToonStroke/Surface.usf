@@ -1,0 +1,28 @@
+#include "/Engine/Public/Platform.ush"
+
+StructuredBuffer<float3> surfaceVertices;
+StructuredBuffer<uint> surfaceIndices;
+float4x4 surfaceToClip;
+int2 roiMin;
+int2 inkSize;
+int2 viewMin;
+int2 viewSize;
+Texture2D<float> sceneDepth;
+
+float4 SurfaceVS(uint vertex : SV_VertexID) : SV_Position
+{
+    float4 clipPos = mul(float4(surfaceVertices[surfaceIndices[vertex]],1),surfaceToClip);
+    // Preserve homogeneous depth/clipping while mapping the view into the local target.
+    float2 scale = float2(viewSize)/inkSize;
+    float2 offset = (float2(viewSize + 2*(viewMin-roiMin))/inkSize-1)*float2(1,-1);
+    clipPos.xy = clipPos.xy*scale + clipPos.w*offset;
+    return clipPos;
+}
+
+float SurfacePS(float4 position : SV_Position) : SV_Target0
+{
+    float depth = sceneDepth.Load(int3(int2(position.xy)+roiMin,0));
+    float tolerance = max(1e-7, min(depth*0.002, depth*0.00025 + fwidth(position.z)));
+    clip(tolerance - abs(depth-position.z));
+    return 1;
+}
