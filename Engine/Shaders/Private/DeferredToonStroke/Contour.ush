@@ -16,6 +16,7 @@ int2 roiMin;
 int2 viewMin;
 int2 viewSize;
 uint reverseWinding;
+uint rasterStep;
 #endif
 float4 project(uint i)
 {
@@ -30,7 +31,7 @@ float4 project(uint i)
 }
 float2 screen(float4 p) { float2 uv=p.xy/p.w * float2(0.5,-0.5)+0.5;
 #if STROKE_UE
-    return uv * viewSize + viewMin - roiMin;
+    return (uv * viewSize + viewMin - roiMin) / rasterStep;
 #else
     return uv * size;
 #endif
@@ -66,6 +67,23 @@ void Extract(uint i : SV_DispatchThreadID)
 #endif
     if (frontA == frontB) return;
     float4 start = frontA ? a : b, end = frontA ? b : a;
+#if STROKE_UE
+    // Clip the segment before perspective division (UE reverse-Z clip volume).
+    float4 deltaClip = end - start;
+    float planesA[6] = {start.w-start.z, start.z, start.w+start.x, start.w-start.x, start.w+start.y, start.w-start.y};
+    float planesB[6] = {end.w-end.z, end.z, end.w+end.x, end.w-end.x, end.w+end.y, end.w-end.y};
+    float enter = 0, leave = 1;
+    [unroll] for (uint plane=0; plane<6; ++plane)
+    {
+        float da=planesA[plane], db=planesB[plane];
+        if (da<0 && db<0) return;
+        if (da<0) enter=max(enter,da/(da-db));
+        else if (db<0) leave=min(leave,da/(da-db));
+    }
+    if (enter>=leave) return;
+    end=start+leave*deltaClip;
+    start+=enter*deltaClip;
+#endif
     float2 p = screen(start), q = screen(end);
     int2 delta = abs(int2(floor(q))-int2(floor(p)));
     if (max(delta.x,delta.y)==0) return;
@@ -116,7 +134,7 @@ PixelVertex PixelVS(uint id : SV_VertexID)
     uint votes=0;
     for(int y=-1;y<=1;++y) for(int x=-1;x<=1;++x)
 #if STROKE_UE
-        votes+=uint(z+1e-6 >= sceneDepth.Load(int3(clamp(p+roiMin+int2(x,y),viewMin,viewMin+viewSize-1),0)));
+        votes+=uint(z+1e-6 >= sceneDepth.Load(int3(clamp(int2((float2(p)+0.5)*rasterStep)+roiMin+int2(x,y),viewMin,viewMin+viewSize-1),0)));
 #else
         votes+=uint(z<=sceneDepth.Load(int3(clamp(p+int2(x,y),0,int2(size)-1),0))+1e-6);
 #endif

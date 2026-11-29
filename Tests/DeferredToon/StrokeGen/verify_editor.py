@@ -17,12 +17,12 @@ def command(text):
     unreal.SystemLibrary.execute_console_command(world, text)
 
 
-def camera(offset):
+def camera(offset, distance=445, height=-70, target_height=20):
     actor = next(a for a in actors.get_all_level_actors() if a.get_actor_label() == "BP_Building_71")
     component = next(c for c in actor.get_components_by_class(unreal.StaticMeshComponent) if c.get_name() == "SM_Eave_01")
     transform = component.get_world_transform()
-    position = transform.transform_location(unreal.Vector(offset, 445, -70))
-    target = transform.transform_location(unreal.Vector(0, 32, 20))
+    position = transform.transform_location(unreal.Vector(offset, distance, height))
+    target = transform.transform_location(unreal.Vector(0, 32, target_height))
     editor.set_level_viewport_camera_info(position, unreal.MathLibrary.find_look_at_rotation(position, target))
 
 
@@ -46,6 +46,12 @@ steps = [
     (command, "r.Toon.Stroke.Preview 2"), (shot, "arc"),
     (command, "r.Toon.Stroke.Preview 3"), (shot, "taper"), (command, "r.Toon.Stroke.Taper 0"), (shot, "uniform"),
     (camera, -45), (shot, "move"), (command, "r.Toon.Stroke.Preview 4"), (shot, "overlay"),
+    (command, "r.Toon.Stroke.Taper 8"), (camera, -200, 740, 130, 130),
+    (command, "r.Toon.Stroke.Preview 3"), (shot, "building_eave_only"),
+    (command, "Toon.Stroke.Target BP_Building_71"), (shot, "building_ink"),
+    (command, "r.Toon.Stroke.Preview 4"), (shot, "building_overlay"),
+    (camera, -80), (command, "r.Toon.Stroke.Preview 3"), (shot, "building_close"),
+    (camera, -40, 60, 0, 15), (shot, "building_near_plane"),
     (command, "r.Toon.Stroke.Preview 0"), (command, "Toon.Stroke.Target"),
 ]
 frame = 0

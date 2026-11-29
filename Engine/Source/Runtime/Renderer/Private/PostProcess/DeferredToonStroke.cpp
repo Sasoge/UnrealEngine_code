@@ -32,6 +32,7 @@ TAutoConsoleVariable<float> CVarToonStrokeTaper(TEXT("r.Toon.Stroke.Taper"),8.f,
 
 BEGIN_SHADER_PARAMETER_STRUCT(FComputeParams,)
     SHADER_PARAMETER(FUintVector2,size)
+    SHADER_PARAMETER(uint32,rasterStep)
     SHADER_PARAMETER(FIntPoint,roiMin)
     SHADER_PARAMETER(FIntPoint,viewMin)
     SHADER_PARAMETER(FIntPoint,viewSize)
@@ -102,6 +103,7 @@ IMPLEMENT_GLOBAL_SHADER(FStrokeArgsCS,"/Engine/Private/DeferredToonStroke/DrawAr
 
 BEGIN_SHADER_PARAMETER_STRUCT(FStrokeDrawParameters,)
     SHADER_PARAMETER(FUintVector2,size)
+    SHADER_PARAMETER(uint32,rasterStep)
     SHADER_PARAMETER(FIntPoint,roiMin)
     SHADER_PARAMETER(FIntPoint,viewMin)
     SHADER_PARAMETER(FIntPoint,viewSize)
@@ -165,6 +167,7 @@ public:
     DECLARE_GLOBAL_SHADER(FStrokePreviewPS);
     SHADER_USE_PARAMETER_STRUCT(FStrokePreviewPS,FGlobalShader);
     BEGIN_SHADER_PARAMETER_STRUCT(FParameters,)
+        SHADER_PARAMETER(uint32,rasterStep)
         SHADER_PARAMETER(FIntPoint,roiMin)
         SHADER_PARAMETER(FIntPoint,roiSize)
         SHADER_PARAMETER(uint32,preview)
@@ -186,21 +189,35 @@ FScreenPassTextureSlice DrawDeferredToonStrokePreview(FRDGBuilder& G,const FView
     const FMatrix Matrix=StrokeTransform.ToMatrixWithScale()*View.ViewMatrices.GetViewProjectionMatrix();
     FVector2D Lo(UE_BIG_NUMBER), Hi(-UE_BIG_NUMBER);
     const auto Rect=Input.ViewRect;
+    uint32 FrontCorners = 0;
     for (uint32 I=0; I<8; ++I)
     {
         const FVector Corner((I&1)?Mesh.Bounds.Max.X:Mesh.Bounds.Min.X,(I&2)?Mesh.Bounds.Max.Y:Mesh.Bounds.Min.Y,
             (I&4)?Mesh.Bounds.Max.Z:Mesh.Bounds.Min.Z);
         const FVector4 C=Matrix.TransformFVector4(FVector4(Corner,1));
-        if (C.W<=0 || C.Z>C.W) { return Input; } // Near-plane clipping is outside this fixture.
-        FVector2D P=FVector2D(Rect.Min)+FVector2D((C.X/C.W+1)*0.5*Rect.Width(),(1-C.Y/C.W)*0.5*Rect.Height());
+        if (C.W <= 0 || C.Z > C.W) { continue; }
+        ++FrontCorners;
+        const FVector2D P = FVector2D(Rect.Min) + FVector2D((C.X/C.W+1)*0.5*Rect.Width(),(1-C.Y/C.W)*0.5*Rect.Height());
         Lo=Lo.ComponentMin(P); Hi=Hi.ComponentMax(P);
     }
-    if (Hi.X<Rect.Min.X || Hi.Y<Rect.Min.Y || Lo.X>=Rect.Max.X || Lo.Y>=Rect.Max.Y ||
-        Hi.X-Lo.X>2048 || Hi.Y-Lo.Y>2048) { return Input; }
-    FIntRect ROI(FMath::FloorToInt(Lo.X)-4,FMath::FloorToInt(Lo.Y)-4,FMath::CeilToInt(Hi.X)+5,FMath::CeilToInt(Hi.Y)+5);
-    ROI.Clip(Rect);
-    const FIntPoint Extent=ROI.Size();
-    if (Extent.X<=0 || Extent.Y<=0 || Extent.X*Extent.Y>192*1024) { return Input; }
+    if (!FrontCorners) { return Input; }
+    FIntRect ROI = Rect;
+    if (FrontCorners == 8)
+    {
+        if (Hi.X < Rect.Min.X || Hi.Y < Rect.Min.Y || Lo.X >= Rect.Max.X || Lo.Y >= Rect.Max.Y) { return Input; }
+        Lo = Lo.ComponentMax(FVector2D(Rect.Min));
+        Hi = Hi.ComponentMin(FVector2D(Rect.Max));
+        ROI = FIntRect(FMath::FloorToInt(Lo.X)-4,FMath::FloorToInt(Lo.Y)-4,FMath::CeilToInt(Hi.X)+5,FMath::CeilToInt(Hi.Y)+5);
+        ROI.Clip(Rect);
+    }
+    // Keep the list buffers bounded at close range. All visibility tests still read full-resolution scene depth.
+    int32 RasterStep = 1;
+    FIntPoint Extent = ROI.Size();
+    while (int64(Extent.X) * Extent.Y > 192*1024)
+    {
+        ++RasterStep;
+        Extent = FIntPoint::DivideAndRoundUp(ROI.Size(), RasterStep);
+    }
     const uint32 Cap=4*Extent.X*Extent.Y, Edges=Mesh.Edges.Num();
     RDG_EVENT_SCOPE(G,"StrokeGen");
     auto Buffer=[&](uint32 Bytes,uint32 Count,const TCHAR* Label)
@@ -219,7 +236,7 @@ FScreenPassTextureSlice DrawDeferredToonStrokePreview(FRDGBuilder& G,const FView
         TexCreate_ShaderResource|TexCreate_RenderTargetable),Label); };
     FComputeParams State{};
     State.size=FUintVector2(Extent.X,Extent.Y); State.capacity=Cap; State.edgeCount=Edges;
-    State.roiMin=ROI.Min; State.viewMin=Rect.Min; State.viewSize=Rect.Size(); State.localToClip=FMatrix44f(Matrix);
+    State.rasterStep=RasterStep; State.roiMin=ROI.Min; State.viewMin=Rect.Min; State.viewSize=Rect.Size(); State.localToClip=FMatrix44f(Matrix);
     State.eye=FVector3f(StrokeTransform.InverseTransformPosition(View.ViewMatrices.GetViewOrigin()));
     State.reverseWinding=1; // Local positions use UE winding; object-space camera accounts for instance transform.
     State.vertices=G.CreateSRV(CreateStructuredBuffer(G,TEXT("Stroke.Vertices"),MakeArrayView(Mesh.Vertices)));
@@ -241,7 +258,7 @@ FScreenPassTextureSlice DrawDeferredToonStrokePreview(FRDGBuilder& G,const FView
     auto* Z=G.CreateTexture(FRDGTextureDesc::Create2D(Extent,PF_DepthStencil,FClearValueBinding::DepthFar,
         TexCreate_DepthStencilTargetable),TEXT("Stroke.HardDepth"));
     auto* Raster=G.AllocParameters<FStrokeDrawParameters>();
-    Raster->size=State.size; Raster->viewMin=Rect.Min; Raster->viewSize=Rect.Size(); Raster->roiMin=ROI.Min; Raster->edgeCount=Edges;
+    Raster->rasterStep=RasterStep; Raster->size=State.size; Raster->viewMin=Rect.Min; Raster->viewSize=Rect.Size(); Raster->roiMin=ROI.Min; Raster->edgeCount=Edges;
     Raster->sceneDepth=View.GetSceneTextures().Depth.Resolve; Raster->DrawOffsets=G.CreateSRV(Counts);
     Raster->DrawProjected=G.CreateSRV(Projected); Raster->IndirectArgs=Args(Counts,Edges-1,1);
     Raster->RenderTargets[0]=FRenderTargetBinding(Pixels,ERenderTargetLoadAction::EClear);
@@ -281,8 +298,8 @@ FScreenPassTextureSlice DrawDeferredToonStrokePreview(FRDGBuilder& G,const FView
         auto* Brush=G.AllocParameters<FStrokeDrawParameters>();
         Brush->size=State.size; Brush->DrawTotal=G.CreateSRV(Total); Brush->DrawRings=G.CreateSRV(Rings);
         Brush->DrawKeep=G.CreateSRV(Keep); Brush->DrawRejected=G.CreateSRV(Rejected); Brush->DrawTangents=G.CreateSRV(Tangents);
-        Brush->inputPos=G.CreateSRV(Pos); Brush->arcIn=G.CreateSRV(Arc); Brush->fullWidth=3.f;
-        Brush->taper=FMath::Max(0.f,CVarToonStrokeTaper.GetValueOnRenderThread()); Brush->IndirectArgs=Args(Total,0,6);
+        Brush->inputPos=G.CreateSRV(Pos); Brush->arcIn=G.CreateSRV(Arc); Brush->fullWidth=FMath::Max(1.f,3.f/RasterStep);
+        Brush->taper=FMath::Max(0.f,CVarToonStrokeTaper.GetValueOnRenderThread())/RasterStep; Brush->IndirectArgs=Args(Total,0,6);
         Brush->RenderTargets[0]=FRenderTargetBinding(Ink,ERenderTargetLoadAction::EClear);
         DrawStrips<FStrokeBrushVS,FStrokeBrushPS>(G,View,Brush,Extent,false);
     }
@@ -290,7 +307,7 @@ FScreenPassTextureSlice DrawDeferredToonStrokePreview(FRDGBuilder& G,const FView
     const auto Scene=FScreenPassTexture::CopyFromSlice(G,Input);
     const auto Out=FScreenPassRenderTarget::CreateFromInput(G,Scene,View.GetOverwriteLoadAction(),TEXT("Stroke.Preview"));
     auto* P=G.AllocParameters<FStrokePreviewPS::FParameters>();
-    P->Ink=Ink; P->Source=Scene.Texture; P->roiMin=ROI.Min; P->roiSize=Extent; P->preview=Mode; P->exposure=View.PreExposure;
+    P->Ink=Ink; P->Source=Scene.Texture; P->roiMin=ROI.Min; P->roiSize=ROI.Size(); P->rasterStep=RasterStep; P->preview=Mode; P->exposure=View.PreExposure;
     P->RenderTargets[0]=Out.GetRenderTargetBinding();
     TShaderMapRef<FStrokePreviewPS> PS(View.ShaderMap);
     const FScreenPassTextureViewport VP(Scene);

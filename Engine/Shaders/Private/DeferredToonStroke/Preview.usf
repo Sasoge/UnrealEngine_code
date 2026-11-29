@@ -4,12 +4,13 @@ Texture2D Source;
 int2 roiMin;
 int2 roiSize;
 uint preview;
+uint rasterStep;
 float exposure;
 void MainPS(noperspective float4 UV : TEXCOORD0, float4 position : SV_Position, out float4 color : SV_Target0)
 {
     int2 p=int2(position.xy), local=p-roiMin;
     float4 ink=0;
-    if(all(local>=0) && all(local<roiSize)) ink=Ink.Load(int3(local,0));
+    if(all(local>=0) && all(local<roiSize)) ink=Ink.Load(int3(local/int(rasterStep),0));
     if(preview==1) color=float4((0.5+0.5*ink.xy)*ink.z,ink.z,1);
     else if(preview==2) color=float4(ink.rgb,1);
     else if(preview==3) color=float4((1-ink.a).xxx,1);

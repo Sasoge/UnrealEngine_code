@@ -161,7 +161,7 @@ AO 按盒体投影范围的并集和滤波、历史保护边缘限制部分工�
 
 主着色除 HDR 颜色外，还按需输出描边特征、光照层标签和纹理边界。描边阶段结合深度差、归属、距离档和这些特征，先提边，再按几何与当前边缘支撑稳定覆盖。花叶材质的聚簇标记参与内部边界筛选。当前 TSR 延后上墨路径中，`Outline Composite` 产出独立墨色输入；TSR 重建场景颜色，也在自身历史更新阶段重建墨色与覆盖。常规后处理中进行 Bloom、色调映射等，最后 `DeferredToon FinalInk` 将重建的墨色合成到输出画面。这个顺序同时关系到线的黑度和亚像素稳定性。[主后处理顺序](../Engine/Source/Runtime/Renderer/Private/PostProcess/PostProcessing.cpp) · [描边各阶段](../Engine/Source/Runtime/Renderer/Private/PostProcess/DeferredToonOutline.cpp) · [TSR 墨色重建](../Engine/Shaders/Private/TemporalSuperResolution/TSRUpdateHistory.usf)
 
-**单屋檐笔画预览。** 在主视图中，盒体着色完成后可以单独查看选定静态网格的 GPU 笔画。调试路径读取当前场景深度，从有向轮廓像素生成环，沿环分笔并绘制等宽或收尖的三角带。选定目标并启用预览时，这个视图提前返回调试图。预览默认为 0，正常描边仍通过本节的稳定、TSR 和 FinalInk 路径。独立 D3D12 测试中，同一屋檐三个相邻视角分别生成 9、10、11 笔；当前没有独立的 GPU 毫秒数。[复测步骤与数据](deferred-toon-strokegen-architecture.md#8-当前实现与复测)
+**建筑笔画预览。** 盒体着色完成后，可以按 Actor 或单个组件生成 GPU 笔画。`Toon.Stroke.Target BP_Building_71` 选整栋便利店，加上 `SM_Eave_01` 可查看单屋檐对照。多个构件共用当前视图的可见轮廓图。镜头贴近时先裁剪候选边，再按屏幕区域大小选择笔画栅格分辨率。调试路径读取当前场景深度，从有向轮廓像素生成环，沿环分笔并绘制等宽或收尖的三角带。选定目标并启用预览时，这个视图提前返回调试图。预览默认为 0，正常描边仍通过本节的稳定、TSR 和 FinalInk 路径。独立 D3D12 测试中，同一屋檐三个相邻视角分别生成 9、10、11 笔；当前没有独立的 GPU 毫秒数。[复测步骤与数据](deferred-toon-strokegen-architecture.md#8-当前实现与复测)
 
 近中景的「明暗色块交界」也处理同一暗档里的材质分界。盒体着色时在描边特征的 A 通道标出普通表面的暗部。提边阶段先比较同一归属、同一档位的两个像素的 GBuffer 底色，再比较上墨前的 HDR 色差。沿该方向，边界两侧各要有另一个像素支持本侧颜色，才在一侧落线。用 122 查看这类线，用 121 单独查看几何轮廓。此路径增加邻域纹理读取，复用现有 Pass、纹理和历史。
 

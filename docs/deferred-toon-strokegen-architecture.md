@@ -1,6 +1,6 @@
 # StrokeGen 几何描边架构：从近景屋檐到 GPU 笔画
 
-**单屋檐 GPU 原型，2026-11-29。** 原有描边的对照版本为 `86d6e4c`。第 1–7 节描述目标架构。第 8 节列出已运行的阶段、复测方法与待接入的部分。已有的区域描边、TSR 和最终上墨见[一帧渲染文档第 6 节](deferred-toon-frame-walkthrough.md#6-描边tsr-和跨帧数据)。
+**建筑与单组件 GPU 预览，2026-11-29。** 原有描边的对照版本为 `86d6e4c`。第 1–7 节描述目标架构。第 8 节列出已运行的阶段、复测方法与待接入的部分。已有的区域描边、TSR 和最终上墨见[一帧渲染文档第 6 节](deferred-toon-frame-walkthrough.md#6-描边tsr-和跨帧数据)。
 
 第一版要回答一个具体问题：给定一个真实屋檐网格、相机和场景深度，GPU 能否自己找出可见轮廓，把离散像素连接成笔画，再沿每笔画出有起收变化的墨线？使用一件物体是为了能逐条检查结果。算法输入是整个选定组件的三角网格。屋檐前沿的两个角只供人观察，代码不接收手工放置的端点、笔画顺序或预画曲线。
 
@@ -142,6 +142,10 @@ $root = (Get-Location).Path
 
 在关卡实际视口的 800 × 480 截图中，使用同一机位、3 像素全宽、100% 屏幕百分比并关闭 AA。模式 3 下，将收尖长度从 0 调至 8 后，三个 RGB 通道均小于 80 的深色像素从 891 降到 792。长前沿仍连续，右下短笔明显缩短，左下的几个小点消失。这组计数来自经过色调映射的截图，与表中的线性覆盖量采用不同口径。
 
-原型共用[轮廓光栅化着色器](../Engine/Shaders/Private/DeferredToonStroke/Contour.ush)和[矢量化与画笔着色器](../Engine/Shaders/Private/DeferredToonStroke/Strokes.ush)。UE 侧通过 [RDG 调度](../Engine/Source/Runtime/Renderer/Private/PostProcess/DeferredToonStroke.cpp)绑定当前视图的深度与反向 Z 测试。为了先核对原算法，环处理按屏幕包围矩形的容量调度；预览覆盖上限为 196608 个输入像素，模型包围盒穿过近平面时跳过。内存与各阶段 GPU 毫秒数尚待测量。
+要观察整栋建筑，执行 `Toon.Stroke.Target BP_Building_71`，再用 `r.Toon.Stroke.Preview 3` 看全部笔画或用 `4` 看场景叠图。带组件名的命令可随时切回单屋檐。输入来自该 Actor 自身已注册、可见的静态网格组件和 Instanced Static Mesh 实例的 LOD 0；样条变形网格、子 Actor 和贴图内部图案不参与。各网格独立构建邻接后，按实例变换汇合，共同执行场景深度测试、矢量化和分笔。
+
+`Level_Day` 的整栋建筑测试读到 5 个网格实例，共 2275 条候选边。使用上述 800 × 480、无 AA、收尖 8 像素的同一屋檐近景机位，单组件截图 `taper.png` 有 792 个深色像素，整栋截图 `building_close.png` 有 11284 个；增加的线分布在窗框、门边和立面边缘。把相机后移可以查看整栋的 `building_ink.png` 和 `building_overlay.png`。贴近屋檐的另一视角 `building_near_plane.png` 仍有 5536 个深色像素。这些数值用于画面对照，不能作为独立笔画数或 GPU 用时。
+
+原型共用[轮廓光栅化着色器](../Engine/Shaders/Private/DeferredToonStroke/Contour.ush)和[矢量化与画笔着色器](../Engine/Shaders/Private/DeferredToonStroke/Strokes.ush)。UE 侧通过 [RDG 调度](../Engine/Source/Runtime/Renderer/Private/PostProcess/DeferredToonStroke.cpp)绑定当前视图的深度与反向 Z 测试。轮廓边在齐次裁剪空间裁到视锥内，然后再作透视除法与光栅化。预览工作栅格最多 196608 个格子。屏幕包围矩形越大，采样步长按整数增加，直到工作栅格可以容纳。软深度测试回到原分辨率的场景深度取样。放大时细小构件可能合并，斜线也可能显出较粗的台阶。内存与各阶段 GPU 毫秒数尚待测量。
 
 下一处接入点是第 6 节的几何线来源。需要用组件归属撤掉该屋檐原有的整条等宽几何线，再把新覆盖率送进遮罩稳定、TSR 和 FinalInk。当前预览可用来检查分笔与收尖，暂不能用它验收最终上墨或跨帧稳定性。
