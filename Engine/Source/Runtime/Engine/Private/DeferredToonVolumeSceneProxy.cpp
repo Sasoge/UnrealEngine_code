@@ -191,14 +191,6 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
     float SecondarySin, SecondaryCos;
     FMath::SinCos(&SecondarySin, &SecondaryCos, FMath::DegreesToRadians(SecondaryRotation));
     ShadowTextureVariationParams = FVector4f(SecondaryCos * SecondaryScale, SecondarySin * SecondaryScale, Variation, 0.0f);
-    if (UTexture2D* Texture = Style_ShadowTexture)
-    {
-        if (FTextureResource* Resource = Texture->GetResource())
-        {
-            ShadowTextureResource = Resource->TextureRHI;
-            bShadowTextureValid = ShadowTextureResource.IsValid();
-        }
-    }
     bEnableOutline = Style_bEnableOutline && (OutputMode == 3u || OutputMode == 4u);
     bOutlineSilhouette = Style_bOutlineSilhouette;
     bOutlineDiffuseBands = Style_bOutlineDiffuseBands;
@@ -277,17 +269,39 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
         FalloffSamples[Index] = Component->FalloffCurve ? Component->FalloffCurve->GetFloatValue(SampleTime) : 1.0f;
         LightingColorSamples[Index] = Style_LightingColorCurve ? Style_LightingColorCurve->GetLinearColorValue(SampleTime) : FLinearColor::White;
     }
-    if (UVolumeTexture* Volume = Style_ShadowColorVolume)
+    // Texture reference initialization is queued before component registration.
+    // Acquire the handles on the render thread, before the proxy enters the scene.
+    const FTextureReference* Shadow = Style_ShadowTexture ? &Style_ShadowTexture->TextureReference : nullptr;
+    const FTextureReference* Volume = Style_ShadowColorVolume ? &Style_ShadowColorVolume->TextureReference : nullptr;
+    if (Shadow || Volume)
     {
-        if (FTextureResource* Resource = Volume->GetResource())
-        {
-            ShadowColorVolumeResource = Resource->TextureRHI;
-            bShadowColorVolumeValid = ShadowColorVolumeResource.IsValid();
-        }
+        ENQUEUE_RENDER_COMMAND(InitDeferredToonTextureReferences)(
+            [this, Shadow, Volume](FRHICommandListImmediate&)
+            {
+                if (Shadow) { ShadowTextureReference = Shadow->TextureReferenceRHI; }
+                if (Volume) { ShadowColorVolumeReference = Volume->TextureReferenceRHI; }
+            });
     }
 }
 
 FDeferredToonVolumeSceneProxy::~FDeferredToonVolumeSceneProxy() = default;
+
+static FRHITexture* ResolveToonTexture(const FTextureReferenceRHIRef& Reference, ETextureDimension Dimension)
+{
+    FRHITexture* Texture = Reference ? Reference->GetReferencedTexture() : nullptr;
+    return Texture && Texture != FRHITextureReference::GetDefaultTexture() && Texture->GetDesc().Dimension == Dimension
+        ? Texture : nullptr;
+}
+
+FRHITexture* FDeferredToonVolumeSceneProxy::GetShadowTextureRHI() const
+{
+    return ResolveToonTexture(ShadowTextureReference, ETextureDimension::Texture2D);
+}
+
+FRHITexture* FDeferredToonVolumeSceneProxy::GetShadowColorVolumeRHI() const
+{
+    return ResolveToonTexture(ShadowColorVolumeReference, ETextureDimension::Texture3D);
+}
 
 void FDeferredToonVolumeSceneProxy::UpdateComponentTransform(const FTransform& Transform)
 {

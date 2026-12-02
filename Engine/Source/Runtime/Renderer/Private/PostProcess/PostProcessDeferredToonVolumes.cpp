@@ -628,8 +628,9 @@ namespace
 		PassParameters->ShadowBufferSampler = TStaticSamplerState<SF_Point, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
 		PassParameters->SpecularBufferTexture = (*SceneTextures)->SpecularBufferTexture;
 		PassParameters->SpecularBufferSampler = TStaticSamplerState<SF_Point, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
-		PassParameters->ShadowColorVolume = Volume.bShadowColorVolumeValid
-			? RegisterExternalTexture(GraphBuilder, Volume.ShadowColorVolumeResource.GetReference(), TEXT("DeferredToonVolume.ShadowColorVolume"))
+		FRHITexture* ShadowColorVolume = Volume.GetShadowColorVolumeRHI();
+		PassParameters->ShadowColorVolume = ShadowColorVolume
+			? RegisterExternalTexture(GraphBuilder, ShadowColorVolume, TEXT("DeferredToonVolume.ShadowColorVolume"))
 			: GBlackVolumeTexture->TextureRHI.IsValid()
 				? RegisterExternalTexture(GraphBuilder, GBlackVolumeTexture->TextureRHI.GetReference(), TEXT("DeferredToonVolume.BlackVolume"))
 				: nullptr;
@@ -758,13 +759,14 @@ namespace
         PassParameters->ShadowTextureVariationParams = Volume.ShadowTextureVariationParams;
         PassParameters->bEffectiveLightAvailable = View.GetSceneTextures().EffectiveLightBuffer && HasBeenProduced(View.GetSceneTextures().EffectiveLightBuffer) ? 1u : 0u;
         PassParameters->EffectiveLightBufferTexture = PassParameters->bEffectiveLightAvailable ? View.GetSceneTextures().EffectiveLightBuffer : GSystemTextures.GetBlackDummy(GraphBuilder);
-        PassParameters->bShadowTextureValid = Volume.bShadowTextureValid ? 1u : 0u;
-        PassParameters->ShadowTexture = Volume.bShadowTextureValid
-            ? RegisterExternalTexture(GraphBuilder, Volume.ShadowTextureResource.GetReference(), TEXT("DeferredToonVolume.ShadowTexture"))
+        FRHITexture* ShadowTexture = Volume.GetShadowTextureRHI();
+        PassParameters->bShadowTextureValid = ShadowTexture ? 1u : 0u;
+        PassParameters->ShadowTexture = ShadowTexture
+            ? RegisterExternalTexture(GraphBuilder, ShadowTexture, TEXT("DeferredToonVolume.ShadowTexture"))
             : GSystemTextures.GetBlackDummy(GraphBuilder);
         PassParameters->ShadowTextureSampler = TStaticSamplerState<SF_Trilinear, AM_Wrap, AM_Wrap, AM_Wrap>::GetRHI();
 		PassParameters->Priority = float(Volume.GetPriority());
-		PassParameters->bShadowColorVolumeValid = Volume.bShadowColorVolumeValid ? 1u : 0u;
+		PassParameters->bShadowColorVolumeValid = ShadowColorVolume ? 1u : 0u;
 		PassParameters->DebugView = DebugView;
 		FillInputBinding(*PassParameters, Volume);
 		for (int32 Index = 0; Index < CurveSampleCount; ++Index)

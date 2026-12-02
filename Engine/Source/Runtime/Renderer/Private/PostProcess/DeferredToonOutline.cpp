@@ -163,7 +163,7 @@ FScreenPassTextureSlice AddDeferredToonOutlinePasses(
             SettingsHash = FCrc::MemCrc32(&Volume->ShadowTextureTiling, sizeof(Volume->ShadowTextureTiling), SettingsHash);
             SettingsHash = FCrc::MemCrc32(&Volume->ShadowTextureOffset, sizeof(Volume->ShadowTextureOffset), SettingsHash);
             SettingsHash = FCrc::MemCrc32(&Volume->ShadowTextureVariationParams, sizeof(Volume->ShadowTextureVariationParams), SettingsHash);
-            SettingsHash = HashCombineFast(SettingsHash, PointerHash(Volume->ShadowTextureResource.GetReference()));
+            SettingsHash = HashCombineFast(SettingsHash, PointerHash(Volume->GetShadowTextureRHI()));
         }
     }
     SettingsHash = FCrc::MemCrc32(&Scale, sizeof(Scale), SettingsHash);

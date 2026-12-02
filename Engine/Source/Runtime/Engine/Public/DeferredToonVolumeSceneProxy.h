@@ -121,8 +121,7 @@ public:
     FVector2D ShadowTextureOffset = FVector2D::ZeroVector;
     // Scaled rotation (cos, sin), variation strength, reserved.
     FVector4f ShadowTextureVariationParams = FVector4f(1.0f, 0.0f, 0.0f, 0.0f);
-    FTextureRHIRef ShadowTextureResource;
-    bool bShadowTextureValid = false;
+    ENGINE_API FRHITexture* GetShadowTextureRHI() const;
 
     // [DeferredToon] Only fixed POD data crosses to the renderer; the asset
     // pointer itself remains owned by the component/editor side.
@@ -135,8 +134,11 @@ public:
     FString StableSortPath;
     TStaticArray<float, CurveSampleCount> FalloffSamples;
     TStaticArray<FLinearColor, CurveSampleCount> LightingColorSamples;
-    FTextureRHIRef ShadowColorVolumeResource;
-    bool bShadowColorVolumeValid = false;
+    ENGINE_API FRHITexture* GetShadowColorVolumeRHI() const;
+
+private:
+    FTextureReferenceRHIRef ShadowTextureReference;
+    FTextureReferenceRHIRef ShadowColorVolumeReference;
 };
 
 struct FDeferredToonVolumeView
