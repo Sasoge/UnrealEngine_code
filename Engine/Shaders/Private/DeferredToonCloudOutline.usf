@@ -1,0 +1,46 @@
+#include "Common.ush"
+#include "SceneTexturesCommon.ush"
+
+Texture2D Source;
+int2 RectMin;
+int2 RectMax;
+float2 WidthInRenderPixels;
+uint CloudStencil;
+uint CloudShadowStencil;
+
+bool IsCloud(int2 p)
+{
+    uint stencil = CalcSceneCustomStencil(p);
+    return stencil == CloudStencil || (stencil & 0xF8u) == CloudShadowStencil;
+}
+
+void MainPS(noperspective float4 UV : TEXCOORD0, float4 position : SV_Position, out float4 result : SV_Target0)
+{
+    int2 p = int2(position.xy);
+    result = Source.Load(int3(p,0));
+    if (!IsCloud(p)) return;
+    float cloudZ = SceneTexturesStruct.CustomDepthTexture.Load(int3(p,0)).r;
+    float sceneZ = SceneTexturesStruct.SceneDepthTexture.Load(int3(p,0)).r;
+    // Reversed Z. Keep foreground objects and their silhouettes free of cloud ink.
+    float tolerance = max(1e-8, cloudZ * 0.002);
+    if (sceneZ > cloudZ + tolerance) return;
+    float coverage = 0;
+    static const int2 axes[8] = {int2(1,0),int2(-1,0),int2(0,1),int2(0,-1),
+        int2(1,1),int2(-1,1),int2(1,-1),int2(-1,-1)};
+    [unroll] for (int i=0;i<8;++i)
+    {
+        int2 axis = axes[i];
+        float reach = rcp(length(float2(axis)/WidthInRenderPixels));
+        [loop] for (int step=1; step<=ceil(reach); ++step)
+        {
+            int2 q=p+step*axis;
+            if (any(q<RectMin) || any(q>=RectMax)) break;
+            if (!IsCloud(q) && SceneTexturesStruct.SceneDepthTexture.Load(int3(q,0)).r <= cloudZ+tolerance)
+            {
+                coverage=max(coverage,saturate(reach-step+1));
+                break;
+            }
+        }
+    }
+    result.rgb *= 1-coverage;
+}

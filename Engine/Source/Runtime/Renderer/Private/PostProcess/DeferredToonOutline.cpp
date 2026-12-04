@@ -9,6 +9,9 @@
 #include "ScenePrivate.h"
 #include "SceneTextureParameters.h"
 #include "Misc/Crc.h"
+#include "ToonCloudStencil.h"
+#include "PostProcess/PostProcessDeferredToonVolumes.h"
+#include "SceneUtils.h"
 
 namespace
 {
@@ -252,5 +255,59 @@ FScreenPassTextureSlice AddDeferredToonOutlinePasses(
         OutInk->bPreviewCoverage = DebugView == 54u;
         return SceneColor;
     }
+    return FScreenPassTextureSlice::CreateFromScreenPassTexture(GraphBuilder, FScreenPassTexture(Output));
+}
+
+namespace
+{
+TAutoConsoleVariable<float> CVarToonCloudWidth(TEXT("r.Toon.CloudOutline.Width"), 1.0f,
+    TEXT("Cloud silhouette width in display pixels (0-3). Zero disables the pass."), ECVF_RenderThreadSafe);
+
+class FToonCloudOutlinePS : public FGlobalShader
+{
+public:
+    DECLARE_GLOBAL_SHADER(FToonCloudOutlinePS);
+    SHADER_USE_PARAMETER_STRUCT(FToonCloudOutlinePS, FGlobalShader);
+    BEGIN_SHADER_PARAMETER_STRUCT(FParameters,)
+        SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneTextureUniformParameters, SceneTextures)
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2D, Source)
+        SHADER_PARAMETER(FIntPoint, RectMin)
+        SHADER_PARAMETER(FIntPoint, RectMax)
+        SHADER_PARAMETER(FVector2f, WidthInRenderPixels)
+        SHADER_PARAMETER(uint32, CloudStencil)
+        SHADER_PARAMETER(uint32, CloudShadowStencil)
+        RENDER_TARGET_BINDING_SLOTS()
+    END_SHADER_PARAMETER_STRUCT()
+    static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+    {
+        return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5);
+    }
+};
+IMPLEMENT_GLOBAL_SHADER(FToonCloudOutlinePS,"/Engine/Private/DeferredToonCloudOutline.usf","MainPS",SF_Pixel);
+}
+
+FScreenPassTextureSlice AddToonCloudOutlinePass(FRDGBuilder& GraphBuilder, const FViewInfo& View,
+    const FScreenPassTextureSlice& SceneColor, TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures)
+{
+    const float Width = FMath::Clamp(CVarToonCloudWidth.GetValueOnRenderThread(), 0.f, 3.f);
+    if (Width <= 0 || !View.CustomDepthStencilValues.Contains(ToonCloudStencilValue) || GetCustomDepthMode() != ECustomDepthMode::EnabledWithStencil
+        || ShouldPresentDeferredToonDebugView(View))
+    {
+        return SceneColor;
+    }
+    const FScreenPassTexture Input = FScreenPassTexture::CopyFromSlice(GraphBuilder, SceneColor);
+    const auto Output = FScreenPassRenderTarget::CreateFromInput(GraphBuilder, Input, View.GetOverwriteLoadAction(), TEXT("ToonCloud.Outline"));
+    auto* P = GraphBuilder.AllocParameters<FToonCloudOutlinePS::FParameters>();
+    P->SceneTextures = SceneTextures;
+    P->Source = Input.Texture;
+    P->RectMin = Input.ViewRect.Min;
+    P->RectMax = Input.ViewRect.Max;
+    P->WidthInRenderPixels = Width * FVector2f(Input.ViewRect.Size()) / FVector2f(View.UnscaledViewRect.Size());
+    P->CloudStencil = ToonCloudStencilValue;
+    P->CloudShadowStencil = ToonCloudWithShadowChannels;
+    P->RenderTargets[0] = Output.GetRenderTargetBinding();
+    TShaderMapRef<FToonCloudOutlinePS> Shader(View.ShaderMap);
+    AddDrawScreenPass(GraphBuilder, RDG_EVENT_NAME("ToonCloud Outline"), View, FScreenPassTextureViewport(Output),
+        FScreenPassTextureViewport(Input), Shader, P);
     return FScreenPassTextureSlice::CreateFromScreenPassTexture(GraphBuilder, FScreenPassTexture(Output));
 }

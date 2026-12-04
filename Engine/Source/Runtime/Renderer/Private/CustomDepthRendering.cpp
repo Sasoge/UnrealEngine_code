@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "CustomDepthRendering.h"
+#include "ToonCloudStencil.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "SceneUtils.h"
 #include "DepthRendering.h"
@@ -566,11 +567,9 @@ bool FCustomDepthPassMeshProcessor::TryAddMeshBatch(
 		// [ShadowChannelPrototype] A non-zero receiver mask owns the stencil value for this pass.
 		// Reserve bit 7 as a prototype marker so ordinary CustomDepth stencil values
 		// cannot be mistaken for a Shadow Channel receiver.
-		constexpr uint32 ShadowChannelStencilFlag = 0x80u;
-		const uint32 CustomDepthStencilValue = PrimitiveSceneProxy->GetShadowChannelMask() != 0
-			? (ShadowChannelStencilFlag | (PrimitiveSceneProxy->GetShadowChannelMask() & 0x7u))
-			: PrimitiveSceneProxy->GetCustomDepthStencilValue();
-		PassDrawRenderState.SetStencilRef(CustomDepthStencilValue);
+		const uint32 CustomDepthStencilValue = GetToonCustomStencilValue(
+            PrimitiveSceneProxy->GetCustomDepthStencilValue(), PrimitiveSceneProxy->GetShadowChannelMask());
+        PassDrawRenderState.SetStencilRef(CustomDepthStencilValue);
 	}
 
 	// Using default material?

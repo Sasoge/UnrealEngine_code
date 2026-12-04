@@ -14,6 +14,9 @@ struct FDeferredToonOutlineInk
     bool bPreviewCoverage = false;
 };
 
+FScreenPassTextureSlice AddToonCloudOutlinePass(FRDGBuilder& GraphBuilder, const FViewInfo& View,
+    const FScreenPassTextureSlice& SceneColor, TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures);
+
 bool IsDeferredToonLateOutlineEnabled();
 FScreenPassTexture AddDeferredToonOutlineInkPass(FRDGBuilder& GraphBuilder, const FViewInfo& View,
     FScreenPassTexture SceneColor, const FDeferredToonOutlineInk& Ink);

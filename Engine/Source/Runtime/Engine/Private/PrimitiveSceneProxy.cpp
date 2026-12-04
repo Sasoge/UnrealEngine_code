@@ -5,6 +5,7 @@
 =============================================================================*/
 
 #include "PrimitiveSceneProxy.h"
+#include "ToonCloudStencil.h"
 #include "PrimitiveSceneProxyDesc.h"
 #include "PrimitiveViewRelevance.h"
 #include "SceneView.h"
@@ -371,7 +372,16 @@ void FPrimitiveSceneProxyDesc::InitializeFromPrimitiveComponent(const UPrimitive
 	const uint8 NewShadowChannelMask = GetLightingChannelMaskForStruct(InComponent->ShadowChannels);
 	// [ShadowChannelPrototype] Prefer the checkbox property and fall back to the legacy packed value.
 	ShadowChannelMask = NewShadowChannelMask != 0 ? NewShadowChannelMask : (InComponent->ShadowChannelMask & 0x7);
-	LightingChannels = InComponent->LightingChannels;
+	// Reserve a stencil marker for masked sky clouds. Preserve the component's
+    // authored settings so removing the tag restores normal custom-depth usage.
+    static const FName ToonCloudTag(TEXT("tooncloud"));
+    if (InComponent->ComponentHasTag(ToonCloudTag))
+    {
+        bRenderCustomDepth = true;
+        CustomDepthStencilValue = ToonCloudStencilValue;
+        CustomDepthStencilWriteMask = ERendererStencilMask::ERSM_Default;
+    }
+    LightingChannels = InComponent->LightingChannels;
 	RayTracingGroupCullingPriority = InComponent->RayTracingGroupCullingPriority;
 	IndirectLightingCacheQuality = InComponent->IndirectLightingCacheQuality;
 	ShadowCacheInvalidationBehavior = InComponent->ShadowCacheInvalidationBehavior;
@@ -996,10 +1006,7 @@ void FPrimitiveSceneProxy::BuildUniformShaderParameters(FPrimitiveUniformShaderP
 		// the receiver mask here so Nanite pixels expose the same marked Shadow Channel
 		// value as the regular custom-depth path. Bit 7 distinguishes it from ordinary
 		// CustomDepth stencil values.
-		constexpr uint8 ShadowChannelStencilFlag = 0x80u;
-		const uint8 ShadowChannelStencilValue = GetShadowChannelMask() != 0
-			? (ShadowChannelStencilFlag | (GetShadowChannelMask() & 0x7u))
-			: GetCustomDepthStencilValue();
+		const uint8 ShadowChannelStencilValue = GetToonCustomStencilValue(GetCustomDepthStencilValue(), GetShadowChannelMask());
 		Builder.CustomDepthStencil(ShadowChannelStencilValue, GetStencilWriteMask());
 	}
 }

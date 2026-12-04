@@ -1038,6 +1038,7 @@ void AddPostProcessingPasses(
 				DeferredToonInputs.OutlineInk = &ToonOutlineInk;
 			}
 			SceneColorSlice = AddDeferredToonVolumePass(GraphBuilder, View, Scene, DeferredToonInputs);
+			SceneColorSlice = AddToonCloudOutlinePass(GraphBuilder, View, SceneColorSlice, Inputs.SceneTextures);
 		}
 		SceneColor = FScreenPassTexture();
 
