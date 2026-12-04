@@ -15,28 +15,38 @@ bool IsCloud(int2 p)
     return stencil == CloudStencil || (stencil & 0xF8u) == CloudShadowStencil;
 }
 
-bool IsVisibleCloud(int2 p)
+bool Inside(int2 p)
 {
-    if (any(p < RectMin) || any(p >= RectMax) || !IsCloud(p)) return false;
-    float depth = SceneTexturesStruct.CustomDepthTexture.Load(int3(p,0)).r;
-    return SceneTexturesStruct.SceneDepthTexture.Load(int3(p,0)).r <= depth + max(1e-8, depth * 0.002);
+    return all(p >= RectMin) && all(p < RectMax);
 }
 
-// Test a single step between two locally flat fills. Signed RGB contrast picks
-// one side of the boundary even when the two hues have similar luminance.
-float ColorStep(int2 p, int2 q, int2 axis)
+bool Occluded(int2 p, float cloudZ)
 {
-    float3 a = Source.Load(int3(p,0)).rgb;
-    float3 b = Source.Load(int3(q,0)).rgb;
-    float3 scale = rcp(max(max(a,b), 1e-5));
-    float3 delta = (b-a)*scale;
-    float3 d = abs(delta);
-    float rise = d.r >= max(d.g,d.b) ? delta.r : (d.g >= d.b ? delta.g : delta.b);
-    if (rise <= 0.06 || !IsVisibleCloud(p-axis) || !IsVisibleCloud(q+axis)) return 0;
-    float3 variation = max(abs(Source.Load(int3(p-axis,0)).rgb-a),
-                           abs(Source.Load(int3(q+axis,0)).rgb-b))*scale;
-    return smoothstep(0.06,0.18,rise) *
-           (1-smoothstep(0.30,0.80,max3(variation.r,variation.g,variation.b)/rise));
+    return SceneTexturesStruct.SceneDepthTexture.Load(int3(p,0)).r >
+        cloudZ + max(1e-8, cloudZ * 0.002);
+}
+
+// Box-filter the interval occupied by the stroke, including widths below one pixel.
+float StrokeCoverage(float distance, float halfWidth, float footprint)
+{
+    float nearEnd = (distance - halfWidth) / footprint;
+    float farEnd = (distance + halfWidth) / footprint;
+    return saturate(farEnd + 0.5) - saturate(nearEnd + 0.5);
+}
+
+// The derivative of the local Gaussian-weighted membership gives an oriented
+// distance to its half-coverage contour, in render pixels.
+bool FitBoundary(float mass, float weight, float2 moment, float2 weightMoment,
+    out float distance, out float halfWidth, out float footprint)
+{
+    float mean = mass / weight;
+    float2 gradient = (moment - mean * weightMoment) / (1.2 * 1.2 * weight);
+    float slope = length(gradient);
+    float2 normal = gradient / max(slope, 1e-5);
+    distance = (mean - 0.5) / max(slope, 1e-5);
+    halfWidth = 0.5 / max(length(normal / WidthInRenderPixels), 1e-5);
+    footprint = max(1.0, abs(normal.x) + abs(normal.y));
+    return slope > 0.05;
 }
 
 void MainPS(noperspective float4 UV : TEXCOORD0, float4 position : SV_Position, out float4 result : SV_Target0)
@@ -45,35 +55,79 @@ void MainPS(noperspective float4 UV : TEXCOORD0, float4 position : SV_Position, 
     result = Source.Load(int3(p,0));
     if (!IsCloud(p)) return;
     float cloudZ = SceneTexturesStruct.CustomDepthTexture.Load(int3(p,0)).r;
-    float sceneZ = SceneTexturesStruct.SceneDepthTexture.Load(int3(p,0)).r;
-    // Reversed Z. Keep foreground objects and their silhouettes free of cloud ink.
-    float tolerance = max(1e-8, cloudZ * 0.002);
-    if (sceneZ > cloudZ + tolerance) return;
-    float coverage = 0;
+    if (Occluded(p,cloudZ)) return;
+
+    float3 center = result.rgb, other = center;
+    float contrast = 0;
+    bool silhouette = false;
+    int radius = max(2, int(ceil(max(WidthInRenderPixels.x,WidthInRenderPixels.y))));
     static const int2 axes[8] = {int2(1,0),int2(-1,0),int2(0,1),int2(0,-1),
         int2(1,1),int2(-1,1),int2(1,-1),int2(-1,-1)};
-    [unroll] for (int i=0;i<8;++i)
+    [unroll] for (int i=0; i<8; ++i)
     {
-        int2 axis = axes[i];
-        float reach = rcp(length(float2(axis)/WidthInRenderPixels));
-        [loop] for (int step=1; step<=ceil(reach); ++step)
+        int2 q = p + axes[i] * radius;
+        if (!Inside(q)) continue;
+        if (!IsCloud(q))
         {
-            int2 q=p+step*axis;
-            if (any(q<RectMin) || any(q>=RectMax)) break;
-            float sampleCoverage = saturate(reach-step+1);
-            if (!IsCloud(q))
-            {
-                if (SceneTexturesStruct.SceneDepthTexture.Load(int3(q,0)).r <= cloudZ+tolerance)
-                    coverage=max(coverage,sampleCoverage);
-                break;
-            }
-            if (ColorEdgeOpacity > 0)
-            {
-                if (!IsVisibleCloud(q)) break;
-                float boundary = ColorStep(q-axis,q,axis);
-                coverage = max(coverage, sampleCoverage * ColorEdgeOpacity * boundary);
-            }
+            silhouette = silhouette || !Occluded(q,cloudZ);
+            continue;
         }
+        if (ColorEdgeOpacity <= 0 || Occluded(q,SceneTexturesStruct.CustomDepthTexture.Load(int3(q,0)).r)) continue;
+        float3 color = Source.Load(int3(q,0)).rgb;
+        float3 delta = abs(center-color) / max(max(center,color),1e-5);
+        float diff = max3(delta.r,delta.g,delta.b);
+        if (diff > contrast) { contrast = diff; other = color; }
+    }
+    if (!silhouette && contrast <= 0.06) return;
+
+    float outerMass=0, outerWeight=0, fillMass=0, fillWeight=0, ambiguousWeight=0;
+    float2 outerMoment=0, outerWeightMoment=0, fillMoment=0, fillWeightMoment=0;
+    float3 deltaColor = other-center;
+    float invDeltaSq = rcp(max(dot(deltaColor,deltaColor),1e-10));
+    [loop] for (int y=-radius; y<=radius; ++y)
+    {
+        [loop] for (int x=-radius; x<=radius; ++x)
+        {
+            int2 offset=int2(x,y), q=p+offset;
+            if (!Inside(q)) continue;
+            bool cloud = IsCloud(q);
+            float surfaceZ = cloud ? SceneTexturesStruct.CustomDepthTexture.Load(int3(q,0)).r : cloudZ;
+            if (Occluded(q,surfaceZ)) continue;
+            float w = exp2(-0.50094 * dot(float2(offset),float2(offset)));
+            outerWeight += w;
+            outerWeightMoment += w*offset;
+            if (!cloud) continue;
+            outerMass += w;
+            outerMoment += w*offset;
+            if (contrast <= 0.06) continue;
+            float3 c = Source.Load(int3(q,0)).rgb;
+            float t = dot(c-center,deltaColor)*invDeltaSq;
+            // Third colors at a junction must not shift the fitted two-color boundary.
+            float3 residual = c - lerp(center,other,saturate(t));
+            if (dot(residual,residual)*invDeltaSq > 0.06) continue;
+            ambiguousWeight += w * (1-smoothstep(0.0,0.35,abs(t-0.5)));
+            fillWeight += w;
+            fillWeightMoment += w*offset;
+            fillMass += w*saturate(t);
+            fillMoment += w*saturate(t)*offset;
+        }
+    }
+
+    float distance, halfWidth, footprint;
+    float coverage=0;
+    if (silhouette && FitBoundary(outerMass,max(outerWeight,1e-5),outerMoment,outerWeightMoment,distance,halfWidth,footprint))
+        coverage = saturate(0.5 + (2*halfWidth-distance)/footprint) * saturate(2*halfWidth/footprint);
+    if (fillWeight > 0 && FitBoundary(fillMass,fillWeight,fillMoment,fillWeightMoment,distance,halfWidth,footprint))
+    {
+        float strength = smoothstep(0.06,0.18,contrast) * (1-smoothstep(0.1,0.32,ambiguousWeight/fillWeight));
+        // Match fill and ink to the same reconstructed contour without blurring flat interiors.
+        float fill = saturate(0.5 + distance/footprint);
+        result.rgb = lerp(center,other,fill*strength*ColorEdgeOpacity);
+        float ink = StrokeCoverage(distance,halfWidth,footprint);
+        // Split coverage is blended into HDR color before display mapping. Give
+        // partial pixels enough ink to keep a one-pixel stroke legible.
+        ink += ink * (1-ink) * saturate(2*halfWidth/footprint);
+        coverage = max(coverage,ink*strength*ColorEdgeOpacity);
     }
     result.rgb *= 1-coverage;
 }

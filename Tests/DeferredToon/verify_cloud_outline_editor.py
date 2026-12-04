@@ -27,10 +27,10 @@ def remove_tags():
         cloud.set_editor_property("component_tags", tags)
 
 
-def shot(name):
+def shot(name, scale=1):
     global pending
     pending = unreal.AutomationLibrary.take_high_res_screenshot(
-        960, 540, str((folder / (name + ".png")).resolve()), delay=.04)
+        960 * scale, 540 * scale, str((folder / (name + ".png")).resolve()), delay=.04)
 
 
 for value in ("r.AntiAliasingMethod 0", "r.ScreenPercentage 100", "r.EyeAdaptationQuality 0",
@@ -42,6 +42,10 @@ steps = [(shot, "startup"), (command, "r.Toon.CloudOutline.ColorEdgeOpacity 0"),
          (command, "r.Toon.CloudOutline.ColorEdgeOpacity 0.7"), (command, "r.Toon.CloudOutline.Width 2"), (shot, "wide"),
          (command, "r.Toon.CloudOutline.Width 0"), (shot, "off"),
          (command, "r.Toon.CloudOutline.Width 1"), (remove_tags,), (shot, "untagged")]
+if "-cloudoutlineaa" in unreal.SystemLibrary.get_command_line().lower():
+    # Matching display-space widths after 2x downsampling, same projection and exposure.
+    steps = [(shot, "native"), (command, "r.Toon.CloudOutline.Width 0"), (shot, "native_off"),
+             (shot, "reference_off", 2), (command, "r.Toon.CloudOutline.Width 2"), (shot, "reference", 2)]
 pending = None
 frame = 0
 
