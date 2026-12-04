@@ -261,7 +261,10 @@ FScreenPassTextureSlice AddDeferredToonOutlinePasses(
 namespace
 {
 TAutoConsoleVariable<float> CVarToonCloudWidth(TEXT("r.Toon.CloudOutline.Width"), 1.0f,
-    TEXT("Cloud silhouette width in display pixels (0-3). Zero disables the pass."), ECVF_RenderThreadSafe);
+    TEXT("Cloud outline width in display pixels (0-3). Zero disables the pass."), ECVF_RenderThreadSafe);
+
+TAutoConsoleVariable<float> CVarToonCloudColorEdgeOpacity(TEXT("r.Toon.CloudOutline.ColorEdgeOpacity"), 0.7f,
+    TEXT("Opacity of internal cloud color boundaries (0-1). Zero draws silhouettes only."), ECVF_RenderThreadSafe);
 
 class FToonCloudOutlinePS : public FGlobalShader
 {
@@ -274,6 +277,7 @@ public:
         SHADER_PARAMETER(FIntPoint, RectMin)
         SHADER_PARAMETER(FIntPoint, RectMax)
         SHADER_PARAMETER(FVector2f, WidthInRenderPixels)
+        SHADER_PARAMETER(float, ColorEdgeOpacity)
         SHADER_PARAMETER(uint32, CloudStencil)
         SHADER_PARAMETER(uint32, CloudShadowStencil)
         RENDER_TARGET_BINDING_SLOTS()
@@ -303,6 +307,7 @@ FScreenPassTextureSlice AddToonCloudOutlinePass(FRDGBuilder& GraphBuilder, const
     P->RectMin = Input.ViewRect.Min;
     P->RectMax = Input.ViewRect.Max;
     P->WidthInRenderPixels = Width * FVector2f(Input.ViewRect.Size()) / FVector2f(View.UnscaledViewRect.Size());
+    P->ColorEdgeOpacity = FMath::Clamp(CVarToonCloudColorEdgeOpacity.GetValueOnRenderThread(), 0.f, 1.f);
     P->CloudStencil = ToonCloudStencilValue;
     P->CloudShadowStencil = ToonCloudWithShadowChannels;
     P->RenderTargets[0] = Output.GetRenderTargetBinding();

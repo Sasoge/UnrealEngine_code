@@ -37,7 +37,9 @@ for value in ("r.AntiAliasingMethod 0", "r.ScreenPercentage 100", "r.EyeAdaptati
               "r.EyeAdaptation.PreExposureOverride 1", "r.Toon.Stroke.Preview 0"):
     command(value)
 unreal.log("Toon cloud test targets: " + ", ".join(c.get_path_name() for c in clouds))
-steps = [(shot, "startup"), (command, "r.Toon.CloudOutline.Width 2"), (shot, "wide"),
+steps = [(shot, "startup"), (command, "r.Toon.CloudOutline.ColorEdgeOpacity 0"), (shot, "silhouette"),
+         (command, "r.Toon.CloudOutline.ColorEdgeOpacity 1"), (shot, "full_color_edges"),
+         (command, "r.Toon.CloudOutline.ColorEdgeOpacity 0.7"), (command, "r.Toon.CloudOutline.Width 2"), (shot, "wide"),
          (command, "r.Toon.CloudOutline.Width 0"), (shot, "off"),
          (command, "r.Toon.CloudOutline.Width 1"), (remove_tags,), (shot, "untagged")]
 pending = None

@@ -5,6 +5,7 @@ Texture2D Source;
 int2 RectMin;
 int2 RectMax;
 float2 WidthInRenderPixels;
+float ColorEdgeOpacity;
 uint CloudStencil;
 uint CloudShadowStencil;
 
@@ -12,6 +13,30 @@ bool IsCloud(int2 p)
 {
     uint stencil = CalcSceneCustomStencil(p);
     return stencil == CloudStencil || (stencil & 0xF8u) == CloudShadowStencil;
+}
+
+bool IsVisibleCloud(int2 p)
+{
+    if (any(p < RectMin) || any(p >= RectMax) || !IsCloud(p)) return false;
+    float depth = SceneTexturesStruct.CustomDepthTexture.Load(int3(p,0)).r;
+    return SceneTexturesStruct.SceneDepthTexture.Load(int3(p,0)).r <= depth + max(1e-8, depth * 0.002);
+}
+
+// Test a single step between two locally flat fills. Signed RGB contrast picks
+// one side of the boundary even when the two hues have similar luminance.
+float ColorStep(int2 p, int2 q, int2 axis)
+{
+    float3 a = Source.Load(int3(p,0)).rgb;
+    float3 b = Source.Load(int3(q,0)).rgb;
+    float3 scale = rcp(max(max(a,b), 1e-5));
+    float3 delta = (b-a)*scale;
+    float3 d = abs(delta);
+    float rise = d.r >= max(d.g,d.b) ? delta.r : (d.g >= d.b ? delta.g : delta.b);
+    if (rise <= 0.06 || !IsVisibleCloud(p-axis) || !IsVisibleCloud(q+axis)) return 0;
+    float3 variation = max(abs(Source.Load(int3(p-axis,0)).rgb-a),
+                           abs(Source.Load(int3(q+axis,0)).rgb-b))*scale;
+    return smoothstep(0.06,0.18,rise) *
+           (1-smoothstep(0.30,0.80,max3(variation.r,variation.g,variation.b)/rise));
 }
 
 void MainPS(noperspective float4 UV : TEXCOORD0, float4 position : SV_Position, out float4 result : SV_Target0)
@@ -35,10 +60,18 @@ void MainPS(noperspective float4 UV : TEXCOORD0, float4 position : SV_Position, 
         {
             int2 q=p+step*axis;
             if (any(q<RectMin) || any(q>=RectMax)) break;
-            if (!IsCloud(q) && SceneTexturesStruct.SceneDepthTexture.Load(int3(q,0)).r <= cloudZ+tolerance)
+            float sampleCoverage = saturate(reach-step+1);
+            if (!IsCloud(q))
             {
-                coverage=max(coverage,saturate(reach-step+1));
+                if (SceneTexturesStruct.SceneDepthTexture.Load(int3(q,0)).r <= cloudZ+tolerance)
+                    coverage=max(coverage,sampleCoverage);
                 break;
+            }
+            if (ColorEdgeOpacity > 0)
+            {
+                if (!IsVisibleCloud(q)) break;
+                float boundary = ColorStep(q-axis,q,axis);
+                coverage = max(coverage, sampleCoverage * ColorEdgeOpacity * boundary);
             }
         }
     }
