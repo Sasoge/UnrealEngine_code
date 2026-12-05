@@ -95,12 +95,14 @@ void Apply(bool bChinese)
         {TEXT("BlendWeight"), TEXT("效果强度"), TEXT("0 保留原画面；1 在盒体内部完整应用效果。")},
         // [DeferredToon] Keep new authoring controls bilingual.
         // [DeferredToon] Compact direct-highlight controls.
-        {TEXT("bEnableOutline"), TEXT("启用描边"), TEXT("在盒体着色后绘制深度轮廓和所选风格化层的边界。附加来源按需勾选，不检测任意材质底色纹理细节。")},
+        {TEXT("bEnableOutline"), TEXT("启用描边"), TEXT("在盒体着色后绘制深度轮廓和所选风格化层的边界。勾选基础色交界可以描出印刷文字和图案。")},
         {TEXT("OutlineColor"), TEXT("描边颜色"), TEXT("使用 TSR 时，遮罩经时域重建后在后处理末尾叠加显示线性墨色；完整覆盖处纯黑不再被曝光、泛光或色调映射抬亮。其他抗锯齿方式沿用旧合成路径。")},
-        {TEXT("AdditionalOutlineSources"), TEXT("附加描边来源"), TEXT("多选已有风格化层的边界；关闭、无数据或强度为零的层不产生描边。")},
+        {TEXT("AdditionalOutlineSources"), TEXT("附加描边来源"), TEXT("选择基础色或风格化着色层的交界。")},
         {TEXT("bStabilizeOutlines"), TEXT("稳定描边"), TEXT("主时域抗锯齿前的短历史重投影及邻域限制。关闭此项不会关闭主 TSR 的遮罩重建，也不会冻结持续变化的 AO 或倒影。")},
+        {TEXT("OutlineBaseColorWidth"), TEXT("基础色描边线宽"), TEXT("基础色交界的线宽，单位为显示像素。零关闭此来源。")},
+        {TEXT("OutlineBaseColorContrast"), TEXT("基础色色差阈值"), TEXT("提高阈值可忽略轻微磨损和底纹。")},
         {TEXT("OutlineTextureContrast"), TEXT("纹理边缘对比度"), TEXT("阴影纹理相邻 RGB 的相对差异阈值；提高以忽略细碎纹理。")},
-        {TEXT("OutlineWidth"), TEXT("线宽"), TEXT("目标线宽为 0～4 个显示像素。0 隐藏描边，小于 1 时按像素覆盖比例显示。")},
+        {TEXT("OutlineWidth"), TEXT("线宽"), TEXT("目标线宽为 0～4 个显示像素。基础色交界有独立线宽，小于 1 时按像素覆盖比例显示。")},
         {TEXT("OutlineOpacity"), TEXT("描边强度"), TEXT("0 关闭描边，1 完整应用；盒体羽化和混合强度仍会影响线条。")},
         {TEXT("bOutlineSilhouette"), TEXT("物体轮廓"), TEXT("沿深度不连续处的前景内侧绘制。不检测共面 Actor 编号或法线贴图细节。")},
         {TEXT("bOutlineDiffuseBands"), TEXT("明暗色块交界"), TEXT("比较实际直接漫反射档位标签；同配置档位合并，不描绘盒体边框。")},
@@ -236,6 +238,7 @@ void Apply(bool bChinese)
         {TEXT("Highlight"), TEXT("直接高光")}, {TEXT("ShadowTexture"), TEXT("阴影装饰纹理")},
         {TEXT("MaterialAO"), TEXT("材质 AO")}, {TEXT("RealtimeAO"), TEXT("实时 AO")},
         {TEXT("IndirectDiffuse"), TEXT("间接漫反射")}, {TEXT("Reflection"), TEXT("倒影分档")},
+        {TEXT("BaseColorBoundary"), TEXT("基础色交界")},
     };
     TranslateEnum(TEXT("/Script/Engine.EDeferredToonOutlineSource"), OutlineSources, bChinese);
     const FEnumText ReflectionStyles[] = {

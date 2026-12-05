@@ -72,6 +72,7 @@ enum class EDeferredToonOutlineSource : uint8
     RealtimeAO = 8 UMETA(DisplayName="Realtime AO"),
     IndirectDiffuse = 16 UMETA(DisplayName="Indirect Diffuse"),
     Reflection = 32 UMETA(DisplayName="Reflection Bands"),
+    BaseColorBoundary = 64 UMETA(DisplayName="Base Color Boundaries"),
 };
 
 // [DeferredToon] Stable serialized mode IDs. Mode 1 is a migration token only.
@@ -287,13 +288,13 @@ public:
     static constexpr int32 MaxLightBands = 8;
 
     // Post-lighting outline: all old assets retain the disabled default.
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Enable Outline", EditCondition="OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade || OutputMode == EDeferredToonVolumeOutputMode::ToonRecompose", EditConditionHides, ToolTip="Outline visible geometry and selected stylized layer boundaries after volume shading. Additional sources are optional; arbitrary base-color texture detail is not detected."))
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Enable Outline", EditCondition="OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade || OutputMode == EDeferredToonVolumeOutputMode::ToonRecompose", EditConditionHides, ToolTip="Outline visible geometry and selected stylized layer boundaries after volume shading. Enable Base Color Boundaries to outline printed material details."))
     bool bEnableOutline = false;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Outline Color", HideAlphaChannel, EditCondition="bEnableOutline", EditConditionHides, ToolTip="With TSR, display-linear ink is composed after post processing using temporally reconstructed coverage. Black stays black at full coverage. Other AA methods retain the pre-tonemap path."))
     FLinearColor OutlineColor = FLinearColor(0.015f, 0.01f, 0.008f, 1.0f);
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Line Width", ClampMin="0.0", ClampMax="4.0", UIMin="0.0", UIMax="4.0", Delta="0.05", EditCondition="bEnableOutline", EditConditionHides, ToolTip="Target width in display pixels (0-4). Zero hides the outline. Fractional widths use partial pixel coverage."))
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Line Width", ClampMin="0.0", ClampMax="4.0", UIMin="0.0", UIMax="4.0", Delta="0.05", EditCondition="bEnableOutline", EditConditionHides, ToolTip="Target width in display pixels (0-4). Base color boundaries have a separate width. Fractional widths use partial pixel coverage."))
     float OutlineWidth = 2.0f;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Outline Opacity", ClampMin="0.0", ClampMax="1.0", EditCondition="bEnableOutline", EditConditionHides))
@@ -305,7 +306,7 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Diffuse Band Boundaries", EditCondition="bEnableOutline", EditConditionHides, ToolTip="Compare actual diffuse region labels. Identical mapping configurations share a label. Box boundaries are excluded."))
     bool bOutlineDiffuseBands = true;
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Additional Boundaries", Bitmask, BitmaskEnum="/Script/Engine.EDeferredToonOutlineSource", EditCondition="bEnableOutline", EditConditionHides, ToolTip="Independently enable boundaries from already styled layers. Inactive, missing or zero-strength layers do not contribute."))
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Additional Boundaries", Bitmask, BitmaskEnum="/Script/Engine.EDeferredToonOutlineSource", EditCondition="bEnableOutline", EditConditionHides, ToolTip="Select boundaries from base color or styled layers. Inactive, missing or zero-strength layers do not contribute."))
     int32 AdditionalOutlineSources = 0;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Stabilize Outlines", EditCondition="bEnableOutline", EditConditionHides, ToolTip="Reproject and clamp short outline coverage history before the main temporal upscaler. Disabling this does not disable TSR reconstruction. Does not freeze changing AO or reflections."))
@@ -313,6 +314,12 @@ public:
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", AdvancedDisplay, meta=(DisplayName="Texture Edge Contrast", ClampMin="0.01", ClampMax="1.0", EditCondition="bEnableOutline", EditConditionHides, ToolTip="Relative RGB contrast required between mapped shadow-texture samples. Higher values suppress small texture detail."))
     float OutlineTextureContrast = 0.15f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Base Color Edge Width", ClampMin="0.0", ClampMax="4.0", EditCondition="bEnableOutline", EditConditionHides))
+    float OutlineBaseColorWidth = 0.5f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Base Color Edge Contrast", ClampMin="0.01", ClampMax="1.0", EditCondition="bEnableOutline", EditConditionHides))
+    float OutlineBaseColorContrast = 0.2f;
 
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetAdditionalOutlineSources(int32 Sources);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetStabilizeOutlines(bool bStabilize);

@@ -231,7 +231,7 @@ void UDeferredToonVolumeComponent::OnUnregister()
 #define DTOON_SET(Member, Value, Changed) do { if (AreDynamicDataChangesAllowed() && Member != (Value)) { Member = (Value); Changed; } } while (false)
 void UDeferredToonVolumeComponent::SetAdditionalOutlineSources(int32 Sources)
 {
-    if (AreDynamicDataChangesAllowed()) { AdditionalOutlineSources = Sources & 63; MarkRenderStateDirty(); }
+    if (AreDynamicDataChangesAllowed()) { AdditionalOutlineSources = Sources & 127; MarkRenderStateDirty(); }
 }
 void UDeferredToonVolumeComponent::SetStabilizeOutlines(bool bStabilize)
 {

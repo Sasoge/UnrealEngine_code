@@ -967,7 +967,7 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
         const uint32 Debug = ResolveDebugView(*Volume, Preview);
         if (IsDeferredToonOutlineDebug(Debug)) { OutlineDebug = Debug; }
         else if (Debug != 0u) { bOtherDebug = true; }
-        bOutlineLayers |= Volume->AdditionalOutlineSources != 0u || (Debug >= 59u && Debug <= 64u);
+        bOutlineLayers |= (Volume->AdditionalOutlineSources & 63u) != 0u || (Debug >= 59u && Debug <= 64u);
         bOutlineNeeded |= Volume->bEnableOutline && Volume->OutlineOpacity > 0.0f
             && Volume->BlendWeight > 0.0f && (Volume->bOutlineSilhouette || Volume->bOutlineDiffuseBands || Volume->AdditionalOutlineSources != 0u);
     }

@@ -143,7 +143,7 @@ float ShadowFillBoundary(float3 Base, float3 Fill, float2 NeighborUV, float2 Beh
         * (1.0f - smoothstep(0.25f, 0.55f, max3(Variation.r, Variation.g, Variation.b) / SignedContrast));
 }
 
-float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, float4 Extra)
+float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, float4 Extra, float2 BaseColorStyle)
 {
     float CenterDepth = InverseDepth(UV);
     if (CenterFeature.a < 0.5 || CenterDepth <= 0.0) { return 0.0; }
@@ -168,7 +168,9 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
     float4 CenterLayers = HasLayers ? OutlineLayersTexture.SampleLevel(GlobalPointClampedSampler, UV, 0) : -1.0;
     float4 CenterTexture = HasLayers ? OutlineTextureAndReflection.SampleLevel(GlobalPointClampedSampler, UV, 0) : -1.0;
     const bool ShadowFill = Style.w > 0.0f && (CenterFeature.a == 1.125f || CenterFeature.a == 1.375f);
-    float3 CenterBase = ShadowFill ? SceneTexturesStruct.GBufferCTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rgb : 0;
+    // Width is split between both sides of the printed edge, in display pixels.
+    float BaseHalfWidth = !FarContour && (OutlineDebugView < 59u || OutlineDebugView > 64u) ? BaseColorStyle.x * 0.5 : 0.0;
+    float3 CenterBase = (ShadowFill || BaseHalfWidth > 0.0) ? SceneTexturesStruct.GBufferCTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rgb : 0;
     float3 CenterFill = ShadowFill ? SceneColorTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rgb : 0;
     // Point samples on the render grid; fractional coverage handles display-pixel
     // widths below a render pixel.
@@ -183,7 +185,8 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
         [loop] for (int Radius = 1; Radius <= 4; ++Radius)
         {
             float2 Coverage = saturate(EdgeWidths / DisplayStep - float(Radius - 1));
-            if (max(Coverage.x, Coverage.y) <= 0.0) { break; }
+            float BaseCoverage = saturate(BaseHalfWidth / DisplayStep - float(Radius - 1));
+            if (max3(Coverage.x, Coverage.y, BaseCoverage) <= 0.0) { break; }
             float2 NeighborUV = UV + Axis * float(Radius) * Input_ExtentInverse;
             float2 OppositeUV = UV - Axis * float(Radius) * Input_ExtentInverse;
             if (!Inside(NeighborUV)) { continue; } // Do not frame the viewport.
@@ -207,10 +210,16 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
                 }
                 if (DrawDepth) { Result.x = max(Result.x, Boundary * Coverage.x); }
             }
-            if (Coverage.y > 0.0 && Boundary <= 0.0 && NeighborDepth > 0.0)
+            if (max(Coverage.y, BaseCoverage) > 0.0 && Boundary <= 0.0 && NeighborDepth > 0.0)
             {
                 float4 NeighborFeature = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0);
                 bool SameOwner = NeighborFeature.g == CenterFeature.g;
+                if (BaseCoverage > 0.0 && SameOwner && NeighborFeature.a > 0.5 && NeighborFeature.r >= 0.0)
+                {
+                    float3 NeighborBase = SceneTexturesStruct.GBufferCTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0).rgb;
+                    float Contrast = length(NeighborBase - CenterBase) / max(max(length(CenterBase), length(NeighborBase)), 0.05);
+                    Result.z = max(Result.z, BaseCoverage * smoothstep(0.8 * BaseColorStyle.y, BaseColorStyle.y, Contrast));
+                }
                 bool DifferentRegion = CenterFeature.r > 0.0 && NeighborFeature.r > 0.0 && NeighborFeature.r != CenterFeature.r;
                 // Draw on the darker side. Require a second pixel of the same
                 // fill behind it so isolated dark samples do not acquire ink.
@@ -355,15 +364,17 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
     bool HasOwner = Owner > 0u && Owner <= OutlineStyleCount && Feature.a > 0.5;
     float4 Color = 0.0;
     float4 Style = 0.0, Sources = 0.0, Extra = 0.0;
+    float2 BaseColorStyle = 0.0;
     if (HasOwner)
     {
-        Color = OutlineStyleBuffer[(Owner - 1u) * 4u];
-        Style = OutlineStyleBuffer[(Owner - 1u) * 4u + 1u];
-        Sources = OutlineStyleBuffer[(Owner - 1u) * 4u + 2u];
-        Extra = OutlineStyleBuffer[(Owner - 1u) * 4u + 3u];
+        Color = OutlineStyleBuffer[(Owner - 1u) * 5u];
+        Style = OutlineStyleBuffer[(Owner - 1u) * 5u + 1u];
+        Sources = OutlineStyleBuffer[(Owner - 1u) * 5u + 2u];
+        Extra = OutlineStyleBuffer[(Owner - 1u) * 5u + 3u];
+        BaseColorStyle = OutlineStyleBuffer[(Owner - 1u) * 5u + 4u].xy;
     }
 #if OUTLINE_STAGE == 0
-    float3 Mask = HasOwner && Color.a > 0.0 && Style.x > 0.0 ? Edges(UV, Feature, Style, Sources, Extra) : float3(0,0,0);
+    float3 Mask = HasOwner && Color.a > 0.0 && max(Style.x, BaseColorStyle.x) > 0.0 ? Edges(UV, Feature, Style, Sources, Extra, BaseColorStyle) : float3(0,0,0);
     OutColor = float4(Mask,0);
 #elif OUTLINE_STAGE == 1
     float3 P = Position(UV);

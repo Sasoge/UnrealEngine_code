@@ -140,6 +140,8 @@ FScreenPassTextureSlice AddDeferredToonOutlinePasses(
         Styles.Add(FVector4f(float((Sources & 1u) != 0), float((Sources & 2u) != 0), float((Sources & 4u) != 0), float((Sources & 8u) != 0)));
         Styles.Add(FVector4f(float((Sources & 16u) != 0), float((Sources & 32u) != 0),
             Volume ? Volume->OutlineTextureContrast : 0.15f, Volume && Volume->bStabilizeOutlines ? 1.0f : 0.0f));
+        Styles.Add(FVector4f((Sources & 64u) && Volume ? Volume->OutlineBaseColorWidth : 0.0f,
+            Volume ? Volume->OutlineBaseColorContrast : 0.2f, 0.0f, 0.0f));
         if (Volume)
         {
             SettingsHash = HashCombineFast(SettingsHash, GetTypeHash(Volume->GetStableSortPath()));
