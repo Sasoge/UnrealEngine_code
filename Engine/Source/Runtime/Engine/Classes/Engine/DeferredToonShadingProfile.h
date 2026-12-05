@@ -44,6 +44,9 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Base Color Edge Contrast", ClampMin="0.01", ClampMax="1.0", EditCondition="bEnableOutline", EditConditionHides))
     float OutlineBaseColorContrast = 0.2f;
 
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Base Color Ink Strength", ClampMin="0.0", ClampMax="4.0", Delta="0.05", EditCondition="bEnableOutline", EditConditionHides, ToolTip="At 1 use the original coverage. Higher values concentrate ink on the darker side of printed edges without increasing their sampling radius."))
+    float OutlineBaseColorInkStrength = 1.0f;
+
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", AdvancedDisplay, meta=(DisplayName="Depth Tolerance", ClampMin="0.001", ClampMax="0.2", EditCondition="bEnableOutline", EditConditionHides, ToolTip="Relative inverse-depth discontinuity after continuous slope compensation. Increase to reject small depth differences."))
     float OutlineDepthThreshold = 0.02f;
 

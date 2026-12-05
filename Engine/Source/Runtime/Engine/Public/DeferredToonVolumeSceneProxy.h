@@ -74,6 +74,8 @@ public:
     float OutlineBaseColorWidth = 0.5f;
 
     float OutlineBaseColorContrast = 0.2f;
+
+    float OutlineBaseColorInkStrength = 1.0f;
     FLinearColor OutlineColor = FLinearColor(0.015f, 0.01f, 0.008f, 1.0f);
     float OutlineWidth = 2.0f;
     float OutlineOpacity = 1.0f;

@@ -321,6 +321,9 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Base Color Edge Contrast", ClampMin="0.01", ClampMax="1.0", EditCondition="bEnableOutline", EditConditionHides))
     float OutlineBaseColorContrast = 0.2f;
 
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Base Color Ink Strength", ClampMin="0.0", ClampMax="4.0", Delta="0.05", EditCondition="bEnableOutline", EditConditionHides, ToolTip="At 1 use the original coverage. Higher values concentrate ink on the darker side of printed edges without increasing their sampling radius."))
+    float OutlineBaseColorInkStrength = 1.0f;
+
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetAdditionalOutlineSources(int32 Sources);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetStabilizeOutlines(bool bStabilize);
 

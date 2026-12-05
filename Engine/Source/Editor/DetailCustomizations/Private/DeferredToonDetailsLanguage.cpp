@@ -100,6 +100,7 @@ void Apply(bool bChinese)
         {TEXT("AdditionalOutlineSources"), TEXT("附加描边来源"), TEXT("选择基础色或风格化着色层的交界。")},
         {TEXT("bStabilizeOutlines"), TEXT("稳定描边"), TEXT("主时域抗锯齿前的短历史重投影及邻域限制。关闭此项不会关闭主 TSR 的遮罩重建，也不会冻结持续变化的 AO 或倒影。")},
         {TEXT("OutlineBaseColorWidth"), TEXT("基础色描边线宽"), TEXT("基础色交界的线宽，单位为显示像素。零关闭此来源。")},
+        {TEXT("OutlineBaseColorInkStrength"), TEXT("基础色墨色强度"), TEXT("1 保持原覆盖。提高时墨色集中在交界较暗的一侧，线宽继续控制采样半径。")},
         {TEXT("OutlineBaseColorContrast"), TEXT("基础色色差阈值"), TEXT("提高阈值可忽略轻微磨损和底纹。")},
         {TEXT("OutlineTextureContrast"), TEXT("纹理边缘对比度"), TEXT("阴影纹理相邻 RGB 的相对差异阈值；提高以忽略细碎纹理。")},
         {TEXT("OutlineWidth"), TEXT("线宽"), TEXT("目标线宽为 0～4 个显示像素。基础色交界有独立线宽，小于 1 时按像素覆盖比例显示。")},

@@ -143,7 +143,7 @@ float ShadowFillBoundary(float3 Base, float3 Fill, float2 NeighborUV, float2 Beh
         * (1.0f - smoothstep(0.25f, 0.55f, max3(Variation.r, Variation.g, Variation.b) / SignedContrast));
 }
 
-float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, float4 Extra, float2 BaseColorStyle)
+float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, float4 Extra, float3 BaseColorStyle)
 {
     float CenterDepth = InverseDepth(UV);
     if (CenterFeature.a < 0.5 || CenterDepth <= 0.0) { return 0.0; }
@@ -169,7 +169,7 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
     float4 CenterTexture = HasLayers ? OutlineTextureAndReflection.SampleLevel(GlobalPointClampedSampler, UV, 0) : -1.0;
     const bool ShadowFill = Style.w > 0.0f && (CenterFeature.a == 1.125f || CenterFeature.a == 1.375f);
     // Width is split between both sides of the printed edge, in display pixels.
-    float BaseHalfWidth = !FarContour && (OutlineDebugView < 59u || OutlineDebugView > 64u) ? BaseColorStyle.x * 0.5 : 0.0;
+    float BaseHalfWidth = BaseColorStyle.z > 0.0 && !FarContour && (OutlineDebugView < 59u || OutlineDebugView > 64u) ? BaseColorStyle.x * 0.5 : 0.0;
     float3 CenterBase = (ShadowFill || BaseHalfWidth > 0.0) ? SceneTexturesStruct.GBufferCTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rgb : 0;
     float3 CenterFill = ShadowFill ? SceneColorTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rgb : 0;
     // Point samples on the render grid; fractional coverage handles display-pixel
@@ -218,7 +218,17 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
                 {
                     float3 NeighborBase = SceneTexturesStruct.GBufferCTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0).rgb;
                     float Contrast = length(NeighborBase - CenterBase) / max(max(length(CenterBase), length(NeighborBase)), 0.05);
-                    Result.z = max(Result.z, BaseCoverage * smoothstep(0.8 * BaseColorStyle.y, BaseColorStyle.y, Contrast));
+                    float Edge = smoothstep(0.8 * BaseColorStyle.y, BaseColorStyle.y, Contrast);
+                    float InkGain = BaseColorStyle.z;
+                    if (InkGain > 1.0)
+                    {
+                        // Keep the light-side fringe fine as the dark side gains a stronger core.
+                        // Similar-luminance hues share the gain continuously across the boundary.
+                        float3 Delta = NeighborBase - CenterBase;
+                        float Side = dot(Delta, float3(0.2126, 0.7152, 0.0722)) / max(length(Delta), 1e-5);
+                        InkGain = lerp(rcp(InkGain), InkGain, smoothstep(-0.15, 0.15, Side));
+                    }
+                    Result.z = max(Result.z, saturate(BaseCoverage * InkGain) * Edge);
                 }
                 bool DifferentRegion = CenterFeature.r > 0.0 && NeighborFeature.r > 0.0 && NeighborFeature.r != CenterFeature.r;
                 // Draw on the darker side. Require a second pixel of the same
@@ -364,14 +374,14 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
     bool HasOwner = Owner > 0u && Owner <= OutlineStyleCount && Feature.a > 0.5;
     float4 Color = 0.0;
     float4 Style = 0.0, Sources = 0.0, Extra = 0.0;
-    float2 BaseColorStyle = 0.0;
+    float3 BaseColorStyle = 0.0;
     if (HasOwner)
     {
         Color = OutlineStyleBuffer[(Owner - 1u) * 5u];
         Style = OutlineStyleBuffer[(Owner - 1u) * 5u + 1u];
         Sources = OutlineStyleBuffer[(Owner - 1u) * 5u + 2u];
         Extra = OutlineStyleBuffer[(Owner - 1u) * 5u + 3u];
-        BaseColorStyle = OutlineStyleBuffer[(Owner - 1u) * 5u + 4u].xy;
+        BaseColorStyle = OutlineStyleBuffer[(Owner - 1u) * 5u + 4u].xyz;
     }
 #if OUTLINE_STAGE == 0
     float3 Mask = HasOwner && Color.a > 0.0 && max(Style.x, BaseColorStyle.x) > 0.0 ? Edges(UV, Feature, Style, Sources, Extra, BaseColorStyle) : float3(0,0,0);
