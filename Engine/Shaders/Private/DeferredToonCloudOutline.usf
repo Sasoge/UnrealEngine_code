@@ -129,5 +129,8 @@ void MainPS(noperspective float4 UV : TEXCOORD0, float4 position : SV_Position, 
         ink += ink * (1-ink) * saturate(2*halfWidth/footprint);
         coverage = max(coverage,ink*strength*ColorEdgeOpacity);
     }
+    // Increase ink in established line cores before HDR display mapping.
+    // Keep the low-coverage fringe for antialiasing at the original width.
+    coverage += 0.65 * smoothstep(0.08, 0.45, coverage) * coverage * (1.0 - coverage);
     result.rgb *= 1-coverage;
 }
