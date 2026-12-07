@@ -459,6 +459,96 @@ float SelectDeferredToonChannel(float4 Value, uint Channel)
 	}
 }
 
+// Smooth the sampled response before choosing a light band. Only fit a local
+// ramp close to an authored threshold, on gently varying, illuminated surfaces.
+#define TOON_RECONSTRUCT_DIFFUSE_BANDS 1
+struct FToonBandEdge
+{
+    uint Selected;
+    uint Other;
+    float OtherCoverage;
+    float OutlineDistance;
+};
+
+FToonBandEdge ResolveDiffuseBandEdge(float2 UV, float Depth, float Response, float Shadow, uint Tier)
+{
+    FToonBandEdge Edge;
+    Edge.Selected = SelectDeferredToonLightBand(Response, Shadow);
+    Edge.Other = Edge.Selected;
+    Edge.OtherCoverage = 0;
+    Edge.OutlineDistance = -1;
+#if TOON_RECONSTRUCT_DIFFUSE_BANDS
+    if (Tier > 1u || LightBandCount < 2u || (OutputMode != 3u && OutputMode != 4u)
+        || Response <= 0 || Shadow >= ToonShadowThreshold) { return Edge; }
+    uint Upper = max(1u, Edge.Selected);
+    if (Edge.Selected > 0u && Edge.Selected + 1u < LightBandCount)
+    {
+        float LowerGap = Response - TOON_VECTOR(LightBandParams, Edge.Selected).x;
+        float UpperGap = TOON_VECTOR(LightBandParams, Edge.Selected + 1u).x - Response;
+        if (UpperGap < LowerGap) { Upper++; }
+    }
+    float Threshold = TOON_VECTOR(LightBandParams, Upper).x;
+    if (Threshold <= 0 || abs(Response - Threshold) > Response * 0.125
+        || (Upper > 1u && Threshold == TOON_VECTOR(LightBandParams, Upper - 1u).x)
+        || (Upper + 1u < LightBandCount && Threshold == TOON_VECTOR(LightBandParams, Upper + 1u).x)) { return Edge; }
+
+    // Symmetric taps preserve a linear ramp. Reject a footprint that crosses
+    // geometry, a large lighting jump, or another authored band boundary.
+    const float Radius = 3.0;
+    const float2 Axis[4] = { float2(-1,0), float2(1,0), float2(0,-1), float2(0,1) };
+    float4 Taps;
+    [unroll] for (uint I = 0; I < 4; ++I)
+    {
+        float2 TapUV = UV + Radius * Axis[I] * Input_ExtentInverse;
+        if (any(TapUV < Input_UVViewportBilinearMin) || any(TapUV > Input_UVViewportBilinearMax)) { return Edge; }
+        float Z = SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler, TapUV, 0).r;
+        float R = EffectiveLightBufferTexture.SampleLevel(GlobalPointClampedSampler, TapUV, 0).a * PrimaryView.OneOverPreExposure;
+        float TapShadow = SceneTexturesStruct.LightingBufferTexture.SampleLevel(GlobalPointClampedSampler, TapUV, 0).a;
+        if (Z <= 0 || abs(ConvertFromDeviceZ(Z) - Depth) > max(1.0, Depth * 0.02)
+            || abs(R - Response) > Response * 0.25 || TapShadow >= ToonShadowThreshold) { return Edge; }
+        Taps[I] = R;
+    }
+    float2 Gradient = float2(Taps.y - Taps.x, Taps.w - Taps.z) / (2.0 * Radius);
+    float Span = abs(Gradient.x) + abs(Gradient.y);
+    if (Span < max(1e-7, Response * 1e-6)) { return Edge; }
+    float Offset = (dot(Taps, 0.2.xxxx) + 0.2 * Response) - Threshold;
+    float Distance = abs(Offset) / length(Gradient);
+    if (Distance > 4.0) { return Edge; }
+    if ((Upper > 1u && Threshold + Offset - 0.5 * Span < TOON_VECTOR(LightBandParams, Upper - 1u).x)
+        || (Upper + 1u < LightBandCount && Threshold + Offset + 0.5 * Span >= TOON_VECTOR(LightBandParams, Upper + 1u).x)) { return Edge; }
+
+    Edge.Selected = Offset >= 0 ? Upper : Upper - 1u;
+    Edge.Other = Offset >= 0 ? Upper - 1u : Upper;
+    Edge.OtherCoverage = saturate(0.5 - abs(Offset) / Span);
+    if (TOON_SCALAR(OutlineRegionLabels, Upper) != TOON_SCALAR(OutlineRegionLabels, Upper - 1u))
+    {
+        Edge.OutlineDistance = Distance;
+    }
+#endif
+    return Edge;
+}
+
+float3 PaletteBandColor(uint Band, float4 VolumeColor, float4 ShadowTexel)
+{
+    float Mapping = saturate(TOON_VECTOR(LightBandParams, Band).z);
+    float3 Color = max(TOON_VECTOR(LightBandColors, Band).rgb, 0);
+    if (bShadowColorVolumeValid != 0u)
+    {
+        Color = lerp(Color, max(VolumeColor.rgb, 0), saturate(ShadowColorVolumeWeight) * Mapping);
+    }
+    return lerp(Color, max(ShadowTexel.rgb, 0), saturate(ShadowTextureWeight) * saturate(ShadowTexel.a) * Mapping);
+}
+
+float3 GradeDiffuseBand(bool Lit, float3 Color, float Replace, float Level, float3 Native, float3 Material, float3 Incident)
+{
+    if (OutputMode == 4u && Lit)
+    {
+        float Peak = max3(Incident.r, Incident.g, Incident.b);
+        return Material * Color * (Incident / max(Peak, 1e-20f)) * Level * PrimaryView.PreExposure;
+    }
+    return Color * lerp(Native, Material, OutputMode == 3u ? 1.0f : saturate(Replace)) * PrimaryView.PreExposure;
+}
+
 // [DeferredToon] Resolve one semantic layer against the current scene inputs.
 // The evaluator owns source decoding; the box pass only consumes semantic data.
 // [DeferredToon] One semantic interface over the existing provider RTs. Never multiply
@@ -941,7 +1031,8 @@ void EvaluateToonVolume(
     // leave the running color and outline owner untouched.
     [branch] if (Weight <= 0.0f) { return; }
 #endif
-    const uint SelectedLightBand = SelectDeferredToonLightBand(EffectiveLight.a, ShadowChannelMask);
+    const FToonBandEdge BandEdge = ResolveDiffuseBandEdge(UV, SceneDepth, EffectiveLight.a, ShadowChannelMask, DetailTier);
+    const uint SelectedLightBand = BandEdge.Selected;
     const float ShadowMapping = LightBandCount > 0u ? saturate(TOON_VECTOR(LightBandParams, SelectedLightBand).z) : ToonBinaryShadowMask;
     const bool HasShadowPaint = (OutputMode == 3u || OutputMode == 4u) && bShadowTextureValid != 0u
         && !Simplified && ShadowTextureWeight > 0.0f && ShadowTexel.a > 0.001f && ShadowMapping > 0.001f;
@@ -967,15 +1058,8 @@ void EvaluateToonVolume(
     float3 MappedBandColor = lerp(max(ToonLitColor.rgb, 0.0f), AuthoredShadowColor, ToonBinaryShadowMask);
     if (LightBandCount > 0u)
     {
-        const float MappingWeight = ShadowMapping;
         MappedBandColorWeight = TOON_VECTOR(LightBandParams, SelectedLightBand).w;
-        MappedBandColor = max(TOON_VECTOR(LightBandColors, SelectedLightBand).rgb, 0.0f);
-        if (bShadowColorVolumeValid != 0u)
-        {
-            MappedBandColor = lerp(MappedBandColor, max(VolumeColor.rgb, 0.0f), saturate(ShadowColorVolumeWeight) * MappingWeight);
-        }
-        MappedBandColor = lerp(MappedBandColor, max(ShadowTexel.rgb, 0.0f),
-            saturate(ShadowTextureWeight) * saturate(ShadowTexel.a) * MappingWeight);
+        MappedBandColor = PaletteBandColor(SelectedLightBand, VolumeColor, ShadowTexel);
     }
 
 	if (DebugView == 1)
@@ -1195,8 +1279,10 @@ void EvaluateToonVolume(
     }
     else if (DebugView == 24)
     {
-        // [DeferredToon] Data level is discrete, display still passes through the tonemapper.
-        OutColor = float4(SelectedLightBandValue.xxx * PrimaryView.PreExposure, 1.0f);
+        // Use the same subpixel coverage as the diffuse fill.
+        float Level = SelectedLightBandValue;
+        if (BandEdge.OtherCoverage > 0) { Level = lerp(Level, TOON_VECTOR(LightBandParams, BandEdge.Other).y, BandEdge.OtherCoverage); }
+        OutColor = float4(Level.xxx * PrimaryView.PreExposure, 1.0f);
     }
 	else
 	{
@@ -1216,17 +1302,15 @@ void EvaluateToonVolume(
         }
         // All three distance tiers use the palette resolved above, including its
         // artistic shadow override, band thresholds and volume-color mapping.
-        float Replace = OutputMode == 3u ? 1.0f : saturate(MappedBandColorWeight);
-        float3 GradedDirect = MappedBandColor * lerp(NativeDirect, Material, Replace) * PrimaryView.PreExposure;
-        // Hue comes from the band-weighted light mixture; surface brightness
-        // follows the independently selected diffuse band.
         const bool LitBand = LightBandCount > 0u ? SelectedLightBand > 0u : ToonBinaryShadowMask < 0.5f;
-        if (OutputMode == 4u && LitBand)
+        float3 Incident = max(ShadowAndLight.gba, 0);
+        float3 GradedDirect = GradeDiffuseBand(LitBand, MappedBandColor, MappedBandColorWeight, SelectedLightBandValue, NativeDirect, Material, Incident);
+        if (BandEdge.OtherCoverage > 0)
         {
-            float3 Incident = max(ShadowAndLight.gba, 0.0f);
-            float Peak = max3(Incident.r, Incident.g, Incident.b);
-            float3 LightTint = Peak > 0.0f ? Incident / max(Peak, 1e-20f) : 0.0f;
-            GradedDirect = Material * MappedBandColor * LightTint * SelectedLightBandValue * PrimaryView.PreExposure;
+            float4 OtherParams = TOON_VECTOR(LightBandParams, BandEdge.Other);
+            float3 OtherColor = PaletteBandColor(BandEdge.Other, VolumeColor, ShadowTexel);
+            float3 OtherDirect = GradeDiffuseBand(BandEdge.Other > 0u, OtherColor, OtherParams.w, OtherParams.y, NativeDirect, Material, Incident);
+            GradedDirect = lerp(GradedDirect, OtherDirect, BandEdge.OtherCoverage);
         }
         if (OutputMode == 4u && bAdjustEmissive && GBufferData.ShadingModelID == SHADINGMODELID_UNLIT)
         {
@@ -1394,7 +1478,11 @@ void EvaluateToonVolume(
             // the middle tier. One exact fractional bit marks a visible shadow band.
             const bool Cluster = bValidEmissive && IsToonOutlineCluster(EmissiveSample.a);
             const bool ShadowFill = ValidBand && DetailTier <= 1 && !Cluster && ToonBinaryShadowMask > 0.5f;
-            OutOutlineFeatures = float4(BandLabel,
+            // Positive labels are integers 1..8. Their fractional part stores
+            // distance in render pixels when a continuous crossing is available.
+            float PackedLabel = BandLabel;
+            if (BandLabel > 0 && BandEdge.OutlineDistance >= 0) { PackedLabel += (1.0 + BandEdge.OutlineDistance) / 8.0; }
+            OutOutlineFeatures = float4(PackedLabel,
                 OutlineOwnerIndex, Weight, ValidSurface && !Silhouette && !(FarContour && FarImagePreview != 0) ? (Cluster ? 2.0f : 1.0f)
                     + (Simplified && DetailTier == 1 ? 0.25f : 0.0f) + (ShadowFill ? 0.125f : 0.0f) : 0.0f);
 #if TOON_OUTLINE_LAYERS

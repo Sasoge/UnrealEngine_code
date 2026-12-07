@@ -34,7 +34,7 @@ def selector():
             assert line == 'for (uint Index = 1; Index < min(LightBandCount, 8); ++Index)'
             line='for Index in range(1, min(LightBandCount, 8)):'
         lines.append('    '*indent + line)
-    namespace = {}
+    namespace = {"TOON_VECTOR": lambda values, index: values[index]}
     exec('\n'.join(lines), namespace)
     return namespace['select']
 

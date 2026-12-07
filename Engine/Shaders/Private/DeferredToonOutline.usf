@@ -47,7 +47,7 @@ float DifferentBand(float A, float B) { return A >= 0.0 && B >= 0.0 && abs(A-B) 
 
 float OutlineRegionLabel(float Feature)
 {
-    return Feature < 0.0 ? -floor(-Feature + 0.5) : Feature;
+    return Feature < 0.0 ? -floor(-Feature + 0.5) : floor(Feature);
 }
 
 float ExtraBoundary(float4 A, float4 B, float4 T, float4 U, float4 Sources, float4 Extra)
@@ -116,6 +116,8 @@ float MagnifiedTextureBoundary(float2 UV, float4 Feature, float3 Center, float3 
     float3 InnerHigh = OutlineTextureAndReflection.SampleLevel(GlobalPointClampedSampler, UV + Inner, 0).rgb;
     float4 LowFeature = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, UV - Offset, 0);
     float4 HighFeature = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, UV + Offset, 0);
+    if (LowFeature.r > 0) { LowFeature.r = floor(LowFeature.r); }
+    if (HighFeature.r > 0) { HighFeature.r = floor(HighFeature.r); }
     if (any(LowFeature.rga != Feature.rga) || any(HighFeature.rga != Feature.rga)
         || any(InnerLow < 0.0) || any(InnerHigh < 0.0)) { return 0.0; }
     float Variation = max(length(InnerLow - Low), length(InnerHigh - High)) / Contrast;
@@ -145,6 +147,8 @@ float ShadowFillBoundary(float3 Base, float3 Fill, float2 NeighborUV, float2 Beh
 
 float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, float4 Extra, float3 BaseColorStyle)
 {
+    float BandDistance = frac(max(CenterFeature.r, 0.0)) * 8.0 - 1.0;
+    if (CenterFeature.r > 0) { CenterFeature.r = floor(CenterFeature.r); }
     float CenterDepth = InverseDepth(UV);
     if (CenterFeature.a < 0.5 || CenterDepth <= 0.0) { return 0.0; }
     // CenterDepth is reciprocal view-space Z. Scale the authored width with
@@ -213,6 +217,8 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
             if (max(Coverage.y, BaseCoverage) > 0.0 && Boundary <= 0.0 && NeighborDepth > 0.0)
             {
                 float4 NeighborFeature = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0);
+                bool NeighborHasDistance = NeighborFeature.r > 0 && frac(NeighborFeature.r) > 0;
+                if (NeighborFeature.r > 0) { NeighborFeature.r = floor(NeighborFeature.r); }
                 bool SameOwner = NeighborFeature.g == CenterFeature.g;
                 if (BaseCoverage > 0.0 && SameOwner && NeighborFeature.a > 0.5 && NeighborFeature.r >= 0.0)
                 {
@@ -246,7 +252,13 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
                 }
                 if (NeighborFeature.a > 0.5 && SameOwner && DifferentRegion)
                 {
-                    Result.y = max(Result.y, Coverage.y);
+                    float Ink = Coverage.y;
+                    float HalfWidth = EdgeWidths.y * min(RenderToDisplayScale.x, RenderToDisplayScale.y);
+                    if (BandDistance >= 0 && NeighborHasDistance && HalfWidth <= 3.5)
+                    {
+                        Ink = min(2.0 * HalfWidth, saturate(HalfWidth + 0.5 - BandDistance));
+                    }
+                    Result.y = max(Result.y, Ink);
                 }
                 if (ShadowFill && SameOwner && NeighborFeature.r == CenterFeature.r && NeighborFeature.a == CenterFeature.a && HasOpposite)
                 {
