@@ -85,7 +85,7 @@ void MainPS(noperspective float4 UV : TEXCOORD0,float4 pos : SV_Position,out flo
         {
             float4 n=Layers.Load(int3(q,0)), u=TextureGuide.Load(int3(q,0));
             found=found || ((sources&4u) && LayerRise(l.r,n.r))
-                || ((sources&8u) && LayerRise(l.g,n.g)) || ((sources&16u) && LayerRise(l.b,n.b))
+                || ((sources&8u) && LayerRise(floor(l.g),floor(n.g))) || ((sources&16u) && LayerRise(l.b,n.b))
                 || ((sources&32u) && LayerRise(l.a,n.a)) || ((sources&64u) && LayerRise(t.a,u.a))
                 || ((sources&128u) && ShadowPaintRise(t.rgb,u.rgb));
         }

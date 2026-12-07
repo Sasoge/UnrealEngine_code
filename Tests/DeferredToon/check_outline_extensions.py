@@ -13,6 +13,7 @@ def layers(p):
     assert all(v>50 for v in counts.values()), counts
     for n in ['highlight-zero','highlight-native','texture-zero','material-zero','ao-zero','indirect-zero','indirect-equal','reflection-zero','reflection-native','sources-off']:
         assert not mask(n).any(),('Inactive layer produced lines',n)
+    assert np.array_equal(a('material'), a('material-native-highlight')), 'Specular edges changed material AO ink'
     changed=abs(a('normal-on')-a('normal-off')).max(2)>1
     support=np.asarray(Image.fromarray(mask('combined')).filter(ImageFilter.MaxFilter(3)))
     # Native sky integration can change a few pixels between captures. The pure

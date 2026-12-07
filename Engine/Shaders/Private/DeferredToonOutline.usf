@@ -50,9 +50,16 @@ float OutlineRegionLabel(float Feature)
     return Feature < 0.0 ? -floor(-Feature + 0.5) : floor(Feature);
 }
 
-float ExtraBoundary(float4 A, float4 B, float4 T, float4 U, float4 Sources, float4 Extra)
+float BandInkCoverage(float Distance, bool NeighborHasDistance, float HalfWidth, float Fallback)
 {
-    float Highlight = DifferentBand(A.r,B.r) * Sources.x;
+    if (Distance < 0 || !NeighborHasDistance || HalfWidth > 3.5) { return Fallback; }
+    return min(2.0 * HalfWidth, saturate(HalfWidth + 0.5 - Distance));
+}
+
+float ExtraBoundary(float4 A, float4 B, float4 T, float4 U, float4 Sources, float4 Extra, float Coverage, float HalfWidth)
+{
+    float Highlight = DifferentBand(A.r,B.r) * Sources.x
+        * BandInkCoverage(frac(A.g) * 8.0 - 1.0, frac(B.g) > 0, HalfWidth, Coverage);
     float Texture = 0.0;
     bool PaintPair = T.r <= -2.0 && U.r <= -2.0;
     if (Sources.y > 0.0 && (PaintPair || (all(T.rgb >= 0.0) && all(U.rgb >= 0.0))))
@@ -62,17 +69,17 @@ float ExtraBoundary(float4 A, float4 B, float4 T, float4 U, float4 Sources, floa
         float Scale = max(max(length(P), length(Q)), 0.01);
         Texture = step(Extra.z, length(P - Q) / Scale);
     }
-    float Material = DifferentBand(A.g,B.g) * Sources.z;
+    float Material = DifferentBand(floor(A.g),floor(B.g)) * Sources.z;
     float AO = DifferentBand(A.b,B.b) * Sources.w;
     float Indirect = DifferentBand(A.a,B.a) * Extra.x;
     float Reflection = DifferentBand(T.a,U.a) * Extra.y;
     if (OutlineDebugView == 59u) { return Highlight; }
-    if (OutlineDebugView == 60u) { return Texture; }
-    if (OutlineDebugView == 61u) { return Material; }
-    if (OutlineDebugView == 62u) { return AO; }
-    if (OutlineDebugView == 63u) { return Indirect; }
-    if (OutlineDebugView == 64u) { return Reflection; }
-    return max(max(max(Highlight,Texture),max(Material,AO)),max(Indirect,Reflection));
+    if (OutlineDebugView == 60u) { return Coverage * Texture; }
+    if (OutlineDebugView == 61u) { return Coverage * Material; }
+    if (OutlineDebugView == 62u) { return Coverage * AO; }
+    if (OutlineDebugView == 63u) { return Coverage * Indirect; }
+    if (OutlineDebugView == 64u) { return Coverage * Reflection; }
+    return max(Highlight, Coverage * max(max(Texture,Material),max(AO,max(Indirect,Reflection))));
 }
 
 // A magnified filtered boundary can span many render pixels. Measure the end
@@ -163,6 +170,7 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
     // Keep major far silhouettes legible in display pixels after TSR.
     float DepthWidth = FarContour ? max(Width, min(Style.x, 1.25)) : Width;
     float2 EdgeWidths = float2(DepthWidth, FarContour ? DepthWidth * 0.6 : Width * 0.5);
+    float HalfWidth = EdgeWidths.y * min(RenderToDisplayScale.x, RenderToDisplayScale.y);
     float DepthThreshold = FarContour ? max(Style.y, 0.12) : Style.y;
     const bool ClusterDepth = bOutlineMaterialClusters != 0u && CenterFeature.a > 1.5f;
     float3 Result = 0.0;
@@ -252,12 +260,7 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
                 }
                 if (NeighborFeature.a > 0.5 && SameOwner && DifferentRegion)
                 {
-                    float Ink = Coverage.y;
-                    float HalfWidth = EdgeWidths.y * min(RenderToDisplayScale.x, RenderToDisplayScale.y);
-                    if (BandDistance >= 0 && NeighborHasDistance && HalfWidth <= 3.5)
-                    {
-                        Ink = min(2.0 * HalfWidth, saturate(HalfWidth + 0.5 - BandDistance));
-                    }
+                    float Ink = BandInkCoverage(BandDistance, NeighborHasDistance, HalfWidth, Coverage.y);
                     Result.y = max(Result.y, Ink);
                 }
                 if (ShadowFill && SameOwner && NeighborFeature.r == CenterFeature.r && NeighborFeature.a == CenterFeature.a && HasOpposite)
@@ -276,7 +279,7 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
                         TextureDx += Axis.x * D;
                         TextureDy += Axis.y * D;
                     }
-                    Result.z = max(Result.z, Coverage.y * ExtraBoundary(CenterLayers,NeighborLayers,CenterTexture,NeighborTexture,Sources,Extra));
+                    Result.z = max(Result.z, ExtraBoundary(CenterLayers,NeighborLayers,CenterTexture,NeighborTexture,Sources,Extra,Coverage.y,HalfWidth));
                 }
             }
         }

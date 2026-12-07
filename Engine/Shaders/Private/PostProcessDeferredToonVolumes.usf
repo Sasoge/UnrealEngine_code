@@ -470,6 +470,56 @@ struct FToonBandEdge
     float OutlineDistance;
 };
 
+float ToonSpecularLuminance(float3 RGB)
+{
+    return dot(max(RGB, 0.0f), float3(0.2126f, 0.7152f, 0.0722f));
+}
+
+// Fit the same subpixel crossing for the fill and the ink. Specular lobes
+// can be much smaller than diffuse gradients, so use immediate neighbours.
+bool FitToonBandCrossing(float2 UV, float Depth, float Response, float Threshold, bool Specular,
+    out float Offset, out float Span, out float Distance)
+{
+    Offset = Span = Distance = 0;
+    const float Radius = Specular ? 1.0 : 3.0;
+    const float2 Axis[4] = { float2(-1,0), float2(1,0), float2(0,-1), float2(0,1) };
+    float4 Taps;
+    [unroll] for (uint I = 0; I < 4; ++I)
+    {
+        float2 TapUV = UV + Radius * Axis[I] * Input_ExtentInverse;
+        if (any(TapUV < Input_UVViewportBilinearMin) || any(TapUV > Input_UVViewportBilinearMax)) { return false; }
+        float Z = SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler, TapUV, 0).r;
+        if (Z <= 0 || abs(ConvertFromDeviceZ(Z) - Depth) > max(1.0, Depth * 0.02)) { return false; }
+        if (Specular)
+        {
+            float3 RGB = SpecularBufferTexture.SampleLevel(GlobalPointClampedSampler, TapUV, 0).rgb * PrimaryView.OneOverPreExposure;
+            Taps[I] = ToonSpecularLuminance(RGB);
+        }
+        else
+        {
+            float R = EffectiveLightBufferTexture.SampleLevel(GlobalPointClampedSampler, TapUV, 0).a * PrimaryView.OneOverPreExposure;
+            float TapShadow = SceneTexturesStruct.LightingBufferTexture.SampleLevel(GlobalPointClampedSampler, TapUV, 0).a;
+            if (abs(R - Response) > Response * 0.25 || TapShadow >= ToonShadowThreshold) { return false; }
+            Taps[I] = R;
+        }
+    }
+    float2 Gradient = (Taps.yw - Taps.xz) / (2.0 * Radius);
+    Span = abs(Gradient.x) + abs(Gradient.y);
+    if (Span < max(1e-7, Response * 1e-6)) { return false; }
+    if (Specular)
+    {
+        // A coherent slope crosses the centre from both sides. A step between
+        // materials or a one-pixel peak cannot support this reconstruction.
+        float2 Pair = abs(Gradient.x) >= abs(Gradient.y) ? Taps.xy : Taps.zw;
+        float2 Delta = float2(Response - Pair.x, Pair.y - Response);
+        if (Delta.x * Delta.y <= 0 || min(abs(Delta.x), abs(Delta.y)) < 0.15 * max(abs(Delta.x), abs(Delta.y))) { return false; }
+        if (abs(Taps.x + Taps.y - 2.0 * Response) + abs(Taps.z + Taps.w - 2.0 * Response) > Span) { return false; }
+    }
+    Offset = (dot(Taps, 0.2.xxxx) + 0.2 * Response) - Threshold;
+    Distance = abs(Offset) / length(Gradient);
+    return Distance <= 4.0;
+}
+
 FToonBandEdge ResolveDiffuseBandEdge(float2 UV, float Depth, float Response, float Shadow, uint Tier)
 {
     FToonBandEdge Edge;
@@ -492,28 +542,8 @@ FToonBandEdge ResolveDiffuseBandEdge(float2 UV, float Depth, float Response, flo
         || (Upper > 1u && Threshold == TOON_VECTOR(LightBandParams, Upper - 1u).x)
         || (Upper + 1u < LightBandCount && Threshold == TOON_VECTOR(LightBandParams, Upper + 1u).x)) { return Edge; }
 
-    // Symmetric taps preserve a linear ramp. Reject a footprint that crosses
-    // geometry, a large lighting jump, or another authored band boundary.
-    const float Radius = 3.0;
-    const float2 Axis[4] = { float2(-1,0), float2(1,0), float2(0,-1), float2(0,1) };
-    float4 Taps;
-    [unroll] for (uint I = 0; I < 4; ++I)
-    {
-        float2 TapUV = UV + Radius * Axis[I] * Input_ExtentInverse;
-        if (any(TapUV < Input_UVViewportBilinearMin) || any(TapUV > Input_UVViewportBilinearMax)) { return Edge; }
-        float Z = SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler, TapUV, 0).r;
-        float R = EffectiveLightBufferTexture.SampleLevel(GlobalPointClampedSampler, TapUV, 0).a * PrimaryView.OneOverPreExposure;
-        float TapShadow = SceneTexturesStruct.LightingBufferTexture.SampleLevel(GlobalPointClampedSampler, TapUV, 0).a;
-        if (Z <= 0 || abs(ConvertFromDeviceZ(Z) - Depth) > max(1.0, Depth * 0.02)
-            || abs(R - Response) > Response * 0.25 || TapShadow >= ToonShadowThreshold) { return Edge; }
-        Taps[I] = R;
-    }
-    float2 Gradient = float2(Taps.y - Taps.x, Taps.w - Taps.z) / (2.0 * Radius);
-    float Span = abs(Gradient.x) + abs(Gradient.y);
-    if (Span < max(1e-7, Response * 1e-6)) { return Edge; }
-    float Offset = (dot(Taps, 0.2.xxxx) + 0.2 * Response) - Threshold;
-    float Distance = abs(Offset) / length(Gradient);
-    if (Distance > 4.0) { return Edge; }
+    float Offset, Span, Distance;
+    if (!FitToonBandCrossing(UV, Depth, Response, Threshold, false, Offset, Span, Distance)) { return Edge; }
     if ((Upper > 1u && Threshold + Offset - 0.5 * Span < TOON_VECTOR(LightBandParams, Upper - 1u).x)
         || (Upper + 1u < LightBandCount && Threshold + Offset + 0.5 * Span >= TOON_VECTOR(LightBandParams, Upper + 1u).x)) { return Edge; }
 
@@ -640,20 +670,52 @@ float ResolveDeferredToonFinalAO(FDeferredToonOcclusion Occlusion)
 }
 
 // [DeferredToon] Threshold only physical visible specular, before authored intensity.
-float DeferredToonSpecularMask(float3 VisibleSpecular)
+struct FToonSpecularBand
 {
-    const float Response = dot(max(VisibleSpecular, 0.0f), float3(0.2126f, 0.7152f, 0.0722f));
-    if (Response <= 0.0f) { return 0.0f; }
-    if (DirectSpecularStyle == 2u && SpecularBandCount > 0u)
+    float Level;
+    float OtherLevel;
+    float OtherCoverage;
+    float Distance;
+};
+
+FToonSpecularBand ResolveToonSpecularBand(float3 VisibleSpecular, float2 UV, float Depth, bool Reconstruct)
+{
+    FToonSpecularBand Band = (FToonSpecularBand)0;
+    Band.Distance = -1;
+    float Response = ToonSpecularLuminance(VisibleSpecular);
+    if (Response <= 0) { return Band; }
+
+    bool Multi = DirectSpecularStyle == 2u && SpecularBandCount > 0u;
+    uint Count = Multi ? min(SpecularBandCount, 8u) : 1u;
+    // Boundary indices start at zero. The unlit interval below the first
+    // threshold is implicit, including when its neighbour has nonzero level.
+    uint Closest = 0u;
+    float Gap = 1e38;
+    float Threshold = 0;
+    for (uint Index = 0u; Index < Count; ++Index)
     {
-        float Level = 0.0f;
-        for (uint Index = 0u; Index < min(SpecularBandCount, 8u); ++Index)
-        {
-            if (Response >= TOON_VECTOR(SpecularBandParams, Index).x) { Level = TOON_VECTOR(SpecularBandParams, Index).y; }
-        }
-        return Level;
+        float2 Params = Multi ? TOON_VECTOR(SpecularBandParams, Index).xy : float2(DirectSpecularThreshold, 1);
+        if (Response >= Params.x) { Band.Level = Params.y; }
+        float D = abs(Response - Params.x);
+        if (D < Gap) { Gap = D; Threshold = Params.x; Closest = Index; }
     }
-    return step(max(DirectSpecularThreshold, 0.0f), Response);
+    if (!Reconstruct || Threshold <= 0 || Gap > Response * 0.5) { return Band; }
+    float Lower = Closest > 0u ? TOON_VECTOR(SpecularBandParams, Closest - 1u).x : 0;
+    float Upper = Closest + 1u < Count ? TOON_VECTOR(SpecularBandParams, Closest + 1u).x : 1e38;
+    if (Lower >= Threshold || Upper <= Threshold) { return Band; }
+
+    float LowLevel = Closest > 0u ? TOON_VECTOR(SpecularBandParams, Closest - 1u).y : 0;
+    float HighLevel = Multi ? TOON_VECTOR(SpecularBandParams, Closest).y : 1;
+    if (LowLevel == HighLevel) { return Band; }
+
+    float Offset, Span, Distance;
+    if (!FitToonBandCrossing(UV, Depth, Response, Threshold, true, Offset, Span, Distance)) { return Band; }
+    if (Threshold + Offset - 0.5 * Span <= Lower || Threshold + Offset + 0.5 * Span >= Upper) { return Band; }
+    Band.Level = Offset >= 0 ? HighLevel : LowLevel;
+    Band.OtherLevel = Offset >= 0 ? LowLevel : HighLevel;
+    Band.OtherCoverage = saturate(0.5 - abs(Offset) / Span);
+    Band.Distance = Distance;
+    return Band;
 }
 
 // [DeferredToon] Preserve effective material/light RGB ratios, quantize energy only.
@@ -966,10 +1028,14 @@ void EvaluateToonVolume(
     // [DeferredToon] Never feed indirect lighting back into direct band selection.
     const float3 VisibleSpecular = bSpecularAvailable != 0u
         ? max(Cached.Specular.rgb * PrimaryView.OneOverPreExposure, 0.0f) : 0.0f;
-    const float SpecularMask = DeferredToonSpecularMask(VisibleSpecular);
+    const FToonSpecularBand SpecularBand = ResolveToonSpecularBand(VisibleSpecular, UV, SceneDepth,
+        bHardSpecularStyle && OutputMode == 4u && DetailTier <= 1u && Weight > 0);
+    const float SpecularMask = lerp(SpecularBand.Level, SpecularBand.OtherLevel, SpecularBand.OtherCoverage);
     // Authored material color is a surface-color endpoint, not added radiance.
     // Keep intensity as an artistic amount: at 1 the selected band is the lerp weight.
-    const float MaterialHighlightWeight = saturate(SpecularMask * max(DirectSpecularIntensity, 0.0f));
+    const float SpecularIntensity = max(DirectSpecularIntensity, 0.0f);
+    const float CoreHighlightWeight = saturate(SpecularBand.Level * SpecularIntensity);
+    const float MaterialHighlightWeight = lerp(CoreHighlightWeight, saturate(SpecularBand.OtherLevel * SpecularIntensity), SpecularBand.OtherCoverage);
     const float3 MaterialHighlightTarget = saturate(MaterialHighlight.rgb) * PrimaryView.PreExposure;
     // Debug 32 isolates the target term; the matching base attenuation happens at composition.
     const float3 StyledSpecular = bValidHighlight ? MaterialHighlightTarget * MaterialHighlightWeight
@@ -1491,10 +1557,14 @@ void EvaluateToonVolume(
             const float AOStrength = Occlusion.Source == 1u ? LumenShortRangeAOStrength : SkyOcclusionStrength;
             const bool AOActive = !FarRegion && bHardIndirectOcclusion != 0u && AOStrength > 0.0f && Occlusion.Source != 0u
                 && ((Occlusion.Source == 1u && bOverrideLumenShortRangeAO != 0u) || (Occlusion.Source == 2u && bOverrideSkyOcclusion != 0u));
+            // Keep R discrete. Material AO in G is exactly -1, 0 or 1; its
+            // fraction can carry the specular crossing without another target.
+            float MaterialAORegion = Grade && !Simplified && bValidMaterialAO && MaterialOcclusionMode == 2u && MaterialOcclusionStrength > 0.0f ? MaterialAOMask : -1.0f;
+            if (SpecularBand.Distance >= 0) { MaterialAORegion += (1.0 + SpecularBand.Distance) / 8.0; }
             OutOutlineLayers = float4(
                 Grade && DetailTier != 2 && bStyleSpecular && DirectSpecularIntensity > 0.0f && (Simplified || MaterialAOAttenuation > 0.0f)
-                    ? (bValidHighlight ? MaterialHighlightWeight : SpecularMask) : -1.0f,
-                Grade && !Simplified && bValidMaterialAO && MaterialOcclusionMode == 2u && MaterialOcclusionStrength > 0.0f ? MaterialAOMask : -1.0f,
+                    ? (bValidHighlight ? CoreHighlightWeight : SpecularBand.Level) : -1.0f,
+                MaterialAORegion,
                 Grade && AOActive ? Occlusion.HardVisibility : -1.0f,
                 Grade ? OutlineIndirectRegion : -1.0f);
             OutOutlineTexture = float4(ValidBand ? TextureGuide : -1.0f.xxx, Grade ? OutlineReflectionRegion : -1.0f);
