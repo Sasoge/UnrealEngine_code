@@ -56,10 +56,22 @@ float BandInkCoverage(float Distance, bool NeighborHasDistance, float HalfWidth,
     return min(2.0 * HalfWidth, saturate(HalfWidth + 0.5 - Distance));
 }
 
-float ExtraBoundary(float4 A, float4 B, float4 T, float4 U, float4 Sources, float4 Extra, float Coverage, float HalfWidth)
+float ExtraBoundary(float4 A, float4 B, float4 T, float4 U, float4 Sources, float4 Extra, float Coverage, float HalfWidth, float SampleSpacing)
 {
-    float Highlight = DifferentBand(A.r,B.r) * Sources.x
-        * BandInkCoverage(frac(A.g) * 8.0 - 1.0, frac(B.g) > 0, HalfWidth, Coverage);
+    float Highlight = DifferentBand(A.r,B.r) * Sources.x;
+    if (Highlight > 0)
+    {
+        float CenterDistance = frac(A.g) * 8.0 - 1.0;
+        float NeighborDistance = frac(B.g) * 8.0 - 1.0;
+        // Different endpoint labels bracket the crossing. Two local slope
+        // estimates may disagree, but their normal distances cannot sum to
+        // more than the spacing of the two samples.
+        if (CenterDistance >= 0 && NeighborDistance >= 0)
+        {
+            CenterDistance *= SampleSpacing / max(CenterDistance + NeighborDistance, SampleSpacing);
+        }
+        Highlight *= BandInkCoverage(CenterDistance, NeighborDistance >= 0, HalfWidth, Coverage);
+    }
     float Texture = 0.0;
     bool PaintPair = T.r <= -2.0 && U.r <= -2.0;
     if (Sources.y > 0.0 && (PaintPair || (all(T.rgb >= 0.0) && all(U.rgb >= 0.0))))
@@ -279,7 +291,7 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
                         TextureDx += Axis.x * D;
                         TextureDy += Axis.y * D;
                     }
-                    Result.z = max(Result.z, ExtraBoundary(CenterLayers,NeighborLayers,CenterTexture,NeighborTexture,Sources,Extra,Coverage.y,HalfWidth));
+                    Result.z = max(Result.z, ExtraBoundary(CenterLayers,NeighborLayers,CenterTexture,NeighborTexture,Sources,Extra,Coverage.y,HalfWidth,float(Radius) * length(Axis)));
                 }
             }
         }

@@ -678,6 +678,73 @@ struct FToonSpecularBand
     float Distance;
 };
 
+// Resolve low-contrast texture fluctuations on a broad highlight before the
+// threshold turns each fluctuation into a separate island of ink. The original
+// one-pixel reconstruction still handles small or steep-sided highlights.
+bool FitBroadSpecularCrossing(float2 UV, float Depth, float Response, float Threshold,
+    out float Offset, out float Span, out float Distance)
+{
+    Offset = Span = Distance = 0;
+    if (abs(Response - Threshold) > 0.12 * Threshold) { return false; }
+    const float Scale = 2.0;
+    float2 RadiusUV = (4.0 * Scale) * Input_ExtentInverse;
+    if (any(UV - RadiusUV < Input_UVViewportBilinearMin) || any(UV + RadiusUV > Input_UVViewportBilinearMax)) { return false; }
+
+    // Tent weights keep a broad low-contrast lobe centred. Bilinear taps
+    // integrate small-scale variations within each neighbourhood sample.
+    const float Axis[5] = {-10.0/3.0, -10.0/7.0, 0, 10.0/7.0, 10.0/3.0};
+    const float Weights[5] = {3,7,5,7,3};
+    float Mean = 0;
+    float2 Moment = 0;
+    float Support = 0;
+    float2 Centroid = 0;
+    float3 SecondMoment = 0;
+    [loop] for (int Y = 0; Y < 5; ++Y)
+    {
+        [loop] for (int X = 0; X < 5; ++X)
+        {
+            float2 Position = Scale * float2(Axis[X],Axis[Y]);
+            float2 TapUV = UV + Position * Input_ExtentInverse;
+            float Z = SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler, TapUV, 0).r;
+            if (Z <= 0 || abs(ConvertFromDeviceZ(Z) - Depth) > max(0.2, Depth * 0.025)) { continue; }
+            float R = ToonSpecularLuminance(SpecularBufferTexture.SampleLevel(GlobalBilinearClampedSampler, TapUV, 0).rgb * PrimaryView.OneOverPreExposure);
+            if (abs(R - Threshold) > 0.28 * Threshold) { continue; }
+            float Weight = Weights[X] * Weights[Y] / 625.0;
+            // Centre about the threshold to keep the gradient accurate on flat HDR ramps.
+            Support += Weight;
+            Centroid += Weight * Position;
+            SecondMoment += Weight * Position.xxy * Position.xyy;
+            Mean += Weight * (R - Threshold);
+            Moment += Weight * (R - Threshold) * Position;
+        }
+    }
+    // Near a silhouette the support is asymmetric. Fit the ramp on the
+    // accepted surface and evaluate it at the centre, not at its centroid.
+    if (Support < 0.64) { return false; }
+    Mean /= Support;
+    Centroid /= Support;
+    float3 Covariance = SecondMoment / Support - Centroid.xxy * Centroid.xyy;
+    float Determinant = Covariance.x * Covariance.z - Covariance.y * Covariance.y;
+    if (Determinant < 1.0) { return false; }
+    float2 CrossMoment = Moment / Support - Mean * Centroid;
+    float2 Gradient = (Covariance.zx * CrossMoment - Covariance.y * CrossMoment.yx) / Determinant;
+    Span = abs(Gradient.x) + abs(Gradient.y);
+    float Slope = length(Gradient);
+    // Choose the filtered side even for flat neighbourhoods. Restoring the
+    // raw side there would turn individual noisy texels back into tiny rings.
+    Offset = Mean - dot(Gradient, Centroid);
+    if (Slope <= max(1e-7, Threshold * 1e-6))
+    {
+        Span = 0;
+        Distance = 1e6;
+    }
+    else
+    {
+        Distance = abs(Offset) / Slope;
+    }
+    return true;
+}
+
 FToonSpecularBand ResolveToonSpecularBand(float3 VisibleSpecular, float2 UV, float Depth, bool Reconstruct)
 {
     FToonSpecularBand Band = (FToonSpecularBand)0;
@@ -709,12 +776,15 @@ FToonSpecularBand ResolveToonSpecularBand(float3 VisibleSpecular, float2 UV, flo
     if (LowLevel == HighLevel) { return Band; }
 
     float Offset, Span, Distance;
-    if (!FitToonBandCrossing(UV, Depth, Response, Threshold, true, Offset, Span, Distance)) { return Band; }
+    if (!FitBroadSpecularCrossing(UV, Depth, Response, Threshold, Offset, Span, Distance))
+    {
+        if (!FitToonBandCrossing(UV, Depth, Response, Threshold, true, Offset, Span, Distance)) { return Band; }
+    }
     if (Threshold + Offset - 0.5 * Span <= Lower || Threshold + Offset + 0.5 * Span >= Upper) { return Band; }
     Band.Level = Offset >= 0 ? HighLevel : LowLevel;
     Band.OtherLevel = Offset >= 0 ? LowLevel : HighLevel;
-    Band.OtherCoverage = saturate(0.5 - abs(Offset) / Span);
-    Band.Distance = Distance;
+    Band.OtherCoverage = Span > 0 ? saturate(0.5 - abs(Offset) / Span) : 0;
+    Band.Distance = Distance <= 4.0 ? Distance : -1;
     return Band;
 }
 
