@@ -2,6 +2,8 @@
 
 **建筑与单组件 GPU 预览，2026-11-29。** 原有描边的对照版本为 `86d6e4c`。第 1–7 节描述目标架构。第 8 节列出已运行的阶段、复测方法与待接入的部分。已有的区域描边、TSR 和最终上墨见[一帧渲染文档第 6 节](deferred-toon-frame-walkthrough.md#6-描边tsr-和跨帧数据)。
 
+**2026-11-30 美术取舍。** 对比同一栋建筑后，建筑采用原有盒体描边。StrokeGen 保留作可选预览，默认关闭（`r.Toon.Stroke.Preview 0`）。后续试用对象为角色。当前预览读取静态网格，角色试验需要接入骨骼网格的动画姿态，并在运动中检查轮廓贴合与笔画稳定性。
+
 第一版要回答一个具体问题：给定一个真实屋檐网格、相机和场景深度，GPU 能否自己找出可见轮廓，把离散像素连接成笔画，再沿每笔画出有起收变化的墨线？使用一件物体是为了能逐条检查结果。算法输入是整个选定组件的三角网格。屋檐前沿的两个角只供人观察，代码不接收手工放置的端点、笔画顺序或预画曲线。
 
 算法按文章的五个阶段组织。文章给出操作顺序，论文提供片元可见性、环首选择和朝向分类的细节。下面明确列出文章与论文写法有差异的地方，便于复现时逐项对照。UE 的区域归属、动态分辨率、遮罩合成和时域历史属于项目接入层。[知乎文章](https://zhuanlan.zhihu.com/p/2080046331117291145) · [作者项目与演示](https://jiangwzw.github.io/Realtime-GPU-Contour-Curves-from-3D-Mesh/) · [原论文 PDF，§4–7](https://jiangwzw.github.io/Realtime-GPU-Contour-Curves-from-3D-Mesh/assets/GPUCV_EGSR2022.pdf) · [作者公开的 Unity 原型](https://github.com/JiangWZW/Realtime-GPU-Contour-Curves-from-3D-Mesh)
@@ -150,7 +152,7 @@ $root = (Get-Location).Path
 
 原型共用[轮廓光栅化着色器](../Engine/Shaders/Private/DeferredToonStroke/Contour.ush)和[矢量化与画笔着色器](../Engine/Shaders/Private/DeferredToonStroke/Strokes.ush)。UE 侧通过 [RDG 调度](../Engine/Source/Runtime/Renderer/Private/PostProcess/DeferredToonStroke.cpp)绑定当前视图的深度与反向 Z 测试。轮廓边在齐次裁剪空间裁到视锥内，然后再作透视除法与光栅化。预览工作栅格最多 196608 个格子。屏幕包围矩形越大，采样步长按整数增加，直到工作栅格可以容纳。软深度测试回到原分辨率的场景深度取样。放大时细小构件可能在拓扑栅格合并。笔画着色另用主视图输入分辨率，笔宽以输入像素计。内存与各阶段 GPU 毫秒数尚待测量。
 
-下一处接入点是第 6 节的几何线来源。需要用组件归属撤掉该屋檐原有的整条等宽几何线，再把新覆盖率送进遮罩稳定、TSR 和 FinalInk。当前预览可用来检查分笔与收尖，暂不能用它验收最终上墨或跨帧稳定性。
+第 6 节记录了将笔画覆盖率接入稳定、TSR 和 FinalInk 的备选方案。建筑保留盒体描边，这个接入点留待角色试验时评估。当前预览可用来检查分笔与收尖，暂不能用它验收最终上墨或跨帧稳定性。
 
 ### 建筑笔画质量复测
 
