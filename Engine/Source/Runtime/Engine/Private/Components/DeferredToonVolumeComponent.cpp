@@ -500,6 +500,14 @@ void UDeferredToonVolumeComponent::MakeShadingLocal()
 #define TOON_SHARED_FIELD(Name) Name = SharedShadingProfile->Name;
 #include "DeferredToonSharedStyleFields.inl"
 #undef TOON_SHARED_FIELD
+    if (SharedShadingProfile->bOverrideDistanceTiers)
+    {
+        DistanceTierMode = SharedShadingProfile->DistanceTierMode;
+        MiddleStartMeters = SharedShadingProfile->MiddleStartMeters;
+        FarStartMeters = SharedShadingProfile->FarStartMeters;
+        SilhouetteStartMeters = SharedShadingProfile->SilhouetteStartMeters;
+        FixedDistanceTier = SharedShadingProfile->FixedDistanceTier;
+    }
     SetSharedShadingProfile(nullptr);
 }
 

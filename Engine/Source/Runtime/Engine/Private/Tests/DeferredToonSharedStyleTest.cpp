@@ -77,4 +77,67 @@ bool FDeferredToonSharedStyleTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("Clearing restores local settings"), Restored->DirectSpecularIntensity, 0.65f);
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDeferredToonSharedDistanceTest, "Engine.DeferredToon.SharedDistanceTiers",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FDeferredToonSharedDistanceTest::RunTest(const FString& Parameters)
+{
+    using FProxy = FDeferredToonVolumeSceneProxy;
+    using EMode = EDeferredToonDistanceMode;
+    using ETier = EDeferredToonDistanceTier;
+    auto* A = NewObject<UDeferredToonVolumeComponent>();
+    auto* B = NewObject<UDeferredToonVolumeComponent>();
+    auto* Profile = NewObject<UDeferredToonShadingProfile>();
+    for (auto* Box : {A, B})
+    {
+        Box->SetComposition(EDeferredToonVolumeComposition::Region);
+        Box->SetSharedShadingProfile(Profile);
+    }
+    A->DistanceTierMode = EMode::Automatic;
+    A->MiddleStartMeters = 16.f;
+    A->FarStartMeters = 37.f;
+    A->SilhouetteStartMeters = 88.f;
+    B->DistanceTierMode = EMode::Fixed;
+    B->FixedDistanceTier = ETier::Far;
+    const auto Resolve = [](UDeferredToonVolumeComponent* Box)
+    {
+        TUniquePtr<FProxy> Proxy(Box->CreateSceneProxy());
+        return Proxy->RegionDistanceSettings;
+    };
+    const FVector4f Original(1600, 3700, 8800, FProxy::AutomaticDistanceTier);
+    TestFalse(TEXT("Legacy profiles keep independent distances"), Profile->bOverrideDistanceTiers);
+    TestTrue(TEXT("Local automatic distances"), Resolve(A) == Original);
+    TestEqual(TEXT("Local fixed tier"), Resolve(B).W, 2.f);
+    Profile->CopyFromVolume(A);
+    TestTrue(TEXT("Capture effective local distances"), Profile->bOverrideDistanceTiers && Resolve(B) == Original);
+    Profile->MiddleStartMeters = 24.f;
+    Profile->FarStartMeters = 12.f;
+    Profile->SilhouetteStartMeters = 20.f;
+    Profile->NotifyShadingChanged();
+    TestTrue(TEXT("Ordered shared thresholds"), Resolve(A) == FVector4f(2400, 2400, 2400, FProxy::AutomaticDistanceTier));
+    TestTrue(TEXT("Shared thresholds apply to both"), Resolve(A) == Resolve(B));
+    Profile->DistanceTierMode = EMode::Inherit;
+    TestEqual(TEXT("Shared level inheritance"), Resolve(B).W, FProxy::InheritDistanceTier);
+    Profile->DistanceTierMode = EMode::Disabled;
+    TestEqual(TEXT("Shared full detail"), Resolve(A).W, 0.f);
+    Profile->DistanceTierMode = EMode::Fixed;
+    Profile->FixedDistanceTier = ETier::Silhouette;
+    TestEqual(TEXT("Shared fixed tier"), Resolve(B).W, 3.f);
+    auto* Copy = NewObject<UDeferredToonShadingProfile>();
+    Copy->CopyFromVolume(B);
+    TestTrue(TEXT("Copy effective profile"), Copy->bOverrideDistanceTiers && Copy->DistanceTierMode == EMode::Fixed
+        && Copy->FixedDistanceTier == ETier::Silhouette && Copy->MiddleStartMeters == 24.f);
+    Profile->bOverrideDistanceTiers = false;
+    TestTrue(TEXT("Disable override restores local policies"), Resolve(A) == Original && Resolve(B).W == 2.f);
+    B->MakeShadingLocal();
+    TestEqual(TEXT("Detach without override keeps own setting"), Resolve(B).W, 2.f);
+    A->SetSharedShadingProfile(Copy);
+    A->MakeShadingLocal();
+    TestTrue(TEXT("Detach copies shared policy and authored thresholds"), Resolve(A).W == 3.f
+        && A->MiddleStartMeters == 24.f && A->FarStartMeters == 12.f && A->SilhouetteStartMeters == 20.f);
+    B->SetSharedShadingProfile(Copy);
+    B->SetSharedShadingProfile(nullptr);
+    TestEqual(TEXT("Clearing a reference restores the dormant fixed tier"), Resolve(B).W, 2.f);
+    return true;
+}
 #endif

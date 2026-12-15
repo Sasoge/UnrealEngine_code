@@ -22,29 +22,35 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
 #undef TOON_SHARED_FIELD
     DebugPreviewKey = FObjectKey(Component);
     bRegionComposition = Component->Composition == EDeferredToonVolumeComposition::Region;
-    switch (Component->DistanceTierMode)
+    const auto ResolveDistance = [](const auto& Source)
     {
-    case EDeferredToonDistanceMode::Disabled:
-        RegionDistanceSettings.W = 0.f;
-        break;
-    case EDeferredToonDistanceMode::Fixed:
-        RegionDistanceSettings.W = float(Component->FixedDistanceTier);
-        break;
-    case EDeferredToonDistanceMode::Automatic:
-    {
-        const auto Centimeters = [](float Meters, float Minimum)
+        FVector4f Settings(0.f, 0.f, 0.f, InheritDistanceTier);
+        switch (Source.DistanceTierMode)
         {
-            const float Cm = Meters * 100.f;
-            return FMath::IsFinite(Cm) ? FMath::Max(Cm, Minimum) : Minimum;
-        };
-        const float Middle = Centimeters(Component->MiddleStartMeters, 0.f);
-        const float Far = Centimeters(Component->FarStartMeters, Middle);
-        RegionDistanceSettings = FVector4f(Middle, Far, Centimeters(Component->SilhouetteStartMeters, Far), AutomaticDistanceTier);
-        break;
-    }
-    default:
-        break;
-    }
+        case EDeferredToonDistanceMode::Disabled:
+            Settings.W = 0.f;
+            break;
+        case EDeferredToonDistanceMode::Fixed:
+            Settings.W = float(Source.FixedDistanceTier);
+            break;
+        case EDeferredToonDistanceMode::Automatic:
+        {
+            const auto Centimeters = [](float Meters, float Minimum)
+            {
+                const float Cm = Meters * 100.f;
+                return FMath::IsFinite(Cm) ? FMath::Max(Cm, Minimum) : Minimum;
+            };
+            const float Middle = Centimeters(Source.MiddleStartMeters, 0.f);
+            const float Far = Centimeters(Source.FarStartMeters, Middle);
+            Settings = FVector4f(Middle, Far, Centimeters(Source.SilhouetteStartMeters, Far), AutomaticDistanceTier);
+            break;
+        }
+        default:
+            break;
+        }
+        return Settings;
+    };
+    RegionDistanceSettings = Shared && Shared->bOverrideDistanceTiers ? ResolveDistance(*Shared) : ResolveDistance(*Component);
     ShadingGroupKey = Shared ? FObjectKey(Shared) : DebugPreviewKey;
     const FVector TextureOrigin = Style_RegionTextureOrigin.ContainsNaN() ? FVector::ZeroVector : Style_RegionTextureOrigin;
     const FRotator TextureRotation = Style_RegionTextureRotation.ContainsNaN() ? FRotator::ZeroRotator : Style_RegionTextureRotation;

@@ -79,6 +79,7 @@ void Apply(bool bChinese)
     const FPropertyText Properties[] = {
         {TEXT("SharedShadingProfile"), TEXT("共享着色资产"), TEXT("多个盒体共用完整着色配置。空值使用本地参数；范围、混合、优先级和调试仍属于各自盒体。")},
         {TEXT("Composition"), TEXT("合成方式"), TEXT("区域模式：同一共享资产合并覆盖，取最大权重，不重复叠色。不同风格由最高优先级决定，同级使用稳定排序。边缘弱化淡回底层叠加结果或原画面，不混合另一种区域风格。区域在传统叠加盒体之后合成；纹理使用共享世界坐标。未引用资产的盒体各自独立。")},
+        {TEXT("bOverrideDistanceTiers"), TEXT("统一控制距离层级"), TEXT("勾选后，所有引用此资产的区域盒体共用下方设置。取消勾选恢复各盒体本地设置。顺序叠加不参与距离分层。")},
         {TEXT("DistanceTierMode"), TEXT("距离层级模式"), TEXT("合成方式选区域划分后可用。继承使用关卡距离资产或控制台设置；关闭始终保留近景细节；自动按相机到可见表面的距离切换；固定让整个区域使用指定层级。控制台强制层级优先。")},
         {TEXT("MiddleStartMeters"), TEXT("中景起始距离"), TEXT("从相机到表面的距离，单位为米。超过此距离进入中景。")},
         {TEXT("FarStartMeters"), TEXT("远景起始距离"), TEXT("单位为米。实际取值至少为中景起始距离。")},
@@ -235,7 +236,7 @@ void Apply(bool bChinese)
     TranslateEnum(TEXT("/Script/Engine.EDeferredToonVolumeOutputMode"), Enum0, bChinese);
     const FEnumText DistanceModes[] = {
         {TEXT("Inherit"), TEXT("继承关卡设置")}, {TEXT("Disabled"), TEXT("关闭（保留近景细节）")},
-        {TEXT("Automatic"), TEXT("自动（使用本盒体距离）")}, {TEXT("Fixed"), TEXT("固定层级")},
+        {TEXT("Automatic"), TEXT("自动（按表面距离）")}, {TEXT("Fixed"), TEXT("固定层级")},
     };
     TranslateEnum(TEXT("/Script/Engine.EDeferredToonDistanceMode"), DistanceModes, bChinese);
     const FEnumText DistanceTiers[] = {

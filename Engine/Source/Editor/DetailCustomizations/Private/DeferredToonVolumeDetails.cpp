@@ -136,9 +136,6 @@ void FDeferredToonVolumeDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBu
     TArray<TWeakObjectPtr<UObject>> Objects;
     DetailBuilder.GetObjectsBeingCustomized(Objects);
     const auto Utilities = DetailBuilder.GetPropertyUtilities();
-    if (Objects.Num() && Cast<UDeferredToonShadingProfile>(Objects[0].Get())) { return; }
-    DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, SharedShadingProfile))
-        ->SetOnPropertyValueChanged(FSimpleDelegate::CreateLambda([Utilities]() { Utilities->RequestRefresh(); }));
     IDetailCategoryBuilder& DistanceCategory = DetailBuilder.EditCategory(TEXT("Toon Distance LOD"));
     DistanceCategory.AddCustomRow(FText::FromString(TEXT("Distance tier preview 距离层级分色预览")))
     .WholeRowContent()
@@ -161,6 +158,45 @@ void FDeferredToonVolumeDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBu
             ? TEXT("预览所有区域层级（近：青　中：绿　远：橙　剪影：紫）")
             : TEXT("Preview all regions (near: cyan, middle: green, far: orange, silhouette: violet)"))) ]
     ];
+    if (Objects.Num() && Cast<UDeferredToonShadingProfile>(Objects[0].Get())) { return; }
+    DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, SharedShadingProfile))
+        ->SetOnPropertyValueChanged(FSimpleDelegate::CreateLambda([Utilities]() { Utilities->RequestRefresh(); }));
+    // Profile edits can happen in a separate tab without rebuilding the component details.
+    const auto UsesSharedDistance = [Objects]()
+    {
+        for (const auto& Object : Objects)
+        {
+            const auto* Component = Cast<UDeferredToonVolumeComponent>(Object.Get());
+            if (Component && Component->SharedShadingProfile && Component->SharedShadingProfile->bOverrideDistanceTiers)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    for (const FName Name : {GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, DistanceTierMode),
+                             GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, MiddleStartMeters),
+                             GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, FarStartMeters),
+                             GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, SilhouetteStartMeters),
+                             GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, FixedDistanceTier)})
+    {
+        if (IDetailPropertyRow* Row = DetailBuilder.EditDefaultProperty(DetailBuilder.GetProperty(Name)))
+        {
+            Row->Visibility(TAttribute<EVisibility>::CreateLambda([UsesSharedDistance]()
+            {
+                return UsesSharedDistance() ? EVisibility::Collapsed : EVisibility::Visible;
+            }));
+        }
+    }
+    DistanceCategory.AddCustomRow(FText::FromString(TEXT("Distance Tier Mode 距离层级模式")))
+    .Visibility(TAttribute<EVisibility>::CreateLambda([UsesSharedDistance]()
+    {
+        return UsesSharedDistance() ? EVisibility::Visible : EVisibility::Collapsed;
+    }))
+    .WholeRowContent()
+    [ SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(bChinese
+        ? TEXT("共享着色资产已统一控制距离层级。请在资产中调整，或取消「统一控制距离层级」以恢复本地设置。混合选择时请分别编辑。")
+        : TEXT("Edit distance tiers in the shared shading profile or uncheck Override Distance Tiers there to restore local settings. Edit mixed selections separately."))) ];
     auto& SharedCategory = DetailBuilder.EditCategory(TEXT("Toon Shared Style"));
     SharedCategory.AddCustomRow(FText::FromString(TEXT("Region 区域"))).WholeRowContent()
     [ SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(bChinese

@@ -11,6 +11,25 @@ class ENGINE_API UDeferredToonShadingProfile : public UDataAsset
 {
     GENERATED_BODY()
 public:
+    // Existing profiles leave distance selection on each component until explicitly enabled.
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Distance LOD", meta=(DisplayName="Override Distance Tiers", ToolTip="Use this policy on all linked region volumes. Uncheck to restore each volume's own distance settings. Ordered overlays do not use distance tiers."))
+    bool bOverrideDistanceTiers = false;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Distance LOD", meta=(DisplayName="Distance Tier Mode", EditCondition="bOverrideDistanceTiers", ToolTip="Inherit uses the level profile or console distances. Disabled keeps full near detail. Automatic uses camera-to-surface distances. Fixed applies one tier throughout all linked regions."))
+    EDeferredToonDistanceMode DistanceTierMode = EDeferredToonDistanceMode::Inherit;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Distance LOD", meta=(DisplayName="Middle Start Distance", Units="m", ClampMin="0", EditCondition="bOverrideDistanceTiers && DistanceTierMode == EDeferredToonDistanceMode::Automatic", EditConditionHides))
+    float MiddleStartMeters = 15.f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Distance LOD", meta=(DisplayName="Far Start Distance", Units="m", ClampMin="0", EditCondition="bOverrideDistanceTiers && DistanceTierMode == EDeferredToonDistanceMode::Automatic", EditConditionHides))
+    float FarStartMeters = 40.f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Distance LOD", meta=(DisplayName="Silhouette Start Distance", Units="m", ClampMin="0", EditCondition="bOverrideDistanceTiers && DistanceTierMode == EDeferredToonDistanceMode::Automatic", EditConditionHides))
+    float SilhouetteStartMeters = 80.f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Distance LOD", meta=(DisplayName="Fixed Tier", EditCondition="bOverrideDistanceTiers && DistanceTierMode == EDeferredToonDistanceMode::Fixed", EditConditionHides))
+    EDeferredToonDistanceTier FixedDistanceTier = EDeferredToonDistanceTier::Near;
+
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Outline", meta=(DisplayName="Enable Outline", EditCondition="OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade || OutputMode == EDeferredToonVolumeOutputMode::ToonRecompose", EditConditionHides, ToolTip="Outline visible geometry and selected stylized layer boundaries after volume shading. Enable Base Color Boundaries to outline printed material details."))
     bool bEnableOutline = false;
 
