@@ -265,6 +265,23 @@ void UDeferredToonVolumeComponent::SetDirectLightMaskSoftness(float NewValue) { 
 void UDeferredToonVolumeComponent::SetBlendWeight(float NewValue) { DTOON_SET(BlendWeight, FMath::Clamp(NewValue, 0.0f, 1.0f), MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetOutputMode(EDeferredToonVolumeOutputMode NewValue) { DTOON_SET(OutputMode, NewValue == EDeferredToonVolumeOutputMode::RecomposeDiffuse ? EDeferredToonVolumeOutputMode::DirectLightGrade : NewValue, MarkRenderStateDirty()); }
 // [DeferredToon] Keep independent reconstruction controls synchronized.
+void UDeferredToonVolumeComponent::SetBaseColorWeights(bool bSeparate, float LitWeight, float ShadowWeight)
+{
+    if (!AreDynamicDataChangesAllowed()) { return; }
+    bSeparateBaseColorWeights = bSeparate;
+    LitBaseColorWeight = FMath::Clamp(LitWeight, 0.f, 1.f);
+    ShadowBaseColorWeight = FMath::Clamp(ShadowWeight, 0.f, 1.f);
+    MarkRenderStateDirty();
+}
+
+void UDeferredToonVolumeComponent::SetMaterialResponses(const TArray<FDeferredToonMaterialResponse>& Responses, bool bInferClasses)
+{
+    if (!AreDynamicDataChangesAllowed()) { return; }
+    MaterialResponses = Responses;
+    bInferMaterialClasses = bInferClasses;
+    MarkRenderStateDirty();
+}
+
 void UDeferredToonVolumeComponent::SetBaseColorWeight(float NewValue) { DTOON_SET(BaseColorWeight, FMath::Clamp(NewValue, 0.0f, 1.0f), MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetToonShadowThreshold(float NewValue) { DTOON_SET(ToonShadowThreshold, FMath::Clamp(NewValue, 0.001f, 1.0f), MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetDebugView(EDeferredToonDebugView NewValue) { DTOON_SET(DebugView, NewValue, MarkRenderStateDirty()); }

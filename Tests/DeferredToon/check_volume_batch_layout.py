@@ -16,10 +16,10 @@ for kind,name,offset,count in re.findall(r'TOON_PACK_(\w+)\((\w+), (\d+), (\d+)\
         continue
     lines=[line for line in gpu.splitlines() if line.startswith('#define '+name+' ') or line.startswith(('float ToonRead_'+name+'(', 'uint ToonRead_'+name+'(', 'float4 ToonRead_'+name+'('))]
     assert len(lines)==1,(name,lines)
-    offsets=re.findall(r'ToonVolumeIndex\*156\+(\d+)',lines[0])
+    offsets=re.findall(r'ToonVolumeIndex\*170\+(\d+)',lines[0])
     assert offsets and all(int(x)==offset for x in offsets),(name,offset,offsets)
-assert f'TOON_PACK_END({cursor})' in cpu and cursor==156
-assert 'float4 ToonVolumeData[624]' in gpu
+assert f'TOON_PACK_END({cursor})' in cpu and cursor==170
+assert 'float4 ToonVolumeData[680]' in gpu
 assert 'MaxBatchVolumes = 4' in renderer and 'VolumeIndex<4u' in shader
 for name in ('ShadowTexture','ShadowColorVolume','ReflectionStateTexture',
              'ReflectionFilteredColorTexture','AOMaskTexture','AOMomentsTexture'):

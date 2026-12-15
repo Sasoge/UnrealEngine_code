@@ -55,7 +55,7 @@ FDeferredToonFarImage AddDeferredToonFarImage(FRDGBuilder& GraphBuilder, const F
         const auto& V = *Plan.ShadingVolumes[Index];
         const bool bSupported = Plan.StyleIndices[Index] && (V.OutputMode == 3u || V.OutputMode == 4u);
         bActive |= bSupported;
-        Rows.Emplace(V.BaseColorWeight, V.EffectiveLightThreshold, bSupported ? float(V.OutputMode) : 0.f, 0.f);
+        Rows.Emplace(V.BaseColorWeight, V.EffectiveLightThreshold, bSupported ? float(V.OutputMode) : 0.f, V.MaterialWeights[0].Z);
     }
     if (!bActive) { return {}; }
 

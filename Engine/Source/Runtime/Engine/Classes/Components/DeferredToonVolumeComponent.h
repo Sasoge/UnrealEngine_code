@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Components/SceneComponent.h"
 #include "Engine/DeferredToonStyleProfile.h"
+#include "DeferredToonMaterialClass.h"
 #include "DeferredToonVolumeComponent.generated.h"
 
 class UCurveFloat;
@@ -172,6 +173,8 @@ enum class EDeferredToonDebugView : uint8
     MaterialAO = 47 UMETA(DisplayName="14 - Material AO (Raw)"),
     StyledMaterialAO = 48 UMETA(DisplayName="15 - Material AO (Applied Attenuation)"),
     MaterialAOCoverage = 49 UMETA(DisplayName="16 - Material AO Availability"),
+    MaterialClass = 67 UMETA(DisplayName="17 - Material Class"),
+    MaterialWeights = 68 UMETA(DisplayName="18 - Lit and Shadow Influence"),
     // Direct diffuse / 直接漫反射
     EffectiveDirectLight = 22 UMETA(DisplayName="20 - Effective Direct Diffuse"),
     EffectiveLightResponse = 23 UMETA(DisplayName="21 - Effective Light Response"),
@@ -375,6 +378,21 @@ public:
     // LightingColorCurve/ShadowColorCurve at time 1.0 in linear space.
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Palette", meta=(ClampMin="0.0", ClampMax="1.0", ToolTip="0 uses pure authored replacement colors; 1 multiplies replacement colors/textures by material Base Color.", DisplayName="Material Color Influence", DisplayPriority="5", EditCondition="(OutputMode == EDeferredToonVolumeOutputMode::ToonRecompose || OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade)", EditConditionHides))
     float BaseColorWeight;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Material Response", meta=(DisplayName="Separate Lit and Shadow Base Color", DisplayPriority="0", ToolTip="Split direct diffuse only. Unchecked keeps Material Color Influence as the default for both bands."))
+    bool bSeparateBaseColorWeights = false;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Material Response", meta=(DisplayName="Lit Base Color Influence", DisplayPriority="1", ClampMin="0", ClampMax="1", EditCondition="bSeparateBaseColorWeights", EditConditionHides))
+    float LitBaseColorWeight = 1.f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Material Response", meta=(DisplayName="Shadow Base Color Influence", DisplayPriority="2", ClampMin="0", ClampMax="1", EditCondition="bSeparateBaseColorWeights", EditConditionHides))
+    float ShadowBaseColorWeight = 1.f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Material Response", meta=(DisplayName="Infer Untagged Material Classes", DisplayPriority="3", ToolTip="When no explicit class is present, infer two-sided foliage, skin and metallic surfaces."))
+    bool bInferMaterialClasses = false;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Material Response", meta=(DisplayPriority="4", TitleProperty="MaterialClass", ToolTip="Direct Light Grade and Toon Recompose. Matched classes override both influence values even if the default split is off. Last matching entry wins."))
+    TArray<FDeferredToonMaterialResponse> MaterialResponses;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Advanced", meta=(ClampMin="0.001", ClampMax="1.0", ToolTip="Cutoff for the separate artistic Shadow Channel override. At or above this value, select the dark band (first band when using multiple levels).", DisplayName="Artistic Shadow Override Threshold", DisplayPriority="0", EditCondition="(OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade || OutputMode == EDeferredToonVolumeOutputMode::ToonRecompose) || OutputMode == EDeferredToonVolumeOutputMode::NativeComposite", EditConditionHides))
     float ToonShadowThreshold;
@@ -595,6 +613,8 @@ public:
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetOutputMode(EDeferredToonVolumeOutputMode NewValue);
     // [DeferredToon] Runtime controls invalidate the render-thread snapshot.
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetBaseColorWeight(float NewValue);
+    UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetBaseColorWeights(bool bSeparate, float LitWeight, float ShadowWeight);
+    UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetMaterialResponses(const TArray<FDeferredToonMaterialResponse>& Responses, bool bInferClasses);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetToonShadowThreshold(float NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetDebugView(EDeferredToonDebugView NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetStyleSource(EDeferredToonStyleSource NewValue);

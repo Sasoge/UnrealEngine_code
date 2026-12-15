@@ -78,6 +78,7 @@ void FDeferredToonVolumeDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBu
         {TEXT("Toon Output"), FText::FromString(bChinese ? TEXT("风格化 | 输出") : TEXT("Toon | Output")), false},
         {TEXT("Toon Distance LOD"), FText::FromString(bChinese ? TEXT("风格化 | 距离层级") : TEXT("Toon | Distance Tiers")), false},
         {TEXT("Toon Bands"), FText::FromString(bChinese ? TEXT("风格化 | 明暗分档") : TEXT("Toon | Light Bands")), false},
+        {TEXT("Toon Material Response"), FText::FromString(bChinese ? TEXT("风格化 | 材质响应") : TEXT("Toon | Material Response")), false},
         {TEXT("Toon Palette"), FText::FromString(bChinese ? TEXT("风格化 | 配色") : TEXT("Toon | Colors")), false},
         {TEXT("Toon Outline"), FText::FromString(bChinese ? TEXT("风格化 | 描边") : TEXT("Toon | Outline")), true},
         {TEXT("Toon Specular"), FText::FromString(bChinese ? TEXT("风格化 | 直接光高光") : TEXT("Toon | Direct Specular")), true}, // [DeferredToon]

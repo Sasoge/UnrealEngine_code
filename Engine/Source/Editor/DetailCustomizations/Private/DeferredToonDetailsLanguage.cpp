@@ -152,6 +152,11 @@ void Apply(bool bChinese)
         {TEXT("ShadowColorCurve"), TEXT("暗部端点曲线"), TEXT("只取时间 1 的颜色，留空为黑色。没有多档色板时与亮部端点混合生成中间档颜色。")},
         {TEXT("LitColorReplaceWeight"), TEXT("亮部颜色替换"), TEXT("0：原生直接漫反射乘目标色；1：用目标色替换。中间档按档位值混合亮暗替换权重。亮部曲线留空仍提供白色。")},
         {TEXT("ShadowColorReplaceWeight"), TEXT("暗部颜色替换"), TEXT("0：原生直接漫反射乘目标色；1：用目标色替换，包括完全无光区域。")},
+        {TEXT("bSeparateBaseColorWeights"), TEXT("分开控制亮暗部固有色"), TEXT("只改变直接漫反射。关闭时，两侧默认沿用材质底色影响。分类列表可独立覆盖默认值。")},
+        {TEXT("LitBaseColorWeight"), TEXT("亮部固有色保留"), TEXT("0 使用光源和档位配色，1 完整乘入材质底色。")},
+        {TEXT("ShadowBaseColorWeight"), TEXT("暗部固有色保留"), TEXT("作用于最暗档的替换颜色。0 使用目标色，1 完整乘入材质底色。")},
+        {TEXT("bInferMaterialClasses"), TEXT("推断未标记的材质"), TEXT("未指定类别时，按双面植被、皮肤着色模型和金属度推断。建筑和道路需在材质中标记。")},
+        {TEXT("MaterialResponses"), TEXT("分类响应"), TEXT("直接光调色和卡通重组可用。每项替代该类的亮暗权重，重复类别以后项为准。未列出者沿用默认。")},
         {TEXT("BaseColorWeight"), TEXT("材质底色影响"), TEXT("0 使用纯目标颜色；1 将替换颜色或纹理乘以材质底色。只影响替换部分。")},
         {TEXT("ShadowTexture"), TEXT("阴影纹理（2D）"), TEXT("在盒体局部空间进行三平面映射。多档模式由各档的阴影纹理影响控制；二分模式影响暗部。")},
         {TEXT("ShadowTextureWeight"), TEXT("纹理混合强度"), TEXT("将纹理 RGB 混入目标颜色，并乘以纹理 Alpha 和每档纹理影响。")},
@@ -189,6 +194,19 @@ void Apply(bool bChinese)
         {TEXT("OutputLevel"), TEXT("档位值 / 插值比例"), TEXT("有材质高光颜色节点：0 为无直接高光的着色结果，1 为材质目标色，中间值插值。无节点：加法高光亮度。再乘高光强度；选档仍是硬边，无软渐变。")},
     };
     TranslateProperties(FindObject<UScriptStruct>(nullptr, TEXT("/Script/Engine.DeferredToonSpecularBand")), SpecularBandProperties, bChinese);
+    const FPropertyText ResponseProperties[] = {
+        {TEXT("MaterialClass"), TEXT("材质类别"), TEXT("匹配材质图中的 Toon Material Class 输出。")},
+        {TEXT("LitBaseColorWeight"), TEXT("亮部固有色保留"), TEXT("非最暗档乘入的材质底色比例。")},
+        {TEXT("ShadowBaseColorWeight"), TEXT("暗部固有色保留"), TEXT("最暗档乘入的材质底色比例。")},
+        {TEXT("ShadowTintWeight"), TEXT("阴影目标色权重"), TEXT("0 沿用盒体，1 使用此类别目标色，随后仍可叠加阴影纹理。")},
+        {TEXT("ShadowTint"), TEXT("阴影目标色"), TEXT("替换最暗档的颜色，不改变投影范围。")},
+    };
+    TranslateProperties(FindObject<UScriptStruct>(nullptr, TEXT("/Script/Engine.DeferredToonMaterialResponse")), ResponseProperties, bChinese);
+    const FEnumText MaterialClasses[] = {
+        {TEXT("Default"), TEXT("0 默认")}, {TEXT("Building"), TEXT("1 建筑")}, {TEXT("Road"), TEXT("2 道路")},
+        {TEXT("Vegetation"), TEXT("3 植被")}, {TEXT("Metal"), TEXT("4 金属")}, {TEXT("Skin"), TEXT("5 皮肤")}, {TEXT("Custom"), TEXT("6 自定义")},
+    };
+    TranslateEnum(TEXT("/Script/Engine.EDeferredToonMaterialClass"), MaterialClasses, bChinese);
     const FPropertyText LayerProperties[] = {
         {TEXT("InputId"), TEXT("输入缓冲"), TEXT("选择此层采样的渲染缓冲。")},
         {TEXT("Channel"), TEXT("采样通道"), TEXT("选择 RGB、单通道或亮度。")},

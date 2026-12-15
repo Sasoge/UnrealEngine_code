@@ -199,7 +199,12 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : 
     float Contrast = abs(log2(Value / max(Broad, 1e-6)));
     float Gain = Preview == 1 || Preview == 2 ? 1 : exp2((Band - 2) * 0.48 * smoothstep(0.05, 0.35, Contrast));
     float3 Material = lerp(1.0.xxx, Preview == 1 ? Center.rgb : Grouped.rgb, saturate(Styles[Owner - 1].x));
-    Color = float4(Material * Gain, Band);
+    // Class and band belong to the receiving pixel, never to the filtered neighborhood.
+    // Send raw grouped albedo to the volume in this mode. Gain is 2^[-0.96,0.96],
+    // so its quarter fits below 0.5 without changing the integer contour label.
+    Color = Styles[Owner - 1].w > 0
+        ? float4(Preview == 1 ? Center.rgb : Grouped.rgb, Band + Gain * 0.25)
+        : float4(Material * Gain, Band);
     OutDirect = max(Preview == 1 ? RawDirect : Direct, 0) * Gain;
     State = float4(Owner, Band, log2(max(Depth, 1)), Position);
 #else

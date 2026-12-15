@@ -1,19 +1,37 @@
-// Toon emissive MRT alpha. Zero is invalid. The sign tags reflection receivers.
-// The two magnitude ranges [1,2] and [4,8] retain identical relative AO precision in FP16.
+// Toon emissive MRT alpha is FP16. Zero is invalid and the sign marks reflection receivers.
+// Untagged materials keep the original [1,2] and [4,8] ranges exactly. For classes 1..6
+// use exponents 4..9 (regular) or 10..15 (cluster) and all ten fraction bits for AO.
 #pragma once
 
-float EncodeToonSurfaceMetadata(float MaterialAO, bool ReflectionReceiver, bool OutlineCluster)
+float EncodeToonSurfaceMetadata(float MaterialAO, bool ReflectionReceiver, bool OutlineCluster, uint ClassId)
 {
     float Magnitude = (1.0f + saturate(MaterialAO)) * (OutlineCluster ? 4.0f : 1.0f);
+    if (ClassId > 0u && ClassId <= 6u)
+    {
+        uint Exponent = 3u + ClassId + (OutlineCluster ? 6u : 0u);
+        // Quantize before scaling so AO=1 never carries into the next class or infinity.
+        float Fraction = round(saturate(MaterialAO) * 1023.0f) / 1024.0f;
+        Magnitude = asfloat((127u + Exponent) << 23u) * (1.0f + Fraction);
+    }
     return ReflectionReceiver ? -Magnitude : Magnitude;
+}
+
+uint DecodeToonMaterialClass(float Metadata)
+{
+    if (abs(Metadata) < 16.0f) { return 0u; }
+    uint Exponent = (asuint(abs(Metadata)) >> 23u) - 127u;
+    return Exponent > 15u ? 0u : (Exponent >= 10u ? Exponent - 9u : Exponent - 3u);
 }
 
 bool IsToonOutlineCluster(float Metadata)
 {
-    return abs(Metadata) >= 4.0f;
+    float M = abs(Metadata);
+    return (M >= 4.0f && M < 16.0f) || M >= 1024.0f;
 }
 
 float DecodeToonMaterialAO(float Metadata)
 {
-    return saturate(abs(Metadata) * (IsToonOutlineCluster(Metadata) ? 0.25f : 1.0f) - 1.0f);
+    float M = abs(Metadata);
+    if (M >= 16.0f) { return float((asuint(M) >> 13u) & 1023u) / 1023.0f; }
+    return saturate(M * (M >= 4.0f ? 0.25f : 1.0f) - 1.0f);
 }

@@ -2383,7 +2383,12 @@ void FPixelShaderInOut_MainPS(
 #if NUM_MATERIAL_OUTPUTS_GETTOONOUTLINECLUSTER > 0
     bToonOutlineCluster = GetToonOutlineCluster0(MaterialParameters) >= 0.5f;
 #endif
-    const float ToonSurfaceMetadata = EncodeToonSurfaceMetadata(MaterialAO, bToonReflectionReceiver, bToonOutlineCluster);
+    uint ToonClassId = 0u;
+#if NUM_MATERIAL_OUTPUTS_GETTOONMATERIALCLASS > 0
+    float ClassInput = round(GetToonMaterialClass0(MaterialParameters));
+    ToonClassId = ClassInput >= 1.0f && ClassInput <= 6.0f ? uint(ClassInput) : 0u;
+#endif
+    const float ToonSurfaceMetadata = EncodeToonSurfaceMetadata(MaterialAO, bToonReflectionReceiver, bToonOutlineCluster, ToonClassId);
     Out.MRT[TOON_EMISSIVE_MRT_INDEX] = bToonEmissionValid
         // Capture the input, not GBufferAO (which may hold bent-normal/specular AO or irradiance).
         ? float4(min(max(ToonMaterialEmissive * View.PreExposure, 0.0f), View.MaterialMaxEmissiveValue.xxx), ToonSurfaceMetadata) : 0.0f;

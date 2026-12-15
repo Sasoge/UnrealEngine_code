@@ -47,6 +47,10 @@ public:
     uint8 OutputMode = 0;
     // [DeferredToon] Exact curve endpoints and independent reconstruction POD.
     float BaseColorWeight = 0.0f;
+    static constexpr int32 MaterialClassCount = 7;
+    // XY = lit/shadow influence. Default ZW flag split/class use and automatic inference.
+    FVector4f MaterialWeights[MaterialClassCount];
+    FVector4f MaterialTints[MaterialClassCount];
     float ToonShadowThreshold = 0.5f;
     FLinearColor ToonLitColor = FLinearColor::White;
     FLinearColor ToonDarkColor = FLinearColor::Black;

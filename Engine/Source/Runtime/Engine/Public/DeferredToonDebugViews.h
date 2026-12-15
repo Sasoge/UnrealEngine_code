@@ -31,6 +31,8 @@ inline constexpr FEntry Entries[] =
     {14, EDeferredToonDebugView::MaterialAO, TEXT("MaterialAO"), TEXT("Material AO (Raw)"), TEXT("材质 AO（原始输入）"), false},
     {15, EDeferredToonDebugView::StyledMaterialAO, TEXT("StyledMaterialAO"), TEXT("Material AO (Applied Attenuation)"), TEXT("材质 AO（实际衰减）"), false},
     {16, EDeferredToonDebugView::MaterialAOCoverage, TEXT("MaterialAOCoverage"), TEXT("Material AO Availability"), TEXT("材质 AO 数据有效性"), false},
+    {17, EDeferredToonDebugView::MaterialClass, TEXT("MaterialClass"), TEXT("Material Class"), TEXT("材质分类"), false},
+    {18, EDeferredToonDebugView::MaterialWeights, TEXT("MaterialWeights"), TEXT("Lit / Shadow Base Color Influence"), TEXT("固有色保留（红亮部，绿暗部）"), false},
     // Direct diffuse / 直接漫反射
     {20, EDeferredToonDebugView::EffectiveDirectLight, TEXT("EffectiveDirectLight"), TEXT("Effective Direct Diffuse"), TEXT("有效直接漫反射"), false},
     {21, EDeferredToonDebugView::EffectiveLightResponse, TEXT("EffectiveLightResponse"), TEXT("Effective Light Response"), TEXT("有效受光响应"), false},

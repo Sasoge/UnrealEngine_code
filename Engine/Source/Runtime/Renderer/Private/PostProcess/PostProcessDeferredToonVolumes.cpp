@@ -381,7 +381,7 @@ namespace
 			SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
 			SHADER_PARAMETER_STRUCT(FScreenPassTextureViewportParameters, Input)
 			SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneTextureUniformParameters, SceneTextures)
-            SHADER_PARAMETER_ARRAY(FVector4f, ToonVolumeData, [MaxBatchVolumes * 156])
+            SHADER_PARAMETER_ARRAY(FVector4f, ToonVolumeData, [MaxBatchVolumes * 170])
             SHADER_PARAMETER(uint32, ToonVolumeCount)
             SHADER_PARAMETER_RDG_TEXTURE_ARRAY(Texture2D, BatchShadowTexture, [MaxBatchVolumes])
             SHADER_PARAMETER_RDG_TEXTURE_ARRAY(Texture3D, BatchShadowColorVolume, [MaxBatchVolumes])
@@ -421,6 +421,8 @@ namespace
 			SHADER_PARAMETER(uint32, OutputMode)
 			// [DeferredToon] Linear authored endpoints for independent output.
 			SHADER_PARAMETER(float, BaseColorWeight)
+            SHADER_PARAMETER_ARRAY(FVector4f, MaterialWeights, [FDeferredToonVolumeSceneProxy::MaterialClassCount])
+            SHADER_PARAMETER_ARRAY(FVector4f, MaterialTints, [FDeferredToonVolumeSceneProxy::MaterialClassCount])
 			SHADER_PARAMETER(float, ToonShadowThreshold)
 			SHADER_PARAMETER(FVector4f, ToonLitColor)
 			SHADER_PARAMETER(FVector4f, ToonDarkColor)
@@ -573,7 +575,7 @@ namespace
         const DeferredToonDebugPreview::FState& Preview)
     {
         if (Preview.bActive) { return uint32(Preview.ShaderId); }
-        return Volume.DebugView == 255u ? uint32(GetDeferredToonVolumeDebugView()) : FMath::Min<uint32>(Volume.DebugView, 66u);
+        return Volume.DebugView == 255u ? uint32(GetDeferredToonVolumeDebugView()) : FMath::Min<uint32>(Volume.DebugView, uint32(EDeferredToonDebugView::MaterialWeights));
     }
 
     static void SelectViewVolumes(const FViewInfo& View, const DeferredToonDebugPreview::FState& Preview,
@@ -655,6 +657,11 @@ namespace
 		PassParameters->OutputMode = uint32(Volume.OutputMode);
 		// [DeferredToon] Colors are scene-linear, pre-exposed once in the shader.
 		PassParameters->BaseColorWeight = Volume.BaseColorWeight;
+        for (int32 Id = 0; Id < FDeferredToonVolumeSceneProxy::MaterialClassCount; ++Id)
+        {
+            PassParameters->MaterialWeights[Id] = Volume.MaterialWeights[Id];
+            PassParameters->MaterialTints[Id] = Volume.MaterialTints[Id];
+        }
 		PassParameters->ToonShadowThreshold = Volume.ToonShadowThreshold;
 		PassParameters->ToonLitColor = FVector4f(Volume.ToonLitColor.R, Volume.ToonLitColor.G, Volume.ToonLitColor.B, Volume.ToonLitColor.A);
 		PassParameters->ToonDarkColor = FVector4f(Volume.ToonDarkColor.R, Volume.ToonDarkColor.G, Volume.ToonDarkColor.B, Volume.ToonDarkColor.A);
@@ -946,11 +953,15 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
         if (View.ViewState && !View.bStatePrevViewInfoIsReadOnly) { View.ViewState->PrevFrameViewInfo.DeferredToonOutlineHistory.Reset(); }
         return Inputs.SceneColor;
     }
-    // Fullscreen input diagnostics still inspect individual volumes. Normal
-    // output and outline diagnostics use the actual merged region ownership.
+    // A common material preview must use the same region winner as the beauty pass.
+    // Do not merge two shared boxes when their local diagnostic selections differ.
+    const uint32 FirstView = ResolveDebugView(*Volumes[0], Preview);
+    const bool bMaterialPreview = FirstView == uint32(EDeferredToonDebugView::MaterialClass)
+        || FirstView == uint32(EDeferredToonDebugView::MaterialWeights);
     const bool bAllowRegions = !Volumes.ContainsByPredicate([&](const auto* V)
     {
         const uint32 Debug = ResolveDebugView(*V, Preview);
+        if (bMaterialPreview) { return Debug != FirstView; }
         return Debug != 0u && !IsDeferredToonOutlineDebug(Debug);
     });
     // Preserve every original box before shared-style representatives replace them.

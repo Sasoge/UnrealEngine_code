@@ -60,6 +60,24 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
     // [DeferredToon] Capture actual endpoints, not the legacy half-texel LUT
     // samples. Changing this mode must not change the legacy curve mapping.
     BaseColorWeight = FMath::Clamp(Style_BaseColorWeight, 0.0f, 1.0f);
+    static_assert(MaterialClassCount == int32(EDeferredToonMaterialClass::Custom) + 1);
+    const auto Unit = [](float V) { return FMath::IsFinite(V) ? FMath::Clamp(V, 0.f, 1.f) : 0.f; };
+    const auto ChannelValue = [](float V) { return FMath::IsFinite(V) ? FMath::Clamp(V, 0.f, 65504.f) : 0.f; };
+    const float Lit = Style_bSeparateBaseColorWeights ? Unit(Style_LitBaseColorWeight) : BaseColorWeight;
+    const float Dark = Style_bSeparateBaseColorWeights ? Unit(Style_ShadowBaseColorWeight) : BaseColorWeight;
+    for (auto& Row : MaterialWeights) { Row = FVector4f(Lit, Dark, 0.f, 0.f); }
+    for (auto& Row : MaterialTints) { Row = FVector4f(0.f, 0.f, 0.f, 0.f); }
+    MaterialWeights[0].Z = Style_bSeparateBaseColorWeights ? 1.f : 0.f;
+    MaterialWeights[0].W = Style_bInferMaterialClasses ? 1.f : 0.f;
+    for (const FDeferredToonMaterialResponse& Response : Style_MaterialResponses)
+    {
+        const int32 Id = int32(Response.MaterialClass);
+        if (Id <= 0 || Id >= MaterialClassCount) { continue; }
+        MaterialWeights[0].Z = 1.f;
+        MaterialWeights[Id] = FVector4f(Unit(Response.LitBaseColorWeight), Unit(Response.ShadowBaseColorWeight), 0.f, 0.f);
+        const FLinearColor& Tint = Response.ShadowTint;
+        MaterialTints[Id] = FVector4f(ChannelValue(Tint.R), ChannelValue(Tint.G), ChannelValue(Tint.B), Unit(Response.ShadowTintWeight));
+    }
     ToonShadowThreshold = FMath::Clamp(Style_ToonShadowThreshold, 0.001f, 1.0f);
     const bool bLightDriven = OutputMode == static_cast<uint8>(EDeferredToonVolumeOutputMode::DirectLightGrade);
     ToonLitColor = !bLightDriven && Style_LightingColorCurve ? Style_LightingColorCurve->GetLinearColorValue(1.0f) : FLinearColor::White;
