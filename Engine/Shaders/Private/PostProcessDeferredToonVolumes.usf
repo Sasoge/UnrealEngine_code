@@ -66,7 +66,6 @@ float EdgeFalloff;
 float ShadowColorVolumeWeight;
 float BlendWeight;
 uint OutlineOwnerIndex;
-DECLARE_SCALAR_ARRAY(uint, OutlineRegionLabels, 8);
 uint OutputMode;
 float BaseColorWeight;
 float4 MaterialWeights[7];
@@ -80,7 +79,7 @@ uint bEffectiveLightAvailable;
 float EffectiveLightThreshold;
 uint LightBandCount;
 float4 LightBandParams[8];
-float4 LightBandColors[8];
+float4 LightBandColors[56]; // 7 classes x 8 bands, RGB + outline region
 float LitColorReplaceWeight;
 float ShadowColorReplaceWeight;
 float OtherLightingWeight;
@@ -522,7 +521,7 @@ bool FitToonBandCrossing(float2 UV, float Depth, float Response, float Threshold
     return Distance <= 4.0;
 }
 
-FToonBandEdge ResolveDiffuseBandEdge(float2 UV, float Depth, float Response, float Shadow, uint Tier, bool DistinctShadow)
+FToonBandEdge ResolveDiffuseBandEdge(float2 UV, float Depth, float Response, float Shadow, uint Tier, bool DistinctShadow, uint PaletteOffset)
 {
     FToonBandEdge Edge;
     Edge.Selected = SelectDeferredToonLightBand(Response, Shadow);
@@ -552,7 +551,7 @@ FToonBandEdge ResolveDiffuseBandEdge(float2 UV, float Depth, float Response, flo
     Edge.Selected = Offset >= 0 ? Upper : Upper - 1u;
     Edge.Other = Offset >= 0 ? Upper - 1u : Upper;
     Edge.OtherCoverage = saturate(0.5 - abs(Offset) / Span);
-    if ((DistinctShadow && Upper == 1u) || TOON_SCALAR(OutlineRegionLabels, Upper) != TOON_SCALAR(OutlineRegionLabels, Upper - 1u))
+    if ((DistinctShadow && Upper == 1u) || TOON_VECTOR(LightBandColors, PaletteOffset + Upper).w != TOON_VECTOR(LightBandColors, PaletteOffset + Upper - 1u).w)
     {
         Edge.OutlineDistance = Distance;
     }
@@ -581,11 +580,10 @@ float3 ToonClassPreview(uint Id)
     return 0.06f.xxx;
 }
 
-float3 PaletteBandColor(uint Band, float4 VolumeColor, float4 ShadowTexel, float4 ClassTint)
+float3 PaletteBandColor(uint Band, float4 VolumeColor, float4 ShadowTexel, uint PaletteOffset)
 {
     float Mapping = saturate(TOON_VECTOR(LightBandParams, Band).z);
-    float3 Color = max(TOON_VECTOR(LightBandColors, Band).rgb, 0);
-    if (Band == 0u) { Color = lerp(Color, max(ClassTint.rgb, 0), ClassTint.a); }
+    float3 Color = max(TOON_VECTOR(LightBandColors, PaletteOffset + Band).rgb, 0);
     if (bShadowColorVolumeValid != 0u)
     {
         Color = lerp(Color, max(VolumeColor.rgb, 0), saturate(ShadowColorVolumeWeight) * Mapping);
@@ -1195,11 +1193,12 @@ void EvaluateToonVolume(
     uint ClassId = ResolveToonClass(bValidEmissive ? EmissiveSample.a : 0, GBufferData, Defaults.w > 0);
     bool UseResponses = Defaults.z > 0 && (OutputMode == 3u || OutputMode == 4u);
     float2 Influence = UseResponses ? TOON_VECTOR(MaterialWeights, ClassId).xy : BaseColorWeight.xx;
+    uint PaletteOffset = UseResponses ? ClassId * 8u : 0u;
     float4 ClassTint = UseResponses ? TOON_VECTOR(MaterialTints, ClassId) : 0;
     // Recompose can fold equal palette entries. A distinct response makes the
     // dark endpoint unique again even if both artist colors were identical.
     bool DistinctShadow = OutputMode == 3u && (Influence.x != Influence.y || ClassTint.a > 0);
-    const FToonBandEdge BandEdge = ResolveDiffuseBandEdge(UV, SceneDepth, EffectiveLight.a, ShadowChannelMask, DetailTier, DistinctShadow);
+    const FToonBandEdge BandEdge = ResolveDiffuseBandEdge(UV, SceneDepth, EffectiveLight.a, ShadowChannelMask, DetailTier, DistinctShadow, PaletteOffset);
     const uint SelectedLightBand = BandEdge.Selected;
     const float ShadowMapping = LightBandCount > 0u ? saturate(TOON_VECTOR(LightBandParams, SelectedLightBand).z) : ToonBinaryShadowMask;
     const bool HasShadowPaint = (OutputMode == 3u || OutputMode == 4u) && bShadowTextureValid != 0u
@@ -1228,7 +1227,7 @@ void EvaluateToonVolume(
     if (LightBandCount > 0u)
     {
         MappedBandColorWeight = TOON_VECTOR(LightBandParams, SelectedLightBand).w;
-        MappedBandColor = PaletteBandColor(SelectedLightBand, VolumeColor, ShadowTexel, ClassTint);
+        MappedBandColor = PaletteBandColor(SelectedLightBand, VolumeColor, ShadowTexel, PaletteOffset);
     }
 
 	if (DebugView == 67u)
@@ -1492,7 +1491,7 @@ void EvaluateToonVolume(
         if (BandEdge.OtherCoverage > 0)
         {
             float4 OtherParams = TOON_VECTOR(LightBandParams, BandEdge.Other);
-            float3 OtherColor = PaletteBandColor(BandEdge.Other, VolumeColor, ShadowTexel, ClassTint);
+            float3 OtherColor = PaletteBandColor(BandEdge.Other, VolumeColor, ShadowTexel, PaletteOffset);
             float3 OtherDirect = GradeDiffuseBand(BandEdge.Other > 0u, OtherColor, OtherParams.w, OtherParams.y, NativeDirect, BandEdge.Other > 0u ? LitMaterial : DarkMaterial, Incident);
             GradedDirect = lerp(GradedDirect, OtherDirect, BandEdge.OtherCoverage);
         }
@@ -1657,7 +1656,7 @@ void EvaluateToonVolume(
             // Negative labels identify far-tier silhouettes.
             const bool FarContour = ValidSurface && Simplified && DetailTier == 2;
             const float SurfaceLabel = DistinctShadow && RegionIndex == 0u
-                ? 9.0f : float(TOON_SCALAR(OutlineRegionLabels, min(RegionIndex, 7u)));
+                ? 9.0f : TOON_VECTOR(LightBandColors, PaletteOffset + min(RegionIndex, 7u)).w;
             const float BandLabel = FarContour ? -(1.0f + FarBandPosition) : ValidBand ? SurfaceLabel : 0.0f;
             // The alpha channel already distinguishes ordinary/cluster surfaces and
             // the middle tier. One exact fractional bit marks a visible shadow band.

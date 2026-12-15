@@ -249,6 +249,7 @@ bool FDetailCustomizationsModule::IsDevelopmentStatusWarningSupressed(const UCla
 
 void FDetailCustomizationsModule::RegisterPropertyTypeCustomizations()
 {
+    RegisterCustomPropertyTypeLayout("DeferredToonClassPalette", FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FDeferredToonClassPaletteDetails::MakeInstance));
 	RegisterCustomPropertyTypeLayout("SoftObjectPath", FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FSoftObjectPathCustomization::MakeInstance));
 	RegisterCustomPropertyTypeLayout("SoftClassPath", FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FSoftClassPathCustomization::MakeInstance));
 	RegisterCustomPropertyTypeLayout("DataTableRowHandle", FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FDataTableCustomizationLayout::MakeInstance));

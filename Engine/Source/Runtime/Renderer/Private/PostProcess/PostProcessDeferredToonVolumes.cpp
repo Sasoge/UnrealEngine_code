@@ -381,7 +381,7 @@ namespace
 			SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
 			SHADER_PARAMETER_STRUCT(FScreenPassTextureViewportParameters, Input)
 			SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneTextureUniformParameters, SceneTextures)
-            SHADER_PARAMETER_ARRAY(FVector4f, ToonVolumeData, [MaxBatchVolumes * 170])
+            SHADER_PARAMETER_ARRAY(FVector4f, ToonVolumeData, [MaxBatchVolumes * 216])
             SHADER_PARAMETER(uint32, ToonVolumeCount)
             SHADER_PARAMETER_RDG_TEXTURE_ARRAY(Texture2D, BatchShadowTexture, [MaxBatchVolumes])
             SHADER_PARAMETER_RDG_TEXTURE_ARRAY(Texture3D, BatchShadowColorVolume, [MaxBatchVolumes])
@@ -416,7 +416,6 @@ namespace
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, PreviousOutlineLayers)
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, PreviousOutlineTexture)
             SHADER_PARAMETER(uint32, OutlineOwnerIndex)
-            SHADER_PARAMETER_SCALAR_ARRAY(uint32, OutlineRegionLabels, [8])
 			SHADER_PARAMETER(float, BlendWeight)
 			SHADER_PARAMETER(uint32, OutputMode)
 			// [DeferredToon] Linear authored endpoints for independent output.
@@ -436,7 +435,7 @@ namespace
 			// [DeferredToon] Sorted discrete palette, no per-band shader permutations.
 			SHADER_PARAMETER(uint32, LightBandCount)
 			SHADER_PARAMETER_ARRAY(FVector4f, LightBandParams, [FDeferredToonVolumeSceneProxy::MaxLightBands])
-			SHADER_PARAMETER_ARRAY(FVector4f, LightBandColors, [FDeferredToonVolumeSceneProxy::MaxLightBands])
+			SHADER_PARAMETER_ARRAY(FVector4f, LightBandColors, [FDeferredToonVolumeSceneProxy::PaletteSize])
 			SHADER_PARAMETER(float, LitColorReplaceWeight)
 			SHADER_PARAMETER(float, ShadowColorReplaceWeight)
 			SHADER_PARAMETER(float, OtherLightingWeight)
@@ -651,8 +650,6 @@ namespace
         PassParameters->OutlineOwnerIndex = OutlineOwnerIndex;
         PassParameters->PreviousOutlineLayers = OutlineLayers ? *OutlineLayers : GSystemTextures.GetBlackDummy(GraphBuilder);
         PassParameters->PreviousOutlineTexture = OutlineTexture ? *OutlineTexture : GSystemTextures.GetBlackDummy(GraphBuilder);
-        for (int32 Index = 0; Index < 8; ++Index)
-        { GET_SCALAR_ARRAY_ELEMENT(PassParameters->OutlineRegionLabels, Index) = Volume.OutlineRegionLabels[Index]; }
 		PassParameters->BlendWeight = Volume.BlendWeight;
 		PassParameters->OutputMode = uint32(Volume.OutputMode);
 		// [DeferredToon] Colors are scene-linear, pre-exposed once in the shader.
@@ -672,7 +669,10 @@ namespace
 		for (int32 Index = 0; Index < FDeferredToonVolumeSceneProxy::MaxLightBands; ++Index)
 		{
 			PassParameters->LightBandParams[Index] = Volume.LightBandParams[Index];
-			PassParameters->LightBandColors[Index] = Volume.LightBandColors[Index];
+        }
+        for (int32 Index = 0; Index < FDeferredToonVolumeSceneProxy::PaletteSize; ++Index)
+        {
+            PassParameters->LightBandColors[Index] = Volume.LightBandColors[Index];
 		}
 		PassParameters->LitColorReplaceWeight = Volume.LitColorReplaceWeight;
 		PassParameters->ShadowColorReplaceWeight = Volume.ShadowColorReplaceWeight;

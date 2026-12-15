@@ -20,6 +20,7 @@
 
 #include "Components/DeferredToonVolumeComponent.h"
 #include "DetailCategoryBuilder.h"
+#include "IDetailChildrenBuilder.h"
 #include "DetailLayoutBuilder.h"
 #include "IDetailPropertyRow.h"
 #include "PropertyHandle.h"
@@ -322,6 +323,70 @@ void FDeferredToonVolumeDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBu
                 }
             }
             return EVisibility::Collapsed;
+        }));
+    }
+}
+
+void FDeferredToonClassPaletteDetails::CustomizeHeader(TSharedRef<IPropertyHandle> Handle, FDetailWidgetRow& Header,
+    IPropertyTypeCustomizationUtils& Utils)
+{
+    Header.NameContent()[ Handle->CreatePropertyNameWidget() ];
+}
+
+void FDeferredToonClassPaletteDetails::CustomizeChildren(TSharedRef<IPropertyHandle> Handle, IDetailChildrenBuilder& Children,
+    IPropertyTypeCustomizationUtils& Utils)
+{
+    using FPalette = FDeferredToonClassPalette;
+    const bool bChinese = DeferredToonDetailsLanguage::IsChinese();
+    TArray<UObject*> Owners;
+    Handle->GetOuterObjects(Owners);
+    TArray<TWeakObjectPtr<UObject>> Targets;
+    for (UObject* Owner : Owners) { Targets.Add(Owner); }
+    const auto ActiveBands = [Targets]()
+    {
+        const auto Count = [](const auto* Style)
+        {
+            return Style->bUseLightBands ? FMath::Min(Style->LightBands.Num(), FPalette::SlotCount) : 0;
+        };
+        int32 Result = FPalette::SlotCount;
+        for (const auto& Target : Targets)
+        {
+            if (const auto* Profile = Cast<UDeferredToonShadingProfile>(Target.Get()))
+            {
+                Result = FMath::Min(Result, Count(Profile));
+            }
+            else if (const auto* Component = Cast<UDeferredToonVolumeComponent>(Target.Get()))
+            {
+                Result = FMath::Min(Result, Count(Component));
+            }
+        }
+        return Result;
+    };
+    Children.AddCustomRow(FText::FromString(TEXT("Light bands 明暗分档")))
+        .Visibility(TAttribute<EVisibility>::CreateLambda([ActiveBands]()
+        {
+            return ActiveBands() < 2 ? EVisibility::Visible : EVisibility::Collapsed;
+        }))
+        .WholeRowContent()[SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(bChinese
+            ? TEXT("请在明暗分档中启用多档并设置至少两档。已有配色会保留。")
+            : TEXT("Enable multiple light bands and add at least two bands. Saved colors are retained.")))];
+    Children.AddProperty(Handle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FPalette, Curve)).ToSharedRef());
+    Children.AddProperty(Handle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FPalette, CurveWeight)).ToSharedRef());
+    auto Slots = Handle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FPalette, Overrides))->AsArray();
+    uint32 Num = 0;
+    if (!Slots || Slots->GetNumElements(Num) != FPropertyAccess::Success) { return; }
+    for (int32 Index = 0; Index < FPalette::SlotCount && uint32(Index) < Num; ++Index)
+    {
+        const bool bLast = Index == FPalette::SlotCount - 1;
+        const FString Label = Index == 0 ? (bChinese ? TEXT("阴影档") : TEXT("Shadow"))
+            : bLast ? (bChinese ? TEXT("亮面档") : TEXT("Brightest"))
+            : FString::Printf(TEXT("%s %d"), bChinese ? TEXT("过渡档") : TEXT("Transition"), Index);
+        IDetailPropertyRow& Row = Children.AddProperty(Slots->GetElement(Index));
+        Row.DisplayName(FText::FromString(Label));
+        Row.Visibility(TAttribute<EVisibility>::CreateLambda([ActiveBands, Index, bLast]()
+        {
+            const int32 Count = ActiveBands();
+            return Count >= 2 && (bLast || Index < Count - 1) ? EVisibility::Visible : EVisibility::Collapsed;
         }));
     }
 }

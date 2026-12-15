@@ -63,7 +63,9 @@ public:
     static constexpr int32 MaxLightBands = 8;
     uint32 LightBandCount = 0;
     TStaticArray<FVector4f, MaxLightBands> LightBandParams;
-    TStaticArray<FVector4f, MaxLightBands> LightBandColors;
+    static constexpr int32 PaletteSize = MaterialClassCount * MaxLightBands;
+    // Class-major RGB and its equivalent outline region in W. Row 0 is the global palette.
+    TStaticArray<FVector4f, PaletteSize> LightBandColors;
     float LitColorReplaceWeight = 0.0f;
     float ShadowColorReplaceWeight = 1.0f;
     float OtherLightingWeight = 1.0f;
@@ -84,7 +86,6 @@ public:
     float OutlineWidth = 2.0f;
     float OutlineOpacity = 1.0f;
     float OutlineDepthThreshold = 0.02f;
-    TStaticArray<uint32, MaxLightBands> OutlineRegionLabels;
     uint8 DirectSpecularStyle = 0;
     float DirectSpecularThreshold = 0.1f;
     static constexpr int32 MaxSpecularBands = 8;

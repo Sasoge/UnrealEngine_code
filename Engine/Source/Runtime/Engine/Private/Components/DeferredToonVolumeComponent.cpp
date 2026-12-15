@@ -126,6 +126,14 @@ void UDeferredToonVolumeComponent::BindCurveDelegates()
         BoundShadowColorCurve = DarkCurve;
         ShadowColorCurveChangedHandle = DarkCurve->OnUpdateCurve.AddUObject(this, &UDeferredToonVolumeComponent::OnReferencedCurveChanged);
     }
+    for (const auto& Response : Shared ? Shared->MaterialResponses : MaterialResponses)
+    {
+        UCurveLinearColor* Curve = Response.BandPalette.Curve.Get();
+        if (Curve && Curve != LitCurve && Curve != DarkCurve && Curve != BandCurve && !BoundClassCurves.Contains(Curve))
+        {
+            BoundClassCurves.Add(Curve, Curve->OnUpdateCurve.AddUObject(this, &UDeferredToonVolumeComponent::OnReferencedCurveChanged));
+        }
+    }
     // [DeferredToon] Editing the band palette must refresh CPU-sampled band colors.
     if (BandCurve)
     {
@@ -142,6 +150,11 @@ void UDeferredToonVolumeComponent::UnbindCurveDelegates()
     if (BoundLightingColorCurve.IsValid() && LightingColorCurveChangedHandle.IsValid()) BoundLightingColorCurve->OnUpdateCurve.Remove(LightingColorCurveChangedHandle);
     if (BoundShadowColorCurve.IsValid() && ShadowColorCurveChangedHandle.IsValid()) BoundShadowColorCurve->OnUpdateCurve.Remove(ShadowColorCurveChangedHandle);
     if (BoundLightBandColorCurve.IsValid() && LightBandColorCurveChangedHandle.IsValid()) BoundLightBandColorCurve->OnUpdateCurve.Remove(LightBandColorCurveChangedHandle); // [DeferredToon]
+    for (const auto& Entry : BoundClassCurves)
+    {
+        if (UCurveBase* Curve = Entry.Key.Get()) { Curve->OnUpdateCurve.Remove(Entry.Value); }
+    }
+    BoundClassCurves.Reset();
     FalloffCurveChangedHandle.Reset();
     LightingColorCurveChangedHandle.Reset();
     ShadowColorCurveChangedHandle.Reset();
@@ -279,6 +292,7 @@ void UDeferredToonVolumeComponent::SetMaterialResponses(const TArray<FDeferredTo
     if (!AreDynamicDataChangesAllowed()) { return; }
     MaterialResponses = Responses;
     bInferMaterialClasses = bInferClasses;
+    BindCurveDelegates();
     MarkRenderStateDirty();
 }
 
@@ -406,6 +420,7 @@ void UDeferredToonVolumeComponent::HandlePostEditChange(FName PropertyName)
         if (PropertyName == GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, FalloffCurve) ||
             PropertyName == GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, LightingColorCurve) ||
             PropertyName == GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, ShadowColorCurve) ||
+            PropertyName == GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, MaterialResponses) ||
             PropertyName == GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, LightBandColorCurve)) // [DeferredToon]
         {
             BindCurveDelegates();

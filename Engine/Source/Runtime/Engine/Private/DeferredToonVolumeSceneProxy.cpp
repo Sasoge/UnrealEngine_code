@@ -75,12 +75,14 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
     for (auto& Row : MaterialTints) { Row = FVector4f(0.f, 0.f, 0.f, 0.f); }
     MaterialWeights[0].Z = Style_bSeparateBaseColorWeights ? 1.f : 0.f;
     MaterialWeights[0].W = Style_bInferMaterialClasses ? 1.f : 0.f;
+    const FDeferredToonClassPalette* ClassPalettes[MaterialClassCount] = {};
     for (const FDeferredToonMaterialResponse& Response : Style_MaterialResponses)
     {
         const int32 Id = int32(Response.MaterialClass);
         if (Id <= 0 || Id >= MaterialClassCount) { continue; }
         MaterialWeights[0].Z = 1.f;
         MaterialWeights[Id] = FVector4f(Unit(Response.LitBaseColorWeight), Unit(Response.ShadowBaseColorWeight), 0.f, 0.f);
+        ClassPalettes[Id] = &Response.BandPalette;
         const FLinearColor& Tint = Response.ShadowTint;
         MaterialTints[Id] = FVector4f(ChannelValue(Tint.R), ChannelValue(Tint.G), ChannelValue(Tint.B), Unit(Response.ShadowTintWeight));
     }
@@ -175,7 +177,7 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
     for (int32 Index = 0; Index < MaxLightBands; ++Index)
     {
         LightBandParams[Index] = FVector4f(0, 0, 0, 0);
-        LightBandColors[Index] = FVector4f(0, 0, 0, 1);
+        LightBandColors[Index] = FVector4f(0, 0, 0, float(Index + 1));
     }
     if (Style_bUseLightBands && Style_LightBands.Num() >= 2)
     {
@@ -200,7 +202,7 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
             const float Replacement = bLightDriven ? (Index == 0 ? ShadowColorReplaceWeight : 1.0f)
                 : FMath::Lerp(ShadowColorReplaceWeight, LitColorReplaceWeight, Band.Value);
             LightBandParams[Index] = FVector4f(Band.MinResponse, Band.Value, Band.ShadowMappingWeight, FMath::Clamp(Replacement, 0.0f, 1.0f));
-            LightBandColors[Index] = FVector4f(Color.R, Color.G, Color.B, 1.0f);
+            LightBandColors[Index] = FVector4f(Color.R, Color.G, Color.B, float(Index + 1));
         }
     }
     ShadowTextureWeight = Style_ShadowTextureWeight;
@@ -233,25 +235,61 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
         OutlineColor.Component(Channel) = FMath::IsFinite(OutlineColor.Component(Channel))
             ? FMath::Clamp(OutlineColor.Component(Channel), 0.0f, 65504.0f) : 0.0f;
     }
-    // Region equivalence depends on authored mapping, never on scene luminance.
-    for (int32 Index = 0; Index < MaxLightBands; ++Index) { OutlineRegionLabels[Index] = Index + 1; }
-    if (LightBandCount > 0)
+    // Resolve on the game thread. Curves never reach the pixel shader. Slots at
+    // either end remain stable when a profile changes its number of transitions.
+    static_assert(MaxLightBands == FDeferredToonClassPalette::SlotCount);
+    if (!LightBandCount && !bLightDriven && ToonLitColor == ToonDarkColor && LitColorReplaceWeight == ShadowColorReplaceWeight
+        && ShadowTextureWeight <= 0.0f && ShadowColorVolumeWeight <= 0.0f)
     {
-        for (uint32 Index = 1; Index < LightBandCount; ++Index)
+        LightBandColors[1].W = LightBandColors[0].W;
+    }
+    for (int32 Id = 0; Id < MaterialClassCount; ++Id)
+    {
+        const FDeferredToonClassPalette* Palette = ClassPalettes[Id];
+        FVector4f* Row = LightBandColors.GetData() + Id * MaxLightBands;
+        for (int32 Index = 0; Index < MaxLightBands; ++Index)
         {
-            for (uint32 Other = 0; Other < Index; ++Other)
+            Row[Index] = LightBandColors[Index];
+            if (uint32(Index) >= LightBandCount) { continue; }
+            FVector4f& Entry = Row[Index];
+            Entry.W = float(Index + 1);
+            if (Palette)
+            {
+                const auto Blend = [&](const FLinearColor& Target, float Weight)
+                {
+                    const FVector4f Clean(ChannelValue(Target.R), ChannelValue(Target.G), ChannelValue(Target.B), Entry.W);
+                    Entry = FMath::Lerp(Entry, Clean, Unit(Weight));
+                };
+                if (Index == 0)
+                {
+                    const FVector4f& Tint = MaterialTints[Id];
+                    Blend(FLinearColor(Tint.X, Tint.Y, Tint.Z), Tint.W);
+                }
+                if (Palette->Curve && Palette->CurveWeight > 0.f)
+                {
+                    Blend(Palette->Curve->GetLinearColorValue(LightBandParams[Index].Y), Palette->CurveWeight);
+                }
+                const int32 Slot = uint32(Index + 1) == LightBandCount ? MaxLightBands - 1 : Index;
+                if (Palette->Overrides.IsValidIndex(Slot) && Palette->Overrides[Slot].bOverride)
+                {
+                    const auto& Override = Palette->Overrides[Slot];
+                    Blend(Override.Color, Override.Weight);
+                }
+            }
+            // Two globally identical bands may now differ for just one class.
+            for (int32 Other = 0; Other < Index; ++Other)
             {
                 if ((!bLightDriven || (Other != 0 && LightBandParams[Index].Y == LightBandParams[Other].Y))
-                    && LightBandColors[Index] == LightBandColors[Other]
+                    && Entry.X == Row[Other].X && Entry.Y == Row[Other].Y && Entry.Z == Row[Other].Z
                     && LightBandParams[Index].Z == LightBandParams[Other].Z
                     && LightBandParams[Index].W == LightBandParams[Other].W)
-                { OutlineRegionLabels[Index] = OutlineRegionLabels[Other]; break; }
+                {
+                    Entry.W = Row[Other].W;
+                    break;
+                }
             }
         }
     }
-    else if (!bLightDriven && ToonLitColor == ToonDarkColor && LitColorReplaceWeight == ShadowColorReplaceWeight
-        && ShadowTextureWeight <= 0.0f && ShadowColorVolumeWeight <= 0.0f)
-    { OutlineRegionLabels[1] = OutlineRegionLabels[0]; }
     DebugView = static_cast<uint8>(Component->DebugView);
     bUseStyleProfile = Style_StyleSource == EDeferredToonStyleSource::StyleProfile &&
         Style_StyleProfile != nullptr && Style_StyleProfile->Layers.Num() > 0;

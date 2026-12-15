@@ -716,6 +716,7 @@ protected:
     TWeakObjectPtr<UCurveBase> BoundFalloffCurve;
     TWeakObjectPtr<UCurveBase> BoundLightingColorCurve;
     TWeakObjectPtr<UCurveBase> BoundShadowColorCurve;
+    TMap<TWeakObjectPtr<UCurveBase>, FDelegateHandle> BoundClassCurves;
     TWeakObjectPtr<UCurveBase> BoundLightBandColorCurve; // [DeferredToon]
 #endif
 

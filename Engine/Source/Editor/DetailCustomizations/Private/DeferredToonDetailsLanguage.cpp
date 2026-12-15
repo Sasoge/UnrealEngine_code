@@ -200,9 +200,22 @@ void Apply(bool bChinese)
         {TEXT("LitBaseColorWeight"), TEXT("亮部固有色保留"), TEXT("非最暗档乘入的材质底色比例。")},
         {TEXT("ShadowBaseColorWeight"), TEXT("暗部固有色保留"), TEXT("最暗档乘入的材质底色比例。")},
         {TEXT("ShadowTintWeight"), TEXT("阴影目标色权重"), TEXT("0 沿用盒体，1 使用此类别目标色，随后仍可叠加阴影纹理。")},
-        {TEXT("ShadowTint"), TEXT("阴影目标色"), TEXT("替换最暗档的颜色，不改变投影范围。")},
+        {TEXT("ShadowTint"), TEXT("阴影目标色"), TEXT("先作用于最暗档，随后可由分类曲线和独立档位色覆盖。")},
+        {TEXT("BandPalette"), TEXT("分类档位配色"), TEXT("启用明暗分档后生效。按受光下限排序，首尾固定，隐藏的过渡档保留设置。")},
     };
     TranslateProperties(FindObject<UScriptStruct>(nullptr, TEXT("/Script/Engine.DeferredToonMaterialResponse")), ResponseProperties, bChinese);
+    const FPropertyText ClassPaletteProperties[] = {
+        {TEXT("Curve"), TEXT("分类配色曲线"), TEXT("按各档的档位值采样线性 RGB，覆盖全局配色和原阴影目标色。留空时沿用原配色。")},
+        {TEXT("CurveWeight"), TEXT("曲线权重"), TEXT("0 保留原配色，1 使用分类曲线。各档可以单独覆盖。")},
+        {TEXT("Overrides"), TEXT("独立档位色"), TEXT("首尾固定，中间档按受光下限从低到高排列。")},
+    };
+    TranslateProperties(FindObject<UScriptStruct>(nullptr, TEXT("/Script/Engine.DeferredToonClassPalette")), ClassPaletteProperties, bChinese);
+    const FPropertyText ClassBandProperties[] = {
+        {TEXT("bOverride"), TEXT("覆盖此档颜色"), TEXT("勾选后按权重覆盖分类曲线或原配色。")},
+        {TEXT("Color"), TEXT("目标色"), TEXT("此档的线性颜色，之后仍参与材质、灯色和阴影纹理计算。")},
+        {TEXT("Weight"), TEXT("目标色权重"), TEXT("0 沿用下层配色，1 完全采用此档目标色。")},
+    };
+    TranslateProperties(FindObject<UScriptStruct>(nullptr, TEXT("/Script/Engine.DeferredToonClassBandOverride")), ClassBandProperties, bChinese);
     const FEnumText MaterialClasses[] = {
         {TEXT("Default"), TEXT("0 默认")}, {TEXT("Building"), TEXT("1 建筑")}, {TEXT("Road"), TEXT("2 道路")},
         {TEXT("Vegetation"), TEXT("3 植被")}, {TEXT("Metal"), TEXT("4 金属")}, {TEXT("Skin"), TEXT("5 皮肤")}, {TEXT("Custom"), TEXT("6 自定义")},

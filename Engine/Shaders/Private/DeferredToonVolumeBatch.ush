@@ -1,99 +1,98 @@
 // Uniform rows are read on demand; do not materialize all palette arrays per pixel.
-float4 ToonVolumeData[680];
+float4 ToonVolumeData[864];
 uint ToonVolumeCount;
 static uint ToonVolumeIndex;
-#define WorldToLocal float4x4(ToonVolumeData[ToonVolumeIndex*170+0+0], ToonVolumeData[ToonVolumeIndex*170+0+1], ToonVolumeData[ToonVolumeIndex*170+0+2], ToonVolumeData[ToonVolumeIndex*170+0+3])
-#define LocalBoxExtent ToonVolumeData[ToonVolumeIndex*170+4].xyz
-#define EdgeFalloff ToonVolumeData[ToonVolumeIndex*170+5].x
-#define ShadowColorVolumeWeight ToonVolumeData[ToonVolumeIndex*170+6].x
-#define BlendWeight ToonVolumeData[ToonVolumeIndex*170+7].x
-#define OutlineOwnerIndex asuint(ToonVolumeData[ToonVolumeIndex*170+8].x)
-#define OutputMode asuint(ToonVolumeData[ToonVolumeIndex*170+11].x)
-#define BaseColorWeight ToonVolumeData[ToonVolumeIndex*170+12].x
-#define ToonShadowThreshold ToonVolumeData[ToonVolumeIndex*170+13].x
-#define ToonLitColor ToonVolumeData[ToonVolumeIndex*170+14]
-#define ToonDarkColor ToonVolumeData[ToonVolumeIndex*170+15]
-#define bShadowTextureValid asuint(ToonVolumeData[ToonVolumeIndex*170+16].x)
-#define bEffectiveLightAvailable asuint(ToonVolumeData[ToonVolumeIndex*170+17].x)
-#define EffectiveLightThreshold ToonVolumeData[ToonVolumeIndex*170+18].x
-#define LightBandCount asuint(ToonVolumeData[ToonVolumeIndex*170+19].x)
-#define LitColorReplaceWeight ToonVolumeData[ToonVolumeIndex*170+36].x
-#define ShadowColorReplaceWeight ToonVolumeData[ToonVolumeIndex*170+37].x
-#define OtherLightingWeight ToonVolumeData[ToonVolumeIndex*170+38].x
-#define bSpecularAvailable asuint(ToonVolumeData[ToonVolumeIndex*170+39].x)
-#define DirectSpecularStyle asuint(ToonVolumeData[ToonVolumeIndex*170+40].x)
-#define DirectSpecularThreshold ToonVolumeData[ToonVolumeIndex*170+41].x
-#define SpecularBandCount asuint(ToonVolumeData[ToonVolumeIndex*170+42].x)
-#define DirectSpecularColorMode asuint(ToonVolumeData[ToonVolumeIndex*170+51].x)
-#define DirectSpecularColor ToonVolumeData[ToonVolumeIndex*170+52]
-#define DirectSpecularIntensity ToonVolumeData[ToonVolumeIndex*170+53].x
-#define bIndirectDiffuseAvailable asuint(ToonVolumeData[ToonVolumeIndex*170+54].x)
-#define bReflectionClassifierAvailable asuint(ToonVolumeData[ToonVolumeIndex*170+55].x)
-#define bIndirectSpecularAvailable asuint(ToonVolumeData[ToonVolumeIndex*170+56].x)
-#define bOverrideIndirectSpecular asuint(ToonVolumeData[ToonVolumeIndex*170+57].x)
-#define bOnlyTaggedReflections asuint(ToonVolumeData[ToonVolumeIndex*170+58].x)
-#define IndirectSpecularIntensity ToonVolumeData[ToonVolumeIndex*170+59].x
-#define ReflectionStyle asuint(ToonVolumeData[ToonVolumeIndex*170+60].x)
-#define ReflectionDetailRadius ToonVolumeData[ToonVolumeIndex*170+61].x
-#define ReflectionBandCount asuint(ToonVolumeData[ToonVolumeIndex*170+62].x)
-#define ReflectionBandRange ToonVolumeData[ToonVolumeIndex*170+63].x
-#define ReflectionDarkColor ToonVolumeData[ToonVolumeIndex*170+64]
-#define bReflectionStateAvailable asuint(ToonVolumeData[ToonVolumeIndex*170+65].x)
-#define bEmissiveAvailable asuint(ToonVolumeData[ToonVolumeIndex*170+66].x)
-#define bOverrideEmissive asuint(ToonVolumeData[ToonVolumeIndex*170+67].x)
-#define EmissiveIntensity ToonVolumeData[ToonVolumeIndex*170+68].x
-#define MaterialOcclusionMode asuint(ToonVolumeData[ToonVolumeIndex*170+69].x)
-#define MaterialOcclusionStrength ToonVolumeData[ToonVolumeIndex*170+70].x
-#define MaterialOcclusionThreshold ToonVolumeData[ToonVolumeIndex*170+71].x
-#define bOverrideIndirectDiffuse asuint(ToonVolumeData[ToonVolumeIndex*170+72].x)
-#define IndirectDiffuseStyle asuint(ToonVolumeData[ToonVolumeIndex*170+73].x)
-#define IndirectDiffuseThreshold ToonVolumeData[ToonVolumeIndex*170+74].x
-#define IndirectDiffuseDarkColor ToonVolumeData[ToonVolumeIndex*170+75]
-#define IndirectDiffuseIntensity ToonVolumeData[ToonVolumeIndex*170+76].x
-#define IndirectDiffuseColor ToonVolumeData[ToonVolumeIndex*170+77]
-#define IndirectDiffuseColorReplaceWeight ToonVolumeData[ToonVolumeIndex*170+78].x
-#define bSkyOcclusionAvailable asuint(ToonVolumeData[ToonVolumeIndex*170+79].x)
-#define bOverrideSkyOcclusion asuint(ToonVolumeData[ToonVolumeIndex*170+80].x)
-#define SkyOcclusionStrength ToonVolumeData[ToonVolumeIndex*170+81].x
-#define SkyOcclusionColor ToonVolumeData[ToonVolumeIndex*170+82]
-#define SkyOcclusionColorReplaceWeight ToonVolumeData[ToonVolumeIndex*170+83].x
-#define bLumenShortAOAvailable asuint(ToonVolumeData[ToonVolumeIndex*170+84].x)
-#define bOverrideLumenShortRangeAO asuint(ToonVolumeData[ToonVolumeIndex*170+85].x)
-#define LumenShortRangeAOStrength ToonVolumeData[ToonVolumeIndex*170+86].x
-#define bHardIndirectOcclusion asuint(ToonVolumeData[ToonVolumeIndex*170+87].x)
-#define IndirectOcclusionThreshold ToonVolumeData[ToonVolumeIndex*170+88].x
-#define bFilteredAOAvailable asuint(ToonVolumeData[ToonVolumeIndex*170+89].x)
-#define AOFilterDebug asuint(ToonVolumeData[ToonVolumeIndex*170+90].x)
-#define bUnifiedIndirectOcclusion asuint(ToonVolumeData[ToonVolumeIndex*170+91].x)
-#define ShadowTextureWeight ToonVolumeData[ToonVolumeIndex*170+92].x
-#define ShadowTextureTiling ToonVolumeData[ToonVolumeIndex*170+93].xy
-#define ShadowTextureOffset ToonVolumeData[ToonVolumeIndex*170+94].xy
-#define ShadowTextureVariationParams ToonVolumeData[ToonVolumeIndex*170+95]
-#define Priority ToonVolumeData[ToonVolumeIndex*170+96].x
-#define bShadowColorVolumeValid asuint(ToonVolumeData[ToonVolumeIndex*170+97].x)
+#define WorldToLocal float4x4(ToonVolumeData[ToonVolumeIndex*216+0+0], ToonVolumeData[ToonVolumeIndex*216+0+1], ToonVolumeData[ToonVolumeIndex*216+0+2], ToonVolumeData[ToonVolumeIndex*216+0+3])
+#define LocalBoxExtent ToonVolumeData[ToonVolumeIndex*216+4].xyz
+#define EdgeFalloff ToonVolumeData[ToonVolumeIndex*216+5].x
+#define ShadowColorVolumeWeight ToonVolumeData[ToonVolumeIndex*216+6].x
+#define BlendWeight ToonVolumeData[ToonVolumeIndex*216+7].x
+#define OutlineOwnerIndex asuint(ToonVolumeData[ToonVolumeIndex*216+8].x)
+#define OutputMode asuint(ToonVolumeData[ToonVolumeIndex*216+9].x)
+#define BaseColorWeight ToonVolumeData[ToonVolumeIndex*216+10].x
+#define ToonShadowThreshold ToonVolumeData[ToonVolumeIndex*216+11].x
+#define ToonLitColor ToonVolumeData[ToonVolumeIndex*216+12]
+#define ToonDarkColor ToonVolumeData[ToonVolumeIndex*216+13]
+#define bShadowTextureValid asuint(ToonVolumeData[ToonVolumeIndex*216+14].x)
+#define bEffectiveLightAvailable asuint(ToonVolumeData[ToonVolumeIndex*216+15].x)
+#define EffectiveLightThreshold ToonVolumeData[ToonVolumeIndex*216+16].x
+#define LightBandCount asuint(ToonVolumeData[ToonVolumeIndex*216+17].x)
+#define LitColorReplaceWeight ToonVolumeData[ToonVolumeIndex*216+82].x
+#define ShadowColorReplaceWeight ToonVolumeData[ToonVolumeIndex*216+83].x
+#define OtherLightingWeight ToonVolumeData[ToonVolumeIndex*216+84].x
+#define bSpecularAvailable asuint(ToonVolumeData[ToonVolumeIndex*216+85].x)
+#define DirectSpecularStyle asuint(ToonVolumeData[ToonVolumeIndex*216+86].x)
+#define DirectSpecularThreshold ToonVolumeData[ToonVolumeIndex*216+87].x
+#define SpecularBandCount asuint(ToonVolumeData[ToonVolumeIndex*216+88].x)
+#define DirectSpecularColorMode asuint(ToonVolumeData[ToonVolumeIndex*216+97].x)
+#define DirectSpecularColor ToonVolumeData[ToonVolumeIndex*216+98]
+#define DirectSpecularIntensity ToonVolumeData[ToonVolumeIndex*216+99].x
+#define bIndirectDiffuseAvailable asuint(ToonVolumeData[ToonVolumeIndex*216+100].x)
+#define bReflectionClassifierAvailable asuint(ToonVolumeData[ToonVolumeIndex*216+101].x)
+#define bIndirectSpecularAvailable asuint(ToonVolumeData[ToonVolumeIndex*216+102].x)
+#define bOverrideIndirectSpecular asuint(ToonVolumeData[ToonVolumeIndex*216+103].x)
+#define bOnlyTaggedReflections asuint(ToonVolumeData[ToonVolumeIndex*216+104].x)
+#define IndirectSpecularIntensity ToonVolumeData[ToonVolumeIndex*216+105].x
+#define ReflectionStyle asuint(ToonVolumeData[ToonVolumeIndex*216+106].x)
+#define ReflectionDetailRadius ToonVolumeData[ToonVolumeIndex*216+107].x
+#define ReflectionBandCount asuint(ToonVolumeData[ToonVolumeIndex*216+108].x)
+#define ReflectionBandRange ToonVolumeData[ToonVolumeIndex*216+109].x
+#define ReflectionDarkColor ToonVolumeData[ToonVolumeIndex*216+110]
+#define bReflectionStateAvailable asuint(ToonVolumeData[ToonVolumeIndex*216+111].x)
+#define bEmissiveAvailable asuint(ToonVolumeData[ToonVolumeIndex*216+112].x)
+#define bOverrideEmissive asuint(ToonVolumeData[ToonVolumeIndex*216+113].x)
+#define EmissiveIntensity ToonVolumeData[ToonVolumeIndex*216+114].x
+#define MaterialOcclusionMode asuint(ToonVolumeData[ToonVolumeIndex*216+115].x)
+#define MaterialOcclusionStrength ToonVolumeData[ToonVolumeIndex*216+116].x
+#define MaterialOcclusionThreshold ToonVolumeData[ToonVolumeIndex*216+117].x
+#define bOverrideIndirectDiffuse asuint(ToonVolumeData[ToonVolumeIndex*216+118].x)
+#define IndirectDiffuseStyle asuint(ToonVolumeData[ToonVolumeIndex*216+119].x)
+#define IndirectDiffuseThreshold ToonVolumeData[ToonVolumeIndex*216+120].x
+#define IndirectDiffuseDarkColor ToonVolumeData[ToonVolumeIndex*216+121]
+#define IndirectDiffuseIntensity ToonVolumeData[ToonVolumeIndex*216+122].x
+#define IndirectDiffuseColor ToonVolumeData[ToonVolumeIndex*216+123]
+#define IndirectDiffuseColorReplaceWeight ToonVolumeData[ToonVolumeIndex*216+124].x
+#define bSkyOcclusionAvailable asuint(ToonVolumeData[ToonVolumeIndex*216+125].x)
+#define bOverrideSkyOcclusion asuint(ToonVolumeData[ToonVolumeIndex*216+126].x)
+#define SkyOcclusionStrength ToonVolumeData[ToonVolumeIndex*216+127].x
+#define SkyOcclusionColor ToonVolumeData[ToonVolumeIndex*216+128]
+#define SkyOcclusionColorReplaceWeight ToonVolumeData[ToonVolumeIndex*216+129].x
+#define bLumenShortAOAvailable asuint(ToonVolumeData[ToonVolumeIndex*216+130].x)
+#define bOverrideLumenShortRangeAO asuint(ToonVolumeData[ToonVolumeIndex*216+131].x)
+#define LumenShortRangeAOStrength ToonVolumeData[ToonVolumeIndex*216+132].x
+#define bHardIndirectOcclusion asuint(ToonVolumeData[ToonVolumeIndex*216+133].x)
+#define IndirectOcclusionThreshold ToonVolumeData[ToonVolumeIndex*216+134].x
+#define bFilteredAOAvailable asuint(ToonVolumeData[ToonVolumeIndex*216+135].x)
+#define AOFilterDebug asuint(ToonVolumeData[ToonVolumeIndex*216+136].x)
+#define bUnifiedIndirectOcclusion asuint(ToonVolumeData[ToonVolumeIndex*216+137].x)
+#define ShadowTextureWeight ToonVolumeData[ToonVolumeIndex*216+138].x
+#define ShadowTextureTiling ToonVolumeData[ToonVolumeIndex*216+139].xy
+#define ShadowTextureOffset ToonVolumeData[ToonVolumeIndex*216+140].xy
+#define ShadowTextureVariationParams ToonVolumeData[ToonVolumeIndex*216+141]
+#define Priority ToonVolumeData[ToonVolumeIndex*216+142].x
+#define bShadowColorVolumeValid asuint(ToonVolumeData[ToonVolumeIndex*216+143].x)
 // Fullscreen input diagnostics use the legacy permutation; strip them from the batch.
 #define DebugView 0u
-#define InputNumLayers asuint(ToonVolumeData[ToonVolumeIndex*170+129].x)
-uint ToonRead_OutlineRegionLabels(uint Index) { return asuint(ToonVolumeData[ToonVolumeIndex*170+9+(Index>>2u)][Index&3u]); }
-uint ToonRead_InputIds(uint Index) { return asuint(ToonVolumeData[ToonVolumeIndex*170+99+(Index>>2u)][Index&3u]); }
-uint ToonRead_InputChannels(uint Index) { return asuint(ToonVolumeData[ToonVolumeIndex*170+102+(Index>>2u)][Index&3u]); }
-uint ToonRead_InputAvailability(uint Index) { return asuint(ToonVolumeData[ToonVolumeIndex*170+105+(Index>>2u)][Index&3u]); }
-uint ToonRead_InputInverts(uint Index) { return asuint(ToonVolumeData[ToonVolumeIndex*170+111+(Index>>2u)][Index&3u]); }
-uint ToonRead_InputOperations(uint Index) { return asuint(ToonVolumeData[ToonVolumeIndex*170+114+(Index>>2u)][Index&3u]); }
-float ToonRead_InputWeights(uint Index) { return ToonVolumeData[ToonVolumeIndex*170+108+(Index>>2u)][Index&3u]; }
-float ToonRead_FalloffSamples(uint Index) { return ToonVolumeData[ToonVolumeIndex*170+130+(Index>>2u)][Index&3u]; }
-float4 ToonRead_LightBandParams(uint Index) { return ToonVolumeData[ToonVolumeIndex*170+20+Index]; }
-float4 ToonRead_LightBandColors(uint Index) { return ToonVolumeData[ToonVolumeIndex*170+28+Index]; }
-float4 ToonRead_SpecularBandParams(uint Index) { return ToonVolumeData[ToonVolumeIndex*170+43+Index]; }
-float4 ToonRead_InputDefaults(uint Index) { return ToonVolumeData[ToonVolumeIndex*170+117+Index]; }
-float4 ToonRead_LightingColorSamples(uint Index) { return ToonVolumeData[ToonVolumeIndex*170+134+Index]; }
+#define InputNumLayers asuint(ToonVolumeData[ToonVolumeIndex*216+175].x)
+uint ToonRead_InputIds(uint Index) { return asuint(ToonVolumeData[ToonVolumeIndex*216+145+(Index>>2u)][Index&3u]); }
+uint ToonRead_InputChannels(uint Index) { return asuint(ToonVolumeData[ToonVolumeIndex*216+148+(Index>>2u)][Index&3u]); }
+uint ToonRead_InputAvailability(uint Index) { return asuint(ToonVolumeData[ToonVolumeIndex*216+151+(Index>>2u)][Index&3u]); }
+uint ToonRead_InputInverts(uint Index) { return asuint(ToonVolumeData[ToonVolumeIndex*216+157+(Index>>2u)][Index&3u]); }
+uint ToonRead_InputOperations(uint Index) { return asuint(ToonVolumeData[ToonVolumeIndex*216+160+(Index>>2u)][Index&3u]); }
+float ToonRead_InputWeights(uint Index) { return ToonVolumeData[ToonVolumeIndex*216+154+(Index>>2u)][Index&3u]; }
+float ToonRead_FalloffSamples(uint Index) { return ToonVolumeData[ToonVolumeIndex*216+176+(Index>>2u)][Index&3u]; }
+float4 ToonRead_LightBandParams(uint Index) { return ToonVolumeData[ToonVolumeIndex*216+18+Index]; }
+float4 ToonRead_LightBandColors(uint Index) { return ToonVolumeData[ToonVolumeIndex*216+26+Index]; }
+float4 ToonRead_SpecularBandParams(uint Index) { return ToonVolumeData[ToonVolumeIndex*216+89+Index]; }
+float4 ToonRead_InputDefaults(uint Index) { return ToonVolumeData[ToonVolumeIndex*216+163+Index]; }
+float4 ToonRead_LightingColorSamples(uint Index) { return ToonVolumeData[ToonVolumeIndex*216+180+Index]; }
 
-float4 ToonRead_MaterialWeights(uint Index) { return ToonVolumeData[ToonVolumeIndex*170+156+Index]; }
-float4 ToonRead_MaterialTints(uint Index) { return ToonVolumeData[ToonVolumeIndex*170+163+Index]; }
+float4 ToonRead_MaterialWeights(uint Index) { return ToonVolumeData[ToonVolumeIndex*216+202+Index]; }
+float4 ToonRead_MaterialTints(uint Index) { return ToonVolumeData[ToonVolumeIndex*216+209+Index]; }
 
 #define TOON_SCALAR(Name, Index) ToonRead_##Name(Index)
 #define TOON_VECTOR(Name, Index) ToonRead_##Name(Index)
 
-#define WorldToRegionTexture float4x4(ToonVolumeData[ToonVolumeIndex*170+150+0], ToonVolumeData[ToonVolumeIndex*170+150+1], ToonVolumeData[ToonVolumeIndex*170+150+2], ToonVolumeData[ToonVolumeIndex*170+150+3])
-#define bWorldTextureMapping asuint(ToonVolumeData[ToonVolumeIndex*170+154].x)
-#define RegionStyleIndex asuint(ToonVolumeData[ToonVolumeIndex*170+155].x)
+#define WorldToRegionTexture float4x4(ToonVolumeData[ToonVolumeIndex*216+196+0], ToonVolumeData[ToonVolumeIndex*216+196+1], ToonVolumeData[ToonVolumeIndex*216+196+2], ToonVolumeData[ToonVolumeIndex*216+196+3])
+#define bWorldTextureMapping asuint(ToonVolumeData[ToonVolumeIndex*216+200].x)
+#define RegionStyleIndex asuint(ToonVolumeData[ToonVolumeIndex*216+201].x)
