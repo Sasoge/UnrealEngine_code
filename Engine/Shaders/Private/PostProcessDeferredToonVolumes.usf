@@ -53,6 +53,7 @@ Texture2D AOGeometryTexture;
 
 Texture2D FarImageTexture;
 uint FarImagePreview;
+uint bFarShadedImage;
 Texture2D FarDirectTexture;
 float3 RegionSilhouetteColor;
 #if !TOON_BATCHED_VOLUMES
@@ -1470,7 +1471,7 @@ void EvaluateToonVolume(
         float ResponseGain = 1;
         float3 LegacyMaterial = AuthoredBase;
         float3 NativeDirect = EffectiveLight.rgb;
-        if (Simplified && DetailTier == 2 && Weight > 0
+        if (!bFarShadedImage && Simplified && DetailTier == 2 && Weight > 0
             && (OutputMode != 4u || GBufferData.ShadingModelID != SHADINGMODELID_UNLIT))
         {
             float4 FarMaterial = FarImageTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);

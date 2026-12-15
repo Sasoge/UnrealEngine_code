@@ -96,8 +96,10 @@ namespace
         TEXT("r.Toon.DeferredVolumes.AOMinDarkSupport"), 5,
         TEXT("Minimum dark same-surface taps in a 3x3 neighborhood (0-9, default 5), also requiring 50 percent coverage. Zero disables the conservative fringe gate. Requires temporal stabilization."), ECVF_RenderThreadSafe);
 
+    TAutoConsoleVariable<int32> CVarToonFarImageMode(TEXT("r.Toon.DeferredVolumes.FarImageMode"), 1,
+        TEXT("Far tier: 0 group facade materials, 1 simplify the shaded image before ink."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarFarPreview(TEXT("r.Toon.DeferredVolumes.FarImagePreview"), 0,
-        TEXT("Far tier: 0 final, 1 continuous facade, 2 grouped color, 3 five-tone fill. Previews hide far ink."), ECVF_RenderThreadSafe);
+        TEXT("Far tier: 0 final, 1 unfiltered, 2 grouped color, 3 five-tone fill. Previews hide far ink."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<float> CVarFarRadius(TEXT("r.Toon.DeferredVolumes.RegionFarRadius"), 2.f,
         TEXT("Far facade filter radius in display pixels."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<float> CVarFarTop(TEXT("r.Toon.DeferredVolumes.RegionFarTop"), 1.f,
@@ -407,6 +409,7 @@ namespace
             SHADER_PARAMETER(FVector3f, RegionSilhouetteColor)
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, FarImageTexture)
             SHADER_PARAMETER(uint32, FarImagePreview)
+            SHADER_PARAMETER(uint32, bFarShadedImage)
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, FarDirectTexture)
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, RegionSelectionTexture)
 			SHADER_PARAMETER(FVector3f, LocalBoxExtent)
@@ -1018,7 +1021,14 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
     const uint32 FarPreview = FMath::Clamp(CVarFarPreview.GetValueOnRenderThread(), 0, 3);
     const FVector2f FarFilter = RegionPlan.DistanceProfile ? RegionPlan.DistanceProfile->FarFilter :
         FVector2f(FMath::Clamp(CVarFarRadius.GetValueOnRenderThread(), 0.f, 12.f), FMath::Max(CVarFarTop.GetValueOnRenderThread(), 0.0001f));
-    const auto FarImage = AddDeferredToonFarImage(GraphBuilder, View, OriginalSceneColor, RegionSelection, RegionPlan, Inputs.SceneTextures, FarFilter, FarPreview);
+    const bool bFarImage = !bOtherDebug && RegionSelection && RegionPlan.bMayShadeFar
+        && CVarToonFarImageMode.GetValueOnRenderThread() != 0;
+    FDeferredToonFarImage FarImage;
+    if (!bFarImage)
+    {
+        FarImage = AddDeferredToonFarImage(GraphBuilder, View, OriginalSceneColor, RegionSelection, RegionPlan,
+            Inputs.SceneTextures, FarFilter, FarPreview, false, nullptr);
+    }
     FIntRect AOCoverage = OriginalSceneColor.ViewRect;
     if (bAllowRegions && CVarToonAORegionCull.GetValueOnRenderThread() != 0)
     {
@@ -1071,18 +1081,31 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
                 Preview, Inputs.SceneTextures, bWriteFeatures ? &OutlineFeatures : nullptr, uint32(Index + 1),
                 bOutlineLayers ? &OutlineLayers : nullptr, bOutlineLayers ? &OutlineTexture : nullptr,
                 RegionSelection, RegionPlan.StyleIndices[Index], RegionPlan.FarOnlyStyles.Contains(RegionPlan.StyleIndices[Index]), RegionPlan.DistanceProfile));
-            Parameters.Last()->FarImageTexture = FarImage.MaterialAndBand ? FarImage.MaterialAndBand : GSystemTextures.GetBlackDummy(GraphBuilder);
+            Parameters.Last()->FarImageTexture = FarImage.Color ? FarImage.Color : GSystemTextures.GetBlackDummy(GraphBuilder);
             Parameters.Last()->FarDirectTexture = FarImage.Direct ? FarImage.Direct : GSystemTextures.GetBlackDummy(GraphBuilder);
             Parameters.Last()->FarImagePreview = FarPreview;
+            Parameters.Last()->bFarShadedImage = FarImage.Color == nullptr;
         }
         Current = DrawVolumes(GraphBuilder, View, BatchInput, Parameters, bBatch && Parameters.Num() > 1,
             bWriteFeatures ? &OutlineFeatures : nullptr, bOutlineLayers ? &OutlineLayers : nullptr, bOutlineLayers ? &OutlineTexture : nullptr);
+    }
+    if (bFarImage)
+    {
+        const FScreenPassTexture Shaded = FScreenPassTexture::CopyFromSlice(GraphBuilder, Current);
+        FarImage = AddDeferredToonFarImage(GraphBuilder, View, Shaded, RegionSelection, RegionPlan,
+            Inputs.SceneTextures, FarFilter, FarPreview, true, OutlineFeatures);
+        if (FarImage.Color)
+        {
+            Current = FScreenPassTextureSlice::CreateFromScreenPassTexture(GraphBuilder, FScreenPassTexture(FarImage.Color, Shaded.ViewRect));
+            OutlineFeatures = FarImage.Features;
+        }
     }
     const FScreenPassTextureSlice StrokePreview = bOtherDebug ? Current : DrawDeferredToonStrokePreview(GraphBuilder, View, Current, OutlineFeatures, OutlineLayers, OutlineTexture);
     if (StrokePreview.TextureSRV != Current.TextureSRV) { return StrokePreview; }
     if (bOutlineNeeded)
     {
-        Current = AddDeferredToonOutlinePasses(GraphBuilder, View, Current, Inputs.SceneTextures, OutlineFeatures, OutlineLayers, OutlineTexture, Volumes, OutlineDebug, Inputs.OutlineInk, RegionPlan.LayoutHash);
+        Current = AddDeferredToonOutlinePasses(GraphBuilder, View, Current, Inputs.SceneTextures, OutlineFeatures, OutlineLayers, OutlineTexture, Volumes, OutlineDebug, Inputs.OutlineInk,
+            bFarImage ? HashCombineFast(RegionPlan.LayoutHash, 0x46494D47u) : RegionPlan.LayoutHash);
     }
 	return Current;
 }

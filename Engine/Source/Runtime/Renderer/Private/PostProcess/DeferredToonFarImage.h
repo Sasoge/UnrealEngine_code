@@ -16,10 +16,13 @@ struct FDeferredToonFarBandHistory
 
 struct FDeferredToonFarImage
 {
-    FRDGTextureRef MaterialAndBand = nullptr;
+    // Material + band in the legacy path, pre-exposed scene color in image mode.
+    FRDGTextureRef Color = nullptr;
     FRDGTextureRef Direct = nullptr;
+    FRDGTextureRef Features = nullptr;
 };
 
 FDeferredToonFarImage AddDeferredToonFarImage(FRDGBuilder& GraphBuilder, const FViewInfo& View,
     const FScreenPassTexture& Input, FRDGTextureRef Selection, const FDeferredToonRegionPlan& Plan,
-    TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures, FVector2f Filter, uint32 Preview);
+    TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures, FVector2f Filter, uint32 Preview,
+    bool bShadedImage, FRDGTextureRef Features);

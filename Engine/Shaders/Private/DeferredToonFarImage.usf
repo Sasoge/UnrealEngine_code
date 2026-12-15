@@ -7,6 +7,8 @@ SCREEN_PASS_TEXTURE_VIEWPORT(Input)
 Texture2D Selection;
 Texture2D DirectLight;
 Texture2D Source;
+Texture2D ShadedScene;
+Texture2D InputFeatures;
 Texture2D PreviousBands;
 StructuredBuffer<float4> Styles;
 float2 Filter;
@@ -165,6 +167,119 @@ float StableBand(float2 UV, uint Owner, inout float Position)
 }
 #endif
 
+#if FAR_SHADED_IMAGE
+// Work in the same pre-tonemap, scene-linear space as the mirror filter. The
+// image is already shaded with the winning volume's class palette and lights.
+// Protect large depth discontinuities, not individual mullions and recesses.
+float ImageDepthWeight(float Depth, float TapDepth)
+{
+    return 1 - smoothstep(0.025, 0.095, abs(Depth - TapDepth) / max(Depth, 1));
+}
+
+bool ImageSurface(float2 UV)
+{
+    uint Model = GetGBufferData(UV).ShadingModelID;
+    return Model != SHADINGMODELID_UNLIT && Model != SHADINGMODELID_SINGLELAYERWATER;
+}
+
+#if !FAR_RESOLVE
+void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : SV_Target0)
+{
+    float2 UV = clamp(UVAndScreenPos.xy, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax);
+    float2 Region = Selection.SampleLevel(GlobalPointClampedSampler, UV, 0).rg;
+    Color = 0;
+    if (frac(Region.x) != 0.25 || Region.y == 0) { return; }
+    if (Styles[uint(Region.x)-1].z == 0 || !ImageSurface(UV)) { return; }
+
+    float Depth = CalcSceneDepth(UV);
+    float3 Center = max(ShadedScene.SampleLevel(GlobalPointClampedSampler, UV, 0).rgb, 0);
+    float3 Sum = Center;
+    float Total = 1;
+    // Integrate pixel-scale grids before sampling the larger footprint. Save
+    // log depth in alpha; zero marks unshaded pixels and other distance tiers.
+    if (Filter.x > 0 && Preview != 1)
+    {
+        [unroll] for (int Y = -1; Y <= 1; ++Y)
+        {
+            [unroll] for (int X = -1; X <= 1; ++X)
+            {
+                if (X == 0 && Y == 0) { continue; }
+                float2 Tap = UV + float2(X,Y) * Input_ExtentInverse;
+                if (!InsideFarView(Tap) || Selection.SampleLevel(GlobalPointClampedSampler, Tap, 0).r != Region.x) { continue; }
+                float W = ImageDepthWeight(Depth, CalcSceneDepth(Tap));
+                if (W <= 0 || !ImageSurface(Tap)) { continue; }
+                W *= X == 0 || Y == 0 ? 0.7 : 0.5;
+                Sum += W * max(ShadedScene.SampleLevel(GlobalPointClampedSampler, Tap, 0).rgb, 0);
+                Total += W;
+            }
+        }
+    }
+    Color = float4(lerp(Center, Sum / Total, saturate(Filter.x)), 1 + log2(max(Depth, 1)));
+}
+#else
+float3 FilterShadedImage(float2 UV, float Key, float4 Center)
+{
+    if (Filter.x <= 0) { return Center.rgb; }
+    float3 Sum = Center.rgb;
+    float Total = 1;
+    float Depth = exp2(Center.a - 1);
+    // As in the reflection pass, compare relative color instead of absolute
+    // HDR energy. Use a broader range to absorb low-contrast window frames.
+    [loop] for (int Y = -2; Y <= 2; ++Y)
+    {
+        [loop] for (int X = -2; X <= 2; ++X)
+        {
+            if (X == 0 && Y == 0) { continue; }
+            float2 Tap = UV + round(float2(X,Y) * max(1, Filter.x * 0.5)) * Input_ExtentInverse;
+            if (!InsideFarView(Tap) || Selection.SampleLevel(GlobalPointClampedSampler, Tap, 0).r != Key) { continue; }
+            float4 Other = Source.SampleLevel(GlobalPointClampedSampler, Tap, 0);
+            if (Other.a <= 0) { continue; }
+            float3 Largest = max(Center.rgb, Other.rgb);
+            float Scale = max(max3(Largest.r, Largest.g, Largest.b), 0.02 * PrimaryView.PreExposure);
+            float3 Delta = (Center.rgb - Other.rgb) / max(Scale, 1e-6);
+            float W = ImageDepthWeight(Depth, exp2(Other.a - 1))
+                * exp2(-0.38 * float(X*X + Y*Y) - 2.5 * dot(Delta, Delta));
+            Sum += W * Other.rgb;
+            Total += W;
+        }
+    }
+    return lerp(Center.rgb, Sum / Total, saturate(Filter.x));
+}
+
+void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : SV_Target0, out float4 State : SV_Target1
+#if FAR_WRITE_FEATURES
+    , out float4 OutFeatures : SV_Target2
+#endif
+)
+{
+    float2 UV = clamp(UVAndScreenPos.xy, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax);
+    Color = ShadedScene.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    State = 0;
+#if FAR_WRITE_FEATURES
+    OutFeatures = InputFeatures.SampleLevel(GlobalPointClampedSampler, UV, 0);
+#endif
+    float4 Center = Source.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    if (Center.a <= 0 || Preview == 1) { return; }
+    float2 Region = Selection.SampleLevel(GlobalPointClampedSampler, UV, 0).rg;
+    float3 Filtered = FilterShadedImage(UV, Region.x, Center) * PrimaryView.OneOverPreExposure;
+    float L = dot(Filtered, LumaWeights);
+    // Distribute five bands over a compressed HDR range. Keep a readable toe
+    // in shade, rein in highlights, and carry the filtered hue into the fill.
+    float Position = 4 * sqrt(saturate(L / (L + 0.30 * Filter.y)));
+    float Band = StableBand(UV, uint(Region.x), Position);
+    float Target = Filter.y * exp2(-5.68 + 1.21 * Band);
+    float3 Hue = Filtered / max(L, 1e-5);
+    float3 Fill = Target * lerp(float3(0.87,0.98,1.18), min(Hue, 5.0), 0.68);
+    float3 Result = (Preview == 2 ? Filtered : Fill) * PrimaryView.PreExposure;
+    Color.rgb = lerp(Color.rgb, Result, saturate(abs(Region.y)));
+    State = float4(uint(Region.x), Band, log2(max(CalcSceneDepth(UV),1)), Position);
+#if FAR_WRITE_FEATURES
+    // Preserve owner, coverage, surface validity and all non-far labels.
+    if (OutFeatures.x < 0 && OutFeatures.y == uint(Region.x)) { OutFeatures.x = -(1 + Band); }
+#endif
+}
+#endif
+#else
 void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : SV_Target0
 #if FAR_RESOLVE
     , out float4 State : SV_Target1, out float3 OutDirect : SV_Target2
@@ -212,3 +327,5 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : 
     Color = FacadeSurface(UV, Owner, G);
 #endif
 }
+
+#endif // FAR_SHADED_IMAGE
