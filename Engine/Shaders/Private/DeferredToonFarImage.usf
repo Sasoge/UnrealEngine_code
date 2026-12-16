@@ -10,6 +10,7 @@ Texture2D Source;
 Texture2D ShadedScene;
 Texture2D InputFeatures;
 Texture2D PreviousBands;
+Texture2D PreviousSurface;
 StructuredBuffer<float4> Styles;
 float2 Filter;
 uint Preview;
@@ -167,7 +168,9 @@ float StableBand(float2 UV, uint Owner, inout float Position)
 }
 #endif
 
-#if FAR_SHADED_IMAGE
+#if FAR_SURFACE
+#include "DeferredToonFarSurface.ush"
+#elif FAR_SHADED_IMAGE
 // Work in the same pre-tonemap, scene-linear space as the mirror filter. The
 // image is already shaded with the winning volume's class palette and lights.
 // Protect large depth discontinuities, not individual mullions and recesses.
@@ -328,4 +331,4 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : 
 #endif
 }
 
-#endif // FAR_SHADED_IMAGE
+#endif // FAR_SURFACE / FAR_SHADED_IMAGE / legacy

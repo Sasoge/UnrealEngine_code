@@ -53,7 +53,8 @@ Texture2D AOGeometryTexture;
 
 Texture2D FarImageTexture;
 uint FarImagePreview;
-uint bFarShadedImage;
+uint FarMode;
+float FarTop;
 Texture2D FarDirectTexture;
 float3 RegionSilhouetteColor;
 #if !TOON_BATCHED_VOLUMES
@@ -1151,11 +1152,22 @@ void EvaluateToonVolume(
     {
         Occlusion.HardVisibility = SampleVolumeAOMaskTexture(UV, 0).r;
     }
-	const float EffectiveLitMask = EffectiveLight.a > 0.0f ? step(max(EffectiveLightThreshold, 0.0f), EffectiveLight.a) : 0.0f;
+	float4 FarSurface = float4(0,0,0,-1);
+    float4 FarLighting = 0;
+    [branch] if (FarMode == 2u && DetailTier == 2 && Weight > 0 && (OutputMode == 3u || OutputMode == 4u))
+    {
+        FarSurface = FarImageTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+        FarLighting = FarDirectTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    }
+    bool UseSurface = FarSurface.a >= 0;
+    float Response = UseSurface ? FarSurface.a / max(1 - FarSurface.a, 1e-4) : EffectiveLight.a;
+    // Reprojected irradiance must not light a pixel which has no incident color this frame.
+    if (UseSurface && OutputMode == 4u && !any(FarLighting.rgb > 0)) { Response = 0; }
+    const float EffectiveLitMask = Response > 0.0f ? step(max(EffectiveLightThreshold, 0.0f), Response) : 0.0f;
 	const float DirectLightMask = EffectiveLitMask;
 	const float4 ShadowAndLight = ShadowBufferTexture.SampleLevel(ShadowBufferSampler, UV, 0);
 	const float NativeShadowMask = saturate(ShadowAndLight.r);
-	const float ShadowChannelMask = saturate(DirectLightInput.a);
+	const float ShadowChannelMask = UseSurface ? FarLighting.a : saturate(DirectLightInput.a);
 	// [DeferredToon] This union is diagnostic only; it does not drive surface colors.
 	const float CombinedShadowMask = saturate(NativeShadowMask + ShadowChannelMask * (1.0f - NativeShadowMask));
 	const float ToonShadowMask = saturate(1.0f - DirectLightMask * (1.0f - ShadowChannelMask));
@@ -1199,7 +1211,7 @@ void EvaluateToonVolume(
     // Recompose can fold equal palette entries. A distinct response makes the
     // dark endpoint unique again even if both artist colors were identical.
     bool DistinctShadow = OutputMode == 3u && (Influence.x != Influence.y || ClassTint.a > 0);
-    const FToonBandEdge BandEdge = ResolveDiffuseBandEdge(UV, SceneDepth, EffectiveLight.a, ShadowChannelMask, DetailTier, DistinctShadow, PaletteOffset);
+    const FToonBandEdge BandEdge = ResolveDiffuseBandEdge(UV, SceneDepth, Response, ShadowChannelMask, DetailTier, DistinctShadow, PaletteOffset);
     const uint SelectedLightBand = BandEdge.Selected;
     const float ShadowMapping = LightBandCount > 0u ? saturate(TOON_VECTOR(LightBandParams, SelectedLightBand).z) : ToonBinaryShadowMask;
     const bool HasShadowPaint = (OutputMode == 3u || OutputMode == 4u) && bShadowTextureValid != 0u
@@ -1471,7 +1483,13 @@ void EvaluateToonVolume(
         float ResponseGain = 1;
         float3 LegacyMaterial = AuthoredBase;
         float3 NativeDirect = EffectiveLight.rgb;
-        if (!bFarShadedImage && Simplified && DetailTier == 2 && Weight > 0
+        if (UseSurface)
+        {
+            ResponseBase = FarSurface.rgb;
+            LegacyMaterial = lerp(1.0.xxx, ResponseBase, saturate(BaseColorWeight));
+            if (OutputMode == 3u) { NativeDirect = FarLighting.rgb; }
+        }
+        else if (FarMode == 0u && Simplified && DetailTier == 2 && Weight > 0
             && (OutputMode != 4u || GBufferData.ShadingModelID != SHADINGMODELID_UNLIT))
         {
             float4 FarMaterial = FarImageTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
@@ -1484,7 +1502,7 @@ void EvaluateToonVolume(
         // All three distance tiers use the palette resolved above, including its
         // artistic shadow override, band thresholds and volume-color mapping.
         const bool LitBand = LightBandCount > 0u ? SelectedLightBand > 0u : ToonBinaryShadowMask < 0.5f;
-        float3 Incident = max(ShadowAndLight.gba, 0);
+        float3 Incident = UseSurface && OutputMode == 4u ? FarLighting.rgb : max(ShadowAndLight.gba, 0);
         // Evaluate both endpoints independently before the reconstructed boundary blends them.
         float3 LitMaterial = UseResponses ? lerp(1.0f.xxx, ResponseBase, Influence.x) * ResponseGain : LegacyMaterial;
         float3 DarkMaterial = UseResponses ? lerp(1.0f.xxx, ResponseBase, Influence.y) * ResponseGain : LegacyMaterial;
@@ -1495,6 +1513,19 @@ void EvaluateToonVolume(
             float3 OtherColor = PaletteBandColor(BandEdge.Other, VolumeColor, ShadowTexel, PaletteOffset);
             float3 OtherDirect = GradeDiffuseBand(BandEdge.Other > 0u, OtherColor, OtherParams.w, OtherParams.y, NativeDirect, BandEdge.Other > 0u ? LitMaterial : DarkMaterial, Incident);
             GradedDirect = lerp(GradedDirect, OtherDirect, BandEdge.OtherCoverage);
+        }
+        if (UseSurface && (FarImagePreview == 0u || FarImagePreview == 3u))
+        {
+            // Quantize the reconstructed palette result once. Smooth only a
+            // narrow interval about each threshold, preserving flat interiors.
+            float3 Linear = max(GradedDirect * PrimaryView.OneOverPreExposure, 0);
+            float L = dot(Linear, float3(0.2126,0.7152,0.0722));
+            float Position = 4 * sqrt(saturate(L / (L + 0.295 * max(FarTop, 1e-4))));
+            FarBandPosition = floor(Position + 0.5);
+            float Tone = floor(Position) + smoothstep(0.39, 0.61, frac(Position));
+            float Target = FarTop * exp2(-5.68 + 1.21 * Tone);
+            float3 Hue = min(Linear / max(L, 1e-5), 5);
+            GradedDirect = Target * lerp(float3(0.87,0.98,1.18), Hue, 0.68) * PrimaryView.PreExposure;
         }
         if (OutputMode == 4u && bAdjustEmissive && GBufferData.ShadingModelID == SHADINGMODELID_UNLIT)
         {

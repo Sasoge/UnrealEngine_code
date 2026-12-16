@@ -9,6 +9,7 @@ class FSceneTextureUniformParameters;
 struct FDeferredToonFarBandHistory
 {
     TRefCountPtr<IPooledRenderTarget> State;
+    TRefCountPtr<IPooledRenderTarget> Surface;
     FIntRect Rect;
     uint32 Frame;
     uint32 Settings;
@@ -16,7 +17,7 @@ struct FDeferredToonFarBandHistory
 
 struct FDeferredToonFarImage
 {
-    // Material + band in the legacy path, pre-exposed scene color in image mode.
+    // Legacy material + band, shaded scene, or filtered albedo + response.
     FRDGTextureRef Color = nullptr;
     FRDGTextureRef Direct = nullptr;
     FRDGTextureRef Features = nullptr;
@@ -25,4 +26,4 @@ struct FDeferredToonFarImage
 FDeferredToonFarImage AddDeferredToonFarImage(FRDGBuilder& GraphBuilder, const FViewInfo& View,
     const FScreenPassTexture& Input, FRDGTextureRef Selection, const FDeferredToonRegionPlan& Plan,
     TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures, FVector2f Filter, uint32 Preview,
-    bool bShadedImage, FRDGTextureRef Features);
+    uint32 Mode, FRDGTextureRef Features);

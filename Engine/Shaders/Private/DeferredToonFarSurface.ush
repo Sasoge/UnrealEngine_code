@@ -1,0 +1,150 @@
+// Reconstruct continuous surface attributes before the box chooses its palette.
+// RGB is linear albedo. A is a bounded white-receiver response, negative for invalid taps.
+float SurfaceDepthWeight(float A, float B)
+{
+    return 1 - smoothstep(0.018, 0.063, abs(A - B) / max(A, 1));
+}
+
+#if !FAR_RESOLVE
+float4 ReadFarSurface(float2 UV)
+{
+    FGBufferData G = GetGBufferData(UV);
+    if (G.ShadingModelID == SHADINGMODELID_UNLIT || G.ShadingModelID == SHADINGMODELID_SINGLELAYERWATER)
+    {
+        return float4(0,0,0,-1);
+    }
+    float R = max(DirectLight.SampleLevel(GlobalPointClampedSampler, UV, 0).a * PrimaryView.OneOverPreExposure, 0);
+    return float4(G.BaseColor, R / (1 + R));
+}
+
+void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : SV_Target0)
+{
+    float2 UV = clamp(UVAndScreenPos.xy, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax);
+    float2 Region = Selection.SampleLevel(GlobalPointClampedSampler, UV, 0).rg;
+    Color = float4(0,0,0,-1);
+    if (frac(Region.x) != 0.25 || Region.y == 0) { return; }
+    if (Styles[uint(Region.x)-1].z == 0) { return; }
+    Color = ReadFarSurface(UV);
+    if (Color.a < 0 || Filter.x <= 0 || Preview == 1) { return; }
+    float Depth = CalcSceneDepth(UV);
+    float3 N = DecodeNormal(SceneTexturesStruct.GBufferATexture.SampleLevel(GlobalPointClampedSampler, UV, 0).xyz);
+    float4 Sum = Color;
+    float Weight = 1;
+    [unroll] for (int Y = -1; Y <= 1; ++Y)
+    {
+        [unroll] for (int X = -1; X <= 1; ++X)
+        {
+            if (X == 0 && Y == 0) { continue; }
+            float2 Tap = UV + float2(X,Y) * Input_ExtentInverse;
+            if (!InsideFarView(Tap) || Selection.SampleLevel(GlobalPointClampedSampler, Tap, 0).r != Region.x) { continue; }
+            float4 V = ReadFarSurface(Tap);
+            if (V.a < 0) { continue; }
+            float W = SurfaceDepthWeight(Depth, CalcSceneDepth(Tap)) * ((X == 0 || Y == 0) ? 0.72 : 0.5);
+            float3 OtherN = DecodeNormal(SceneTexturesStruct.GBufferATexture.SampleLevel(GlobalPointClampedSampler, Tap, 0).xyz);
+            W *= smoothstep(0.06, 0.60, dot(N, OtherN));
+            // Limit spill from sunlit returns into shadowed facades. Grazing road pixels need wider support.
+            W *= 1 - (1 - saturate(N.z)) * smoothstep(0.22, 0.65, abs(Color.a - V.a));
+            Weight += W;
+            Sum += W * V;
+        }
+    }
+    Color = lerp(Color, Sum / Weight, saturate(Filter.x));
+}
+#else
+// Reject disocclusions and moving primitives. Integrate continuous attributes,
+// never feed a selected palette index or last frame's outlines back into shading.
+void ReprojectSurface(float2 UV, uint Owner, float Facing, inout float4 Surface, inout float Shadow)
+{
+    if (!HasHistory) { return; }
+    float2 Screen = (UV - View.ScreenPositionScaleBias.wz) / View.ScreenPositionScaleBias.xy;
+    float Z = SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
+    float4 Clip = mul(float4(Screen, Z, 1), View.ClipToPrevClipWithAA);
+    if (Clip.w <= 0 || Clip.z <= 0) { return; }
+    float3 Prev = Clip.xyz / Clip.w;
+    float2 Motion = Screen - View.TemporalAAJitter.xy - (Prev.xy - View.TemporalAAJitter.zw);
+    float4 Encoded = SceneTexturesStruct.GBufferVelocityTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    if (Encoded.x > 0 && length((DecodeVelocityFromTexture(Encoded).xy - Motion) * Input_ViewportSize * 0.5) > 0.5) { return; }
+    float2 OldUV = Prev.xy * View.ScreenPositionScaleBias.xy + View.ScreenPositionScaleBias.wz;
+    float2 Pixel = OldUV * Input_Extent - 0.5;
+    float2 Origin = floor(Pixel), F = frac(Pixel);
+    float PrevLog = log2(max(ConvertFromDeviceZ(Prev.z), 1));
+    float4 Sum = 0;
+    float Total = 0, SumShadow = 0;
+    [unroll] for (int Y = 0; Y < 2; ++Y)
+    {
+        [unroll] for (int X = 0; X < 2; ++X)
+        {
+            float2 Tap = (Origin + float2(X,Y) + 0.5) * Input_ExtentInverse;
+            if (!InsideFarView(Tap)) { continue; }
+            float4 Old = PreviousBands.SampleLevel(GlobalPointClampedSampler, Tap, 0);
+            if (Old.x != Owner || abs(Old.y - PrevLog) > (Facing > 0.8 ? 0.085 : 0.035) || abs(Old.z - Facing) > 0.42) { continue; }
+            float W = (X ? F.x : 1-F.x) * (Y ? F.y : 1-F.y);
+            Sum += W * PreviousSurface.SampleLevel(GlobalPointClampedSampler, Tap, 0);
+            SumShadow += W * Old.w;
+            Total += W;
+        }
+    }
+    if (Total <= 0.08) { return; }
+    float4 OldSurface = Sum / Total;
+    float OldShadow = SumShadow / Total;
+    float Retain = 0.90 * smoothstep(0.08,0.6,Total);
+    float3 Change = abs(OldSurface.rgb - Surface.rgb);
+    Surface.rgb = lerp(Surface.rgb, OldSurface.rgb, Retain * (1 - smoothstep(0.14,0.35,max3(Change.r,Change.g,Change.b))));
+    Surface.a = lerp(Surface.a, OldSurface.a, Retain * (1 - smoothstep(0.12,0.36,abs(Surface.a - OldSurface.a))));
+    Shadow = lerp(Shadow, OldShadow, Retain * (1 - smoothstep(0.18,0.52,abs(Shadow - OldShadow))));
+}
+
+float4 FarLight(float2 UV, bool Graded)
+{
+    float3 Light = Graded ? SceneTexturesStruct.ShadowBufferTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).gba
+        : DirectLight.SampleLevel(GlobalPointClampedSampler, UV, 0).rgb * PrimaryView.OneOverPreExposure;
+    float Shadow = SceneTexturesStruct.LightingBufferTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).a;
+    return float4(max(Light, 0), saturate(Shadow));
+}
+
+void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : SV_Target0,
+    out float4 State : SV_Target1, out float4 OutDirect : SV_Target2)
+{
+    float2 UV = clamp(UVAndScreenPos.xy, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax);
+    Color = Source.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    State = 0;
+    OutDirect = 0;
+    if (Color.a < 0) { return; }
+    float Key = Selection.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
+    uint Owner = uint(Key);
+    bool Graded = Styles[Owner - 1].z == 4;
+    float Depth = CalcSceneDepth(UV);
+    float3 N = DecodeNormal(SceneTexturesStruct.GBufferATexture.SampleLevel(GlobalPointClampedSampler, UV, 0).xyz);
+    OutDirect = FarLight(UV, Graded);
+    if (Preview == 1) { return; }
+    if (Filter.x > 0)
+    {
+        float4 Sum = Color, LightSum = OutDirect;
+        float Weight = 1;
+        [loop] for (int Y = -2; Y <= 2; ++Y)
+        {
+            [loop] for (int X = -2; X <= 2; ++X)
+            {
+                if (X == 0 && Y == 0) { continue; }
+                float2 Tap = UV + round(float2(X,Y) * max(1, Filter.x * 0.5)) * Input_ExtentInverse;
+                if (!InsideFarView(Tap) || Selection.SampleLevel(GlobalPointClampedSampler, Tap, 0).r != Key) { continue; }
+                float4 V = Source.SampleLevel(GlobalPointClampedSampler, Tap, 0);
+                if (V.a < 0) { continue; }
+                float3 OtherN = DecodeNormal(SceneTexturesStruct.GBufferATexture.SampleLevel(GlobalPointClampedSampler, Tap, 0).xyz);
+                // Suppress folds without making individual slats their own islands.
+                float W = SurfaceDepthWeight(Depth, CalcSceneDepth(Tap)) * smoothstep(0.06, 0.60, dot(N, OtherN));
+                float4 Delta = Color - V;
+                W *= 1 - (1 - saturate(N.z)) * smoothstep(0.22, 0.65, abs(Delta.a));
+                W *= exp2(-0.32 * float(X*X + Y*Y) - 1.4 * dot(Delta.rgb, Delta.rgb) - 5 * Delta.a * Delta.a);
+                Sum += W * V;
+                LightSum += W * FarLight(Tap, Graded);
+                Weight += W;
+            }
+        }
+        Color = lerp(Color, Sum / Weight, saturate(Filter.x));
+        OutDirect = lerp(OutDirect, LightSum / Weight, saturate(Filter.x));
+    }
+    ReprojectSurface(UV, Owner, N.z, Color, OutDirect.a);
+    State = float4(Owner, log2(max(Depth, 1)), N.z, OutDirect.a);
+}
+#endif

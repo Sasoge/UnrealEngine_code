@@ -19,10 +19,12 @@ public:
     class FResolve : SHADER_PERMUTATION_BOOL("FAR_RESOLVE");
     class FShadedImage : SHADER_PERMUTATION_BOOL("FAR_SHADED_IMAGE");
     class FWriteFeatures : SHADER_PERMUTATION_BOOL("FAR_WRITE_FEATURES");
-    using FPermutationDomain = TShaderPermutationDomain<FResolve, FShadedImage, FWriteFeatures>;
+    class FSurface : SHADER_PERMUTATION_BOOL("FAR_SURFACE");
+    using FPermutationDomain = TShaderPermutationDomain<FResolve, FShadedImage, FWriteFeatures, FSurface>;
     static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& P)
     {
         const FPermutationDomain Perm(P.PermutationId);
+        if (Perm.Get<FSurface>() && Perm.Get<FShadedImage>()) { return false; }
         if (Perm.Get<FWriteFeatures>() && !(Perm.Get<FShadedImage>() && Perm.Get<FResolve>())) { return false; }
         return IsFeatureLevelSupported(P.Platform, ERHIFeatureLevel::SM5) && !IsForwardShadingEnabled(P.Platform);
     }
@@ -36,6 +38,7 @@ public:
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, ShadedScene)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, InputFeatures)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, PreviousBands)
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2D, PreviousSurface)
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, Styles)
         SHADER_PARAMETER(FVector2f, Filter)
         SHADER_PARAMETER(uint32, Preview)
@@ -49,8 +52,10 @@ IMPLEMENT_GLOBAL_SHADER(FDeferredToonFarImagePS, "/Engine/Private/DeferredToonFa
 FDeferredToonFarImage AddDeferredToonFarImage(FRDGBuilder& GraphBuilder, const FViewInfo& View,
     const FScreenPassTexture& Input, FRDGTextureRef Selection, const FDeferredToonRegionPlan& Plan,
     TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures, FVector2f Filter, uint32 Preview,
-    bool bShadedImage, FRDGTextureRef Features)
+    uint32 Mode, FRDGTextureRef Features)
 {
+    const bool bShadedImage = Mode == 1;
+    const bool bSurface = Mode == 2;
     const auto Light = View.GetSceneTextures().EffectiveLightBuffer;
     if (!Selection || !Plan.bMayShadeFar || !Light || !HasBeenProduced(Light)) { return {}; }
 
@@ -70,6 +75,7 @@ FDeferredToonFarImage AddDeferredToonFarImage(FRDGBuilder& GraphBuilder, const F
         Rows.Num(), Rows.GetData(), Rows.Num() * sizeof(FVector4f));
     uint32 Settings = FCrc::MemCrc32(Rows.GetData(), Rows.Num() * sizeof(FVector4f), Plan.LayoutHash);
     Settings = FCrc::MemCrc32(&Filter, sizeof(Filter), Settings);
+    if (bSurface) { Settings = HashCombineFast(Settings, Mode); }
     if (bShadedImage)
     {
         // Image bands depend on the selected palette, unlike facade history.
@@ -85,7 +91,7 @@ FDeferredToonFarImage AddDeferredToonFarImage(FRDGBuilder& GraphBuilder, const F
     const bool bStore = View.ViewState && !View.bIsSceneCapture && !View.bStatePrevViewInfoIsReadOnly;
     auto* History = bStore ? View.PrevViewInfo.DeferredToonFarBandHistory.Get() : nullptr;
     if (History && (View.bCameraCut || View.bPrevTransformsReset || History->Frame + 1 != View.Family->FrameNumber
-        || History->Settings != Settings || History->Rect != Input.ViewRect || !History->State
+        || (bSurface && !History->Surface) || History->Settings != Settings || History->Rect != Input.ViewRect || !History->State
         || History->State->GetDesc().Extent != Input.Texture->Desc.Extent)) { History = nullptr; }
 
     const auto Desc = FRDGTextureDesc::Create2D(Input.Texture->Desc.Extent, PF_FloatRGBA,
@@ -95,7 +101,7 @@ FDeferredToonFarImage AddDeferredToonFarImage(FRDGBuilder& GraphBuilder, const F
     if (bShadedImage) { ColorDesc.Format = Input.Texture->Desc.Format; }
     auto* Result = GraphBuilder.CreateTexture(ColorDesc, TEXT("DeferredToon.FarFill"));
     auto DirectDesc = Desc;
-    DirectDesc.Format = PF_FloatR11G11B10;
+    if (!bSurface) { DirectDesc.Format = PF_FloatR11G11B10; }
     auto* GroupedDirect = bShadedImage ? nullptr : GraphBuilder.CreateTexture(DirectDesc, TEXT("DeferredToon.FarDirect"));
     auto* NewFeatures = bShadedImage && Features ? GraphBuilder.CreateTexture(Desc, TEXT("DeferredToon.FarFeatures")) : nullptr;
     auto* State = GraphBuilder.CreateTexture(Desc, TEXT("DeferredToon.FarBands"));
@@ -115,6 +121,7 @@ FDeferredToonFarImage AddDeferredToonFarImage(FRDGBuilder& GraphBuilder, const F
         P->Source = Stage ? Base : Black;
         P->ShadedScene = bShadedImage ? Input.Texture : Black;
         P->InputFeatures = Features ? Features : Black;
+        P->PreviousSurface = bSurface && Stage && History ? GraphBuilder.RegisterExternalTexture(History->Surface) : Black;
         P->HasHistory = History != nullptr;
         P->PreviousBands = History ? GraphBuilder.RegisterExternalTexture(History->State) : Black;
         P->RenderTargets[0] = FRenderTargetBinding(Stage ? Result : Base, ERenderTargetLoadAction::ENoAction);
@@ -127,11 +134,13 @@ FDeferredToonFarImage AddDeferredToonFarImage(FRDGBuilder& GraphBuilder, const F
             }
         }
         FDeferredToonFarImagePS::FPermutationDomain Perm;
+        Perm.Set<FDeferredToonFarImagePS::FSurface>(bSurface);
         Perm.Set<FDeferredToonFarImagePS::FResolve>(Stage != 0);
         Perm.Set<FDeferredToonFarImagePS::FShadedImage>(bShadedImage);
         Perm.Set<FDeferredToonFarImagePS::FWriteFeatures>(Stage != 0 && NewFeatures != nullptr);
         TShaderMapRef<FDeferredToonFarImagePS> Shader(View.ShaderMap, Perm);
-        const TCHAR* StageName = bShadedImage ? (Stage ? TEXT("Image Bands") : TEXT("Image Prefilter"))
+        const TCHAR* StageName = bSurface ? (Stage ? TEXT("Surface Resolve") : TEXT("Surface Prefilter"))
+            : bShadedImage ? (Stage ? TEXT("Image Bands") : TEXT("Image Prefilter"))
             : (Stage ? TEXT("Group and Fill") : TEXT("Facade"));
         AddDrawScreenPass(GraphBuilder, RDG_EVENT_NAME("DeferredToon Far %s", StageName),
             View, Viewport, Viewport, Shader, P);
@@ -144,6 +153,7 @@ FDeferredToonFarImage AddDeferredToonFarImage(FRDGBuilder& GraphBuilder, const F
         Next->Settings = Settings;
         View.ViewState->PrevFrameViewInfo.DeferredToonFarBandHistory = Next;
         GraphBuilder.QueueTextureExtraction(State, &Next->State);
+        if (bSurface) { GraphBuilder.QueueTextureExtraction(Result, &Next->Surface); }
     }
     return { Result, GroupedDirect, NewFeatures };
 }
