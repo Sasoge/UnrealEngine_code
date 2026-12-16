@@ -448,6 +448,15 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
 #else
     float4 Scene = SceneColorTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
     float4 Mask = OutlineMaskTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    // Only reconstructed far surfaces carry fractional negative labels.
+    // Boost the resolved core once, outside the history loop. Preserve the
+    // antialiased fringe and apply the authored opacity and region weight last.
+    if (Feature.r < 0 && frac(-Feature.r) > 0 && OutlineDebugView != 65u)
+    {
+        float2 Core = smoothstep(0.10, 0.43, Mask.rg);
+        float2 Gain = float2(1.5, 1.35) * Core;
+        Mask.rg = Mask.rg * (1 + Gain) / (1 + Mask.rg * Gain);
+    }
     if (bExportOutlineInk != 0u)
     {
         float Coverage = saturate(max3(Mask.r, Mask.g, Mask.b) * Color.a * Feature.b);
