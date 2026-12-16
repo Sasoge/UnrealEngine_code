@@ -50,6 +50,12 @@ float OutlineRegionLabel(float Feature)
     return Feature < 0.0 ? -floor(-Feature + 0.5) : floor(Feature);
 }
 
+// Surface mode packs the resolved tone beside the negative integer band.
+float FarSurfaceTone(float Label)
+{
+    return floor(-Label) - 1.0 + (frac(-Label) - 0.25) / 0.375;
+}
+
 float BandInkCoverage(float Distance, bool NeighborHasDistance, float HalfWidth, float Fallback)
 {
     if (Distance < 0 || !NeighborHasDistance || HalfWidth > 3.5) { return Fallback; }
@@ -179,6 +185,9 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
     // Test the foreground surface so a box boundary alone never creates ink.
     const bool Middle = frac(CenterFeature.a) >= 0.25f;
     const bool FarContour = CenterFeature.r < 0.0;
+    const bool SurfaceInk = FarContour && frac(-CenterFeature.r) > 0.0;
+    const float CenterTone = SurfaceInk ? FarSurfaceTone(CenterFeature.r) : 0;
+    float2 FarGradient = 0;
     // Keep major far silhouettes legible in display pixels after TSR.
     float DepthWidth = FarContour ? max(Width, min(Style.x, 1.25)) : Width;
     float2 EdgeWidths = float2(DepthWidth, FarContour ? DepthWidth * 0.6 : Width * 0.5);
@@ -257,9 +266,17 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
                     Result.z = max(Result.z, saturate(BaseCoverage * InkGain) * Edge);
                 }
                 bool DifferentRegion = CenterFeature.r > 0.0 && NeighborFeature.r > 0.0 && NeighborFeature.r != CenterFeature.r;
+                // Use the first ring of the existing edge search. Signed Sobel
+                // taps cancel isolated dots. Do not cross a region or tier seam.
+                if (SurfaceInk && Style.w > 0 && Radius == 1 && SameOwner && NeighborFeature.a > 0.5
+                    && NeighborFeature.r < 0 && frac(-NeighborFeature.r) > 0.0)
+                {
+                    float Delta = FarSurfaceTone(NeighborFeature.r) - CenterTone;
+                    FarGradient += Axis * (Direction < 4 ? 0.5 : 0.25) * clamp(Delta, -1.0, 1.0);
+                }
                 // Draw on the darker side. Require a second pixel of the same
                 // fill behind it so isolated dark samples do not acquire ink.
-                if (FarContour && SameOwner && NeighborFeature.a > 0.5 && NeighborFeature.r < CenterFeature.r && HasOpposite)
+                if (FarContour && !SurfaceInk && SameOwner && NeighborFeature.a > 0.5 && NeighborFeature.r < CenterFeature.r && HasOpposite)
                 {
                     float4 Behind = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, OppositeUV, 0);
                     float2 AcrossUV = NeighborUV + Axis * Input_ExtentInverse;
@@ -295,6 +312,16 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
                 }
             }
         }
+    }
+    if (SurfaceInk && Style.w > 0)
+    {
+        float Slope = length(FarGradient);
+        // A filtered edge can span several pixels. Locate the half-band
+        // crossing from the centered derivative (Sobel step response is 1).
+        float Distance = 2.0 * abs(frac(CenterTone) - 0.5) / max(Slope, 1e-4);
+        float Crossing = saturate(1.15 - Distance) * smoothstep(0.16, 0.55, Slope);
+        float Opacity = saturate(0.74 * DepthWidth * min(RenderToDisplayScale.x, RenderToDisplayScale.y));
+        Result.y = Opacity * max(Crossing, smoothstep(0.37, 1.0, Slope));
     }
     if (Sources.y > 0.0 && all(CenterTexture.rgb >= 0.0) && !FarContour
         && (OutlineDebugView < 59u || OutlineDebugView == 60u || OutlineDebugView > 64u))

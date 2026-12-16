@@ -1521,8 +1521,11 @@ void EvaluateToonVolume(
             float3 Linear = max(GradedDirect * PrimaryView.OneOverPreExposure, 0);
             float L = dot(Linear, float3(0.2126,0.7152,0.0722));
             float Position = 4 * sqrt(saturate(L / (L + 0.295 * max(FarTop, 1e-4))));
-            FarBandPosition = floor(Position + 0.5);
             float Tone = floor(Position) + smoothstep(0.39, 0.61, frac(Position));
+            // Keep the nearest band for temporal identity. A nonzero fraction
+            // stores the continuous tone within +/- half a band (RGBA16F).
+            float Nearest = floor(Tone + 0.5);
+            FarBandPosition = Nearest + 0.25 + (Tone - Nearest) * 0.375;
             float Target = FarTop * exp2(-5.68 + 1.21 * Tone);
             float3 Hue = min(Linear / max(L, 1e-5), 5);
             GradedDirect = Target * lerp(float3(0.87,0.98,1.18), Hue, 0.68) * PrimaryView.PreExposure;
