@@ -10,6 +10,7 @@ SCREEN_PASS_TEXTURE_VIEWPORT(Input)
 
 Texture2D SceneColorTexture;
 Texture2D OriginalSceneColorTexture; // [DeferredToon] Immutable residual source for overlapping volumes.
+#include "DeferredToonTiers.ush"
 Texture2D RegionSelectionTexture;
 SamplerState SceneColorSampler;
 Texture2D ShadowBufferTexture;
@@ -1105,12 +1106,17 @@ void EvaluateToonVolume(
     float Coverage = saturate(BoxWeight * FalloffWeight * BlendWeight);
     bool FarRegion = false;
     uint DetailTier = 0;
+    float4 Tiers = float4(1,0,0,0);
     if (RegionStyleIndex != 0u)
     {
         const float2 Region = RegionSelectionTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rg;
-        DetailTier = uint(frac(Region.r) * 8);
+        Tiers = ToonTierWeights(Region.r);
+        // The most detailed active tier owns the full lighting evaluation.
+        DetailTier = Tiers.x > 0 ? 0u : Tiers.y > 0 ? 1u : Tiers.z > 0 ? 2u : 3u;
         Coverage = uint(Region.r) == RegionStyleIndex ? abs(Region.g) : 0.0f;
-        FarRegion = Region.g < 0.0f;
+        // Keep the legacy AO-only policy's original band and specular sampling.
+        if (frac(Region.r) == 0.5) { DetailTier = 4u; }
+        FarRegion = DetailTier > 0;
     }
 	const float Weight = Coverage * SurfaceMask;
 
@@ -1154,12 +1160,12 @@ void EvaluateToonVolume(
     }
 	float4 FarSurface = float4(0,0,0,-1);
     float4 FarLighting = 0;
-    [branch] if (FarMode == 2u && DetailTier == 2 && Weight > 0 && (OutputMode == 3u || OutputMode == 4u))
+    [branch] if (FarMode == 2u && Tiers.z > 0 && Weight > 0 && (OutputMode == 3u || OutputMode == 4u))
     {
         FarSurface = FarImageTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
         FarLighting = FarDirectTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
     }
-    bool UseSurface = FarSurface.a >= 0;
+    bool UseSurface = FarSurface.a >= 0 && DetailTier == 2;
     float Response = UseSurface ? FarSurface.a / max(1 - FarSurface.a, 1e-4) : EffectiveLight.a;
     // Reprojected irradiance must not light a pixel which has no incident color this frame.
     if (UseSurface && OutputMode == 4u && !any(FarLighting.rgb > 0)) { Response = 0; }
@@ -1228,6 +1234,8 @@ void EvaluateToonVolume(
     {
         AuthoredShadowColor = lerp(AuthoredShadowColor, max(VolumeColor.rgb, 0.0f), saturate(ShadowColorVolumeWeight));
     }
+    float3 UnpaintedShadow = AuthoredShadowColor;
+    if (OutputMode == 3u || OutputMode == 4u) { ShadowTexel.a *= 1.0 - Tiers.y; }
     AuthoredShadowColor = lerp(AuthoredShadowColor, max(ShadowTexel.rgb, 0.0f),
         saturate(ShadowTextureWeight) * saturate(ShadowTexel.a));
     const float3 AuthoredBase = lerp(1.0f.xxx, GBufferData.BaseColor, saturate(BaseColorWeight));
@@ -1514,11 +1522,31 @@ void EvaluateToonVolume(
             float3 OtherDirect = GradeDiffuseBand(BandEdge.Other > 0u, OtherColor, OtherParams.w, OtherParams.y, NativeDirect, BandEdge.Other > 0u ? LitMaterial : DarkMaterial, Incident);
             GradedDirect = lerp(GradedDirect, OtherDirect, BandEdge.OtherCoverage);
         }
-        if (UseSurface && (FarImagePreview == 0u || FarImagePreview == 3u))
+        float3 FarDiffuse = GradedDirect;
+        float FarTone = 0;
+        // Grade the second diffuse endpoint independently in the overlap.
+        // Mixing the inputs before discrete band selection would still pop.
+        [branch] if (FarSurface.a >= 0 && !UseSurface)
+        {
+            float FarResponse = FarSurface.a / max(1 - FarSurface.a, 1e-4);
+            if (OutputMode == 4u && !any(FarLighting.rgb > 0)) { FarResponse = 0; }
+            uint Index = SelectDeferredToonLightBand(FarResponse, FarLighting.a);
+            bool Multi = LightBandCount > 0;
+            float Lit = FarResponse > 0 ? step(max(EffectiveLightThreshold,0), FarResponse) : 0;
+            bool Bright = Multi ? Index > 0 : 1 - Lit * (1 - FarLighting.a) < ToonShadowThreshold;
+            float4 Params = TOON_VECTOR(LightBandParams, Index);
+            float3 Tint = Multi ? PaletteBandColor(Index, VolumeColor, 0.0.xxxx, PaletteOffset)
+                : Bright ? max(ToonLitColor.rgb, 0) : UnpaintedShadow;
+            float Replace = Multi ? Params.w : Bright ? LitColorReplaceWeight : ShadowColorReplaceWeight;
+            float3 Base = lerp(1.0.xxx, FarSurface.rgb, Bright ? Influence.x : Influence.y);
+            FarDiffuse = GradeDiffuseBand(Bright, Tint, Replace, Multi ? Params.y : float(Bright),
+                OutputMode == 3u ? FarLighting.rgb : EffectiveLight.rgb, Base, FarLighting.rgb);
+        }
+        if (FarSurface.a >= 0 && (FarImagePreview == 0u || FarImagePreview == 3u))
         {
             // Quantize the reconstructed palette result once. Smooth only a
             // narrow interval about each threshold, preserving flat interiors.
-            float3 Linear = max(GradedDirect * PrimaryView.OneOverPreExposure, 0);
+            float3 Linear = max(FarDiffuse * PrimaryView.OneOverPreExposure, 0);
             float L = dot(Linear, float3(0.2126,0.7152,0.0722));
             float Position = 4 * sqrt(saturate(L / (L + 0.295 * max(FarTop, 1e-4))));
             float Tone = floor(Position) + smoothstep(0.39, 0.61, frac(Position));
@@ -1528,11 +1556,13 @@ void EvaluateToonVolume(
             FarBandPosition = Nearest + 0.25 + (Tone - Nearest) * 0.375;
             float Target = FarTop * exp2(-5.68 + 1.21 * Tone);
             float3 Hue = min(Linear / max(L, 1e-5), 5);
-            GradedDirect = Target * lerp(float3(0.87,0.98,1.18), Hue, 0.68) * PrimaryView.PreExposure;
+            FarDiffuse = Target * lerp(float3(0.87,0.98,1.18), Hue, 0.68) * PrimaryView.PreExposure;
+            FarTone = Tone;
         }
         if (OutputMode == 4u && bAdjustEmissive && GBufferData.ShadingModelID == SHADINGMODELID_UNLIT)
         {
             GradedDirect = 0;
+            FarDiffuse = 0;
         }
 		if (OutputMode != 2u && !Silhouette && bEffectiveLightAvailable == 0u)
 		{
@@ -1540,6 +1570,7 @@ void EvaluateToonVolume(
 			OutColor = SceneColor;
 			return;
 		}
+        float3 NearResult = GradedDirect;
 		if (OutputMode == 0u)
 		{
 			const float LightingValue = dot(max(DirectLightInput.rgb, 0.0f), float3(0.2126f, 0.7152f, 0.0722f));
@@ -1552,25 +1583,7 @@ void EvaluateToonVolume(
 		{
 			OutputColor = lerp(SceneColor.rgb, StyleColor, Weight);
 		}
-		else if (Silhouette)
-        {
-            OutputColor = lerp(SceneColor.rgb, RegionSilhouetteColor * PrimaryView.PreExposure, Weight);
-        }
-        else if (Simplified)
-        {
-            float3 Result = GradedDirect;
-            if (DetailTier == 1 && OutputMode == 4u)
-            {
-                Result = bStyleSpecular && bValidHighlight ? lerp(Result, MaterialHighlightTarget, MaterialHighlightWeight)
-                    : Result + (bStyleSpecular ? StyledSpecular : VisibleSpecular * PrimaryView.PreExposure * saturate(OtherLightingWeight));
-            }
-            OutputColor = lerp(SceneColor.rgb, Result, Weight);
-        }
-        else if (OutputMode == 3u)
-		{
-            OutputColor = lerp(SceneColor.rgb, GradedDirect, Weight);
-        }
-        else if (OutputMode == 4u)
+		else if (OutputMode == 4u && Tiers.x > 0)
         {
             // [DeferredToon] Grade the native visible diffuse, or replace either band.
             // Residual lighting is retained explicitly, without multiplying BaseColor twice.
@@ -1675,7 +1688,20 @@ void EvaluateToonVolume(
             const float3 WithDirectHighlight = bStyleSpecular && bValidHighlight
                 ? lerp(WithoutDirectHighlight, MaterialHighlightTarget * MaterialAOAttenuation, MaterialHighlightWeight)
                 : WithoutDirectHighlight + AdditiveHighlight * MaterialAOAttenuation;
-            OutputColor = lerp(SceneColor.rgb, WithDirectHighlight, Weight);
+            NearResult = WithDirectHighlight;
+        }
+        if (OutputMode == 3u || OutputMode == 4u)
+        {
+            float3 MiddleResult = GradedDirect;
+            if (Tiers.y > 0 && OutputMode == 4u)
+            {
+                MiddleResult = bStyleSpecular && bValidHighlight ? lerp(GradedDirect, MaterialHighlightTarget, MaterialHighlightWeight)
+                    : GradedDirect + (bStyleSpecular ? StyledSpecular : VisibleSpecular * PrimaryView.PreExposure * saturate(OtherLightingWeight));
+            }
+            // One scene-linear contribution before box opacity and ink.
+            float3 Result = Tiers.x * NearResult + Tiers.y * MiddleResult + Tiers.z * FarDiffuse
+                + Tiers.w * RegionSilhouetteColor * PrimaryView.PreExposure;
+            OutputColor = lerp(SceneColor.rgb, Result, Weight);
         }
 #if TOON_OUTLINE_FEATURES
         // Match the actual sequential color lerp, including disabled/non-outline owners.
@@ -1701,9 +1727,13 @@ void EvaluateToonVolume(
             // distance in render pixels when a continuous crossing is available.
             float PackedLabel = BandLabel;
             if (BandLabel > 0 && BandEdge.OutlineDistance >= 0) { PackedLabel += (1.0 + BandEdge.OutlineDistance) / 8.0; }
+            // During a handoff keep the normal band in R and the far tone
+            // in the unused low bits below the 1/8-spaced flags in A.
+            float SecondaryTone = DetailTier < 2 && FarSurface.a >= 0 && FarImagePreview == 0
+                ? (1 + FarTone * 5) / 192.0 : 0;
             OutOutlineFeatures = float4(PackedLabel,
                 OutlineOwnerIndex, Weight, ValidSurface && !Silhouette && !(FarContour && FarImagePreview != 0) ? (Cluster ? 2.0f : 1.0f)
-                    + (Simplified && DetailTier == 1 ? 0.25f : 0.0f) + (ShadowFill ? 0.125f : 0.0f) : 0.0f);
+                    + (Simplified && DetailTier == 1 ? 0.25f : 0.0f) + (ShadowFill ? 0.125f : 0.0f) + SecondaryTone : 0.0f);
 #if TOON_OUTLINE_LAYERS
             // Negative is unavailable; zero is a valid unlit/unoccluded band endpoint.
             const bool Grade = ValidSurface && OutputMode == 4u;

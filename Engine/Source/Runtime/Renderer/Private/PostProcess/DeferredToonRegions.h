@@ -19,12 +19,14 @@ struct FDeferredToonRegionPlan
     TSet<uint32> FarOnlyStyles;
     const FDeferredToonDistanceViewData* DistanceProfile = nullptr; // Owned by this view family.
     bool bMayShadeFar = false;
+    float TierTransition = 0.f;
     uint32 LayoutHash = 0;
 };
 
 FDeferredToonRegionPlan BuildDeferredToonRegionPlan(TConstArrayView<FDeferredToonVolumeSceneProxy*> Volumes, bool bAllowRegions);
 void ClassifyDeferredToonRegionDetail(FDeferredToonRegionPlan& Plan, TConstArrayView<FDeferredToonVolumeSceneProxy*> Volumes,
     const FViewInfo& View);
+float GetDeferredToonTierTransition();
 bool IsDeferredToonRegionDetailPreviewEnabled();
 FScreenPassTextureSlice DrawDeferredToonRegionDetail(FRDGBuilder& GraphBuilder, const FViewInfo& View,
     const FScreenPassTexture& Input, FRDGTextureRef Selection);

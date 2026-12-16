@@ -5,6 +5,9 @@
 
 SCREEN_PASS_TEXTURE_VIEWPORT(Input)
 Texture2D SceneColorTexture;
+#include "DeferredToonTiers.ush"
+Texture2D TierSelection;
+uint HasTierSelection;
 Texture2D OutlineFeaturesTexture;
 Texture2D OutlineMaskTexture;
 Texture2D OutlineLayersTexture;
@@ -56,13 +59,32 @@ float FarSurfaceTone(float Label)
     return floor(-Label) - 1.0 + (frac(-Label) - 0.25) / 0.375;
 }
 
+float OutlineFlags(float A) { return floor(A * 8) * 0.125; }
+
+float TransitionTone(float4 Feature)
+{
+    if (Feature.r < 0 && frac(-Feature.r) > 0) { return FarSurfaceTone(Feature.r); }
+    float Code = (Feature.a - OutlineFlags(Feature.a)) * 192;
+    return Code > 0.5 ? clamp((Code - 1) / 5, 0, 4) : -1;
+}
+
+float4 OutlineTiers(float2 UV, float4 Feature)
+{
+    if (HasTierSelection != 0u)
+    {
+        float Key = TierSelection.SampleLevel(GlobalPointClampedSampler,UV,0).r;
+        if (floor(Key) == Feature.g && Feature.g > 0) { return ToonTierWeights(Key); }
+    }
+    return Feature.r < 0 ? float4(0,0,1,0) : frac(Feature.a) >= 0.25 ? float4(0,1,0,0) : float4(1,0,0,0);
+}
+
 float BandInkCoverage(float Distance, bool NeighborHasDistance, float HalfWidth, float Fallback)
 {
     if (Distance < 0 || !NeighborHasDistance || HalfWidth > 3.5) { return Fallback; }
     return min(2.0 * HalfWidth, saturate(HalfWidth + 0.5 - Distance));
 }
 
-float ExtraBoundary(float4 A, float4 B, float4 T, float4 U, float4 Sources, float4 Extra, float Coverage, float HalfWidth, float SampleSpacing)
+float ExtraBoundary(float4 A, float4 B, float4 T, float4 U, float4 Sources, float4 Extra, float Coverage, float HalfWidth, float SampleSpacing, float NearWeight)
 {
     float Highlight = DifferentBand(A.r,B.r) * Sources.x;
     if (Highlight > 0)
@@ -91,6 +113,11 @@ float ExtraBoundary(float4 A, float4 B, float4 T, float4 U, float4 Sources, floa
     float AO = DifferentBand(A.b,B.b) * Sources.w;
     float Indirect = DifferentBand(A.a,B.a) * Extra.x;
     float Reflection = DifferentBand(T.a,U.a) * Extra.y;
+    Texture *= NearWeight;
+    Material *= NearWeight;
+    AO *= NearWeight;
+    Indirect *= NearWeight;
+    Reflection *= NearWeight;
     if (OutlineDebugView == 59u) { return Highlight; }
     if (OutlineDebugView == 60u) { return Coverage * Texture; }
     if (OutlineDebugView == 61u) { return Coverage * Material; }
@@ -143,6 +170,8 @@ float MagnifiedTextureBoundary(float2 UV, float4 Feature, float3 Center, float3 
     float4 HighFeature = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, UV + Offset, 0);
     if (LowFeature.r > 0) { LowFeature.r = floor(LowFeature.r); }
     if (HighFeature.r > 0) { HighFeature.r = floor(HighFeature.r); }
+    LowFeature.a = OutlineFlags(LowFeature.a);
+    HighFeature.a = OutlineFlags(HighFeature.a);
     if (any(LowFeature.rga != Feature.rga) || any(HighFeature.rga != Feature.rga)
         || any(InnerLow < 0.0) || any(InnerHigh < 0.0)) { return 0.0; }
     float Variation = max(length(InnerLow - Low), length(InnerHigh - High)) / Contrast;
@@ -183,16 +212,19 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
     float Width = Style.x * clamp(1200.0 * ProjectionScale, 0.25, 1.0);
     // Only the winning region's far tier writes negative light-band labels.
     // Test the foreground surface so a box boundary alone never creates ink.
-    const bool Middle = frac(CenterFeature.a) >= 0.25f;
+    float4 Tiers = OutlineTiers(UV, CenterFeature);
+    const float CenterTone = TransitionTone(CenterFeature);
+    CenterFeature.a = OutlineFlags(CenterFeature.a);
     const bool FarContour = CenterFeature.r < 0.0;
-    const bool SurfaceInk = FarContour && frac(-CenterFeature.r) > 0.0;
-    const float CenterTone = SurfaceInk ? FarSurfaceTone(CenterFeature.r) : 0;
+    const bool SurfaceInk = CenterTone >= 0;
     float2 FarGradient = 0;
     // Keep major far silhouettes legible in display pixels after TSR.
-    float DepthWidth = FarContour ? max(Width, min(Style.x, 1.25)) : Width;
+    float FarWidth = max(Width, min(Style.x, 1.25));
+    float FarMix = FarContour ? 1 : Tiers.z;
+    float DepthWidth = lerp(Width, FarWidth, FarMix);
     float2 EdgeWidths = float2(DepthWidth, FarContour ? DepthWidth * 0.6 : Width * 0.5);
     float HalfWidth = EdgeWidths.y * min(RenderToDisplayScale.x, RenderToDisplayScale.y);
-    float DepthThreshold = FarContour ? max(Style.y, 0.12) : Style.y;
+    float DepthThreshold = lerp(Style.y, max(Style.y, 0.12), FarMix);
     const bool ClusterDepth = bOutlineMaterialClusters != 0u && CenterFeature.a > 1.5f;
     float3 Result = 0.0;
     float3 TextureDx = 0.0, TextureDy = 0.0;
@@ -236,7 +268,7 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
                 {
                     DrawDepth = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0).a <= 1.5f;
                 }
-                if (Middle && HasOpposite && OppositeDepth < CenterDepth &&
+                if (Tiers.y > 0 && HasOpposite && OppositeDepth < CenterDepth &&
                     DepthDiscontinuity(CenterDepth, OppositeDepth, NeighborDepth, NeighborDepth > 0.0) > DepthThreshold)
                 {
                     ThinMiddleFeature = true; // Both sides see past this narrow foreground feature.
@@ -269,9 +301,9 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
                 // Use the first ring of the existing edge search. Signed Sobel
                 // taps cancel isolated dots. Do not cross a region or tier seam.
                 if (SurfaceInk && Style.w > 0 && Radius == 1 && SameOwner && NeighborFeature.a > 0.5
-                    && NeighborFeature.r < 0 && frac(-NeighborFeature.r) > 0.0)
+                    && TransitionTone(NeighborFeature) >= 0)
                 {
-                    float Delta = FarSurfaceTone(NeighborFeature.r) - CenterTone;
+                    float Delta = TransitionTone(NeighborFeature) - CenterTone;
                     FarGradient += Axis * (Direction < 4 ? 0.5 : 0.25) * clamp(Delta, -1.0, 1.0);
                 }
                 // Draw on the darker side. Require a second pixel of the same
@@ -292,7 +324,7 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
                     float Ink = BandInkCoverage(BandDistance, NeighborHasDistance, HalfWidth, Coverage.y);
                     Result.y = max(Result.y, Ink);
                 }
-                if (ShadowFill && SameOwner && NeighborFeature.r == CenterFeature.r && NeighborFeature.a == CenterFeature.a && HasOpposite)
+                if (ShadowFill && SameOwner && NeighborFeature.r == CenterFeature.r && OutlineFlags(NeighborFeature.a) == CenterFeature.a && HasOpposite)
                 {
                     float Edge = ShadowFillBoundary(CenterBase, CenterFill, NeighborUV, OppositeUV, NeighborUV + Axis * Input_ExtentInverse);
                     Result.y = max(Result.y, Coverage.y * Edge);
@@ -308,7 +340,7 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
                         TextureDx += Axis.x * D;
                         TextureDy += Axis.y * D;
                     }
-                    Result.z = max(Result.z, ExtraBoundary(CenterLayers,NeighborLayers,CenterTexture,NeighborTexture,Sources,Extra,Coverage.y,HalfWidth,float(Radius) * length(Axis)));
+                    Result.z = max(Result.z, ExtraBoundary(CenterLayers,NeighborLayers,CenterTexture,NeighborTexture,Sources,Extra,Coverage.y,HalfWidth,float(Radius) * length(Axis), 1 - Tiers.y));
                 }
             }
         }
@@ -320,16 +352,18 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
         // crossing from the centered derivative (Sobel step response is 1).
         float Distance = 2.0 * abs(frac(CenterTone) - 0.5) / max(Slope, 1e-4);
         float Crossing = saturate(1.15 - Distance) * smoothstep(0.16, 0.55, Slope);
-        float Opacity = saturate(0.74 * DepthWidth * min(RenderToDisplayScale.x, RenderToDisplayScale.y));
-        Result.y = Opacity * max(Crossing, smoothstep(0.37, 1.0, Slope));
+        float Opacity = saturate(0.74 * FarWidth * min(RenderToDisplayScale.x, RenderToDisplayScale.y));
+        float FarInk = Opacity * max(Crossing, smoothstep(0.37, 1.0, Slope));
+        Result.y = lerp(Result.y, FarInk, FarMix);
     }
     if (Sources.y > 0.0 && all(CenterTexture.rgb >= 0.0) && !FarContour
         && (OutlineDebugView < 59u || OutlineDebugView == 60u || OutlineDebugView > 64u))
     {
-        Result.z = max(Result.z, MagnifiedTextureBoundary(UV, CenterFeature, CenterTexture.rgb,
+        Result.z = max(Result.z, (1 - Tiers.y) * MagnifiedTextureBoundary(UV, CenterFeature, CenterTexture.rgb,
             TextureDx, TextureDy, ProjectionScale, EdgeWidths.y, Extra.z));
     }
-    if (ThinMiddleFeature) { Result.xy *= 0.35f; }
+    Result.z *= 1 - FarMix;
+    if (ThinMiddleFeature) { Result.xy *= 1 - 0.65 * Tiers.y; }
     return Result * float3(Style.zw,1.0);
 }
 
@@ -391,7 +425,7 @@ float4 Stabilize(float2 UV, float4 Feature, float3 P, float3 N, float Enabled)
             if (!Inside(TapUV)) { continue; }
             float4 OldFeature=OutlineHistoryFeatures.SampleLevel(GlobalPointClampedSampler,TapUV,0);
             float4 Geometry=OutlineHistoryGeometry.SampleLevel(GlobalPointClampedSampler,TapUV,0);
-            if (OldFeature.a!=Feature.a || OldFeature.g!=Feature.g || OutlineRegionLabel(OldFeature.r)!=OutlineRegionLabel(Feature.r)
+            if (OutlineFlags(OldFeature.a)!=OutlineFlags(Feature.a) || OldFeature.g!=Feature.g || OutlineRegionLabel(OldFeature.r)!=OutlineRegionLabel(Feature.r)
                 || dot(Geometry.xyz,N)<0.8 || abs(dot(Geometry.xyz,Expected)-Geometry.a)>Tolerance) { continue; }
             float W=(X?Fraction.x:1-Fraction.x)*(Y?Fraction.y:1-Fraction.y);
             History+=OutlineHistoryMask.SampleLevel(GlobalPointClampedSampler,TapUV,0).rgb*W;
@@ -451,12 +485,14 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
     // Only reconstructed far surfaces carry fractional negative labels.
     // Boost the resolved core once, outside the history loop. Preserve the
     // antialiased fringe and apply the authored opacity and region weight last.
-    if (Feature.r < 0 && frac(-Feature.r) > 0 && OutlineDebugView != 65u)
+    float4 Tiers = OutlineTiers(UV, Feature);
+    if (TransitionTone(Feature) >= 0 && OutlineDebugView != 65u)
     {
         float2 Core = smoothstep(0.10, 0.43, Mask.rg);
-        float2 Gain = float2(1.5, 1.35) * Core;
+        float2 Gain = float2(1.5, 1.35) * Core * (Feature.r < 0 ? 1 : Tiers.z);
         Mask.rg = Mask.rg * (1 + Gain) / (1 + Mask.rg * Gain);
     }
+    Mask.rgb *= 1 - Tiers.w;
     if (bExportOutlineInk != 0u)
     {
         float Coverage = saturate(max3(Mask.r, Mask.g, Mask.b) * Color.a * Feature.b);

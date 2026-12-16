@@ -41,6 +41,8 @@ public:
         SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneTextureUniformParameters, SceneTextures)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, SceneColorTexture)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, OutlineFeaturesTexture)
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2D, TierSelection)
+        SHADER_PARAMETER(uint32, HasTierSelection)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, OutlineMaskTexture)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, OutlineLayersTexture)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, OutlineTextureAndReflection)
@@ -109,7 +111,7 @@ FScreenPassTexture AddDeferredToonOutlineInkPass(FRDGBuilder& GraphBuilder, cons
 
 FScreenPassTextureSlice AddDeferredToonOutlinePasses(
     FRDGBuilder& GraphBuilder, const FViewInfo& View, const FScreenPassTextureSlice& SceneColor,
-    TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures, FRDGTextureRef Features, FRDGTextureRef Layers, FRDGTextureRef TextureAndReflection,
+    TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures, FRDGTextureRef Features, FRDGTextureRef Layers, FRDGTextureRef TextureAndReflection, FRDGTextureRef TierSelection,
     const TArray<FDeferredToonVolumeSceneProxy*>& Volumes, uint32 DebugView, FDeferredToonOutlineInk* OutInk, uint32 RegionLayoutHash)
 {
     check(Features && !Volumes.IsEmpty());
@@ -217,6 +219,8 @@ FScreenPassTextureSlice AddDeferredToonOutlinePasses(
         P->SceneTextures = SceneTextures;
         P->SceneColorTexture = Input.Texture;
         P->OutlineFeaturesTexture = Features;
+        P->TierSelection = TierSelection ? TierSelection : Black;
+        P->HasTierSelection = TierSelection != nullptr;
         P->OutlineMaskTexture = Stage == 0 ? Black : (Stage == 1 || DebugView == 65u ? Mask : StableMask);
         P->OutlineLayersTexture = Layers ? Layers : Black;
         P->OutlineTextureAndReflection = TextureAndReflection ? TextureAndReflection : Black;

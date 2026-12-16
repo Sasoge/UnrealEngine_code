@@ -1,3 +1,5 @@
+#include "DeferredToonTiers.ush"
+
 // Reconstruct continuous surface attributes before the box chooses its palette.
 // RGB is linear albedo. A is a bounded white-receiver response, negative for invalid taps.
 float SurfaceDepthWeight(float A, float B)
@@ -22,7 +24,7 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : 
     float2 UV = clamp(UVAndScreenPos.xy, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax);
     float2 Region = Selection.SampleLevel(GlobalPointClampedSampler, UV, 0).rg;
     Color = float4(0,0,0,-1);
-    if (frac(Region.x) != 0.25 || Region.y == 0) { return; }
+    if (ToonTierWeights(Region.x).z <= 0 || Region.y == 0) { return; }
     if (Styles[uint(Region.x)-1].z == 0) { return; }
     Color = ReadFarSurface(UV);
     if (Color.a < 0 || Filter.x <= 0 || Preview == 1) { return; }
@@ -36,7 +38,7 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : 
         {
             if (X == 0 && Y == 0) { continue; }
             float2 Tap = UV + float2(X,Y) * Input_ExtentInverse;
-            if (!InsideFarView(Tap) || Selection.SampleLevel(GlobalPointClampedSampler, Tap, 0).r != Region.x) { continue; }
+            if (!InsideFarView(Tap) || !ToonFarNeighbor(Region.x, Selection.SampleLevel(GlobalPointClampedSampler, Tap, 0).r)) { continue; }
             float4 V = ReadFarSurface(Tap);
             if (V.a < 0) { continue; }
             float W = SurfaceDepthWeight(Depth, CalcSceneDepth(Tap)) * ((X == 0 || Y == 0) ? 0.72 : 0.5);
@@ -127,7 +129,7 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : 
             {
                 if (X == 0 && Y == 0) { continue; }
                 float2 Tap = UV + round(float2(X,Y) * max(1, Filter.x * 0.5)) * Input_ExtentInverse;
-                if (!InsideFarView(Tap) || Selection.SampleLevel(GlobalPointClampedSampler, Tap, 0).r != Key) { continue; }
+                if (!InsideFarView(Tap) || !ToonFarNeighbor(Key, Selection.SampleLevel(GlobalPointClampedSampler, Tap, 0).r)) { continue; }
                 float4 V = Source.SampleLevel(GlobalPointClampedSampler, Tap, 0);
                 if (V.a < 0) { continue; }
                 float3 OtherN = DecodeNormal(SceneTexturesStruct.GBufferATexture.SampleLevel(GlobalPointClampedSampler, Tap, 0).xyz);

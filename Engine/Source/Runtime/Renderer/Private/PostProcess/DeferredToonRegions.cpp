@@ -18,6 +18,8 @@ namespace
         TEXT("Distance in cm to the nearest point on a region box for hard AO detail. 0 disables distance LOD."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<float> CVarRegionDetailHysteresis(TEXT("r.Toon.DeferredVolumes.RegionDetailHysteresis"), 300.f,
         TEXT("Half width in cm of the hard AO near/far switching interval."), ECVF_RenderThreadSafe);
+    TAutoConsoleVariable<float> CVarTierTransition(TEXT("r.Toon.DeferredVolumes.RegionTransition"), 0.15f,
+        TEXT("Surface mode distance transition half-width as a fraction of each boundary (0-0.5). Zero restores discrete tiers."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarRegionDetailDebug(TEXT("r.Toon.DeferredVolumes.RegionDetailDebug"), 0,
         TEXT("Preview region ownership in normal output: cyan near, green middle, orange far, violet silhouette, black outside."), ECVF_RenderThreadSafe);
 
@@ -73,6 +75,7 @@ namespace
             SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
             SHADER_PARAMETER_STRUCT(FScreenPassTextureViewportParameters, Input)
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, DepthTexture)
+            SHADER_PARAMETER(float, TierTransition)
             SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, RegionData)
             SHADER_PARAMETER(uint32, RegionCount)
             SHADER_PARAMETER(FIntPoint, TileOrigin)
@@ -99,6 +102,11 @@ namespace
         END_SHADER_PARAMETER_STRUCT()
     };
     IMPLEMENT_GLOBAL_SHADER(FDeferredToonRegionDetailPS, "/Engine/Private/DeferredToonRegions.usf", "DetailPS", SF_Pixel);
+}
+
+float GetDeferredToonTierTransition()
+{
+    return FMath::Clamp(CVarTierTransition.GetValueOnRenderThread(), 0.f, 0.5f);
 }
 
 bool IsDeferredToonRegionDetailPreviewEnabled()
@@ -262,6 +270,7 @@ FRDGTextureRef AddDeferredToonRegionSelection(FRDGBuilder& GraphBuilder, const F
     P->View = View.ViewUniformBuffer;
     P->Input = GetScreenPassTextureViewportParameters(Viewport);
     P->DepthTexture = View.GetSceneTextures().Depth.Resolve;
+    P->TierTransition = Plan.TierTransition;
     P->RegionCount = Plan.RegionRows.Num() / RegionStride;
     P->RegionData = GraphBuilder.CreateSRV(CreateStructuredBuffer(GraphBuilder, TEXT("DeferredToon.RegionData"),
         sizeof(FVector4f), Plan.RegionRows.Num(), Plan.RegionRows.GetData(), Plan.RegionRows.Num() * sizeof(FVector4f)));

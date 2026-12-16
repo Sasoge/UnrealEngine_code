@@ -1014,6 +1014,13 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
 	FScreenPassTextureSlice Current = Inputs.SceneColor;
 	// [DeferredToon] Resolve once, not once per box, to avoid repeated residual subtraction.
 	const FScreenPassTexture OriginalSceneColor = FScreenPassTexture::CopyFromSlice(GraphBuilder, Inputs.SceneColor);
+    const uint32 FarMode = bOtherDebug || !RegionPlan.bMayShadeFar ? 0u
+        : uint32(FMath::Clamp(CVarToonFarImageMode.GetValueOnRenderThread(), 0, 2));
+    if (FarMode == 2)
+    {
+        RegionPlan.TierTransition = GetDeferredToonTierTransition();
+        RegionPlan.LayoutHash = HashCombineFast(RegionPlan.LayoutHash, GetTypeHash(RegionPlan.TierTransition));
+    }
     FRDGTextureRef RegionSelection = AddDeferredToonRegionSelection(GraphBuilder, View, OriginalSceneColor, RegionPlan);
     if (RegionSelection && IsDeferredToonRegionDetailPreviewEnabled())
     {
@@ -1022,8 +1029,6 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
     const uint32 FarPreview = FMath::Clamp(CVarFarPreview.GetValueOnRenderThread(), 0, 3);
     const FVector2f FarFilter = RegionPlan.DistanceProfile ? RegionPlan.DistanceProfile->FarFilter :
         FVector2f(FMath::Clamp(CVarFarRadius.GetValueOnRenderThread(), 0.f, 12.f), FMath::Max(CVarFarTop.GetValueOnRenderThread(), 0.0001f));
-    const uint32 FarMode = bOtherDebug || !RegionSelection || !RegionPlan.bMayShadeFar ? 0u
-        : uint32(FMath::Clamp(CVarToonFarImageMode.GetValueOnRenderThread(), 0, 2));
     const bool bFarImage = FarMode == 1;
     FDeferredToonFarImage FarImage;
     if (!bFarImage)
@@ -1107,7 +1112,7 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
     if (StrokePreview.TextureSRV != Current.TextureSRV) { return StrokePreview; }
     if (bOutlineNeeded)
     {
-        Current = AddDeferredToonOutlinePasses(GraphBuilder, View, Current, Inputs.SceneTextures, OutlineFeatures, OutlineLayers, OutlineTexture, Volumes, OutlineDebug, Inputs.OutlineInk,
+        Current = AddDeferredToonOutlinePasses(GraphBuilder, View, Current, Inputs.SceneTextures, OutlineFeatures, OutlineLayers, OutlineTexture, RegionPlan.TierTransition > 0.f ? RegionSelection : nullptr, Volumes, OutlineDebug, Inputs.OutlineInk,
             FarMode ? HashCombineFast(RegionPlan.LayoutHash, FarMode) : RegionPlan.LayoutHash);
     }
 	return Current;

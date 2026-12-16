@@ -3,6 +3,8 @@
 
 SCREEN_PASS_TEXTURE_VIEWPORT(Input)
 Texture2D DepthTexture;
+#include "DeferredToonTiers.ush"
+float TierTransition;
 StructuredBuffer<float4> RegionData;
 uint RegionCount;
 uint2 TileOrigin;
@@ -116,12 +118,13 @@ void AccumulateRegion(uint Region, float3 World, float3 WorldDx, float3 WorldDy,
                 if (ProfileDistances.w > 0.0)
                 {
                     float Distance = length(World - DFDemote(PrimaryView.WorldCameraOrigin));
-                    Tier = Distance > ProfileDistances.z ? 3 : Distance > ProfileDistances.y ? 2 : Distance > ProfileDistances.x ? 1 : 0;
+                    Tier = ToonDistanceCode(Distance, ProfileDistances.xyz, TierTransition);
                 }
                 else if (Tier < 0.0)
                 {
                     float Distance = length(World - DFDemote(PrimaryView.WorldCameraOrigin));
-                    Tier = Distance > RegionData[Offset+5u].w ? 2 : Distance > -Tier ? 1 : 0;
+                    float Far = RegionData[Offset+5u].w;
+                    Tier = ToonDistanceCode(Distance, float3(-Tier, Far, 1e20), TierTransition);
                 }
                 WinnerTier = Tier;
             }
@@ -192,7 +195,9 @@ void DetailPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color 
 {
     float2 Selection = DetailSelection.SampleLevel(GlobalPointClampedSampler, UVAndScreenPos.xy, 0).rg;
     float Weight = Selection.g;
-    uint Tier = uint(frac(Selection.r) * 8.0);
-    float3 Tint = Tier == 3 ? float3(0.65, 0.08, 1) : Tier == 1 ? float3(0.2, 1, 0.1) : Weight < 0 ? float3(1, 0.22, 0) : float3(0, 0.8, 1);
+    float4 Tiers = ToonTierWeights(Selection.r);
+    float3 Tint = Tiers.x * float3(0, 0.8, 1) + Tiers.y * float3(0.2, 1, 0.1)
+        + Tiers.z * float3(1, 0.22, 0) + Tiers.w * float3(0.65, 0.08, 1);
+    if (frac(Selection.r) == 0.5) { Tint = float3(1, 0.22, 0); }
     Color = float4(Tint * abs(Weight) * PrimaryView.PreExposure, 1);
 }
