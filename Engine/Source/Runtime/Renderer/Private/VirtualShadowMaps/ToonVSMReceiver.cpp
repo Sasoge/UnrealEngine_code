@@ -23,7 +23,7 @@ namespace ToonVSMReceiver
     static const FSceneInterface* OwnerScene = nullptr;
     static TArray<FRow> Rows;
     static TAutoConsoleVariable<int32> Mode(TEXT("r.Toon.Structure.VSM"), 0,
-        TEXT("0: native, 1: keep native and visible proxy faces, 2: disable backface culling on proxies."),
+        TEXT("0: native, 1: keep native and visible proxy faces, 2: disable backface culling on proxies, 3: representative faces and light-facing sample."),
         ECVF_RenderThreadSafe);
 
     static void Configure(const TArray<FString>& Args, UWorld* World)
@@ -88,7 +88,7 @@ void SetupToonVSMReceivers(FToonVSMReceiverParameters& Out, const FViewInfo& Vie
     Out.ToonVSMRowCount = 0;
     Out.ToonVSMMode = 0;
     const int32 Setting = Mode.GetValueOnRenderThread();
-    if (Setting < 1 || Setting > 2 || !bOpaque || Rows.IsEmpty() || !View.IsPerspectiveProjection()
+    if (Setting < 1 || Setting > 3 || !bOpaque || Rows.IsEmpty() || !View.IsPerspectiveProjection()
         || !View.Family || View.Family->Scene != OwnerScene || !Owner.IsValid(true, true))
     {
         return;

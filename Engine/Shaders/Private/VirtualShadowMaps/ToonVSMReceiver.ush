@@ -10,6 +10,8 @@ struct FToonVSMFaces
 {
     float3 U;
     float3 V;
+    float3 AxisPosition;
+    float2 HalfExtent;
     bool Active;
 };
 
@@ -36,10 +38,45 @@ FToonVSMFaces GetToonVSMFaces(float3 Position)
             Faces.U = dot(Eye, U.xyz) < 0 ? -U.xyz : U.xyz;
             Faces.V = dot(Eye, V.xyz) < 0 ? -V.xyz : V.xyz;
             Faces.Active = true;
+            if (ToonVSMMode == 3u)
+            {
+                // Remove just the cross section. Keep axial variation of real cast shadows.
+                Faces.AxisPosition = Position - U.xyz * (Along - Index * Spacing) - V.xyz * dot(V.xyz, Delta);
+                Faces.HalfExtent = float2(U.w, V.w);
+            }
             break;
         }
     }
     return Faces;
+}
+
+// Evaluate the same receiver (including its small radial bias) for page requests
+// and projection. The signed axes cancel, so changing visible sides cannot flip it.
+// LightVector is either a direction or the vector from the original pixel to a lamp.
+bool ToonVSMLightFacingSample(FToonVSMFaces Faces, float3 Position, float3 LightVector,
+    bool Local, out float3 SamplePosition, out float3 SampleNormal)
+{
+    SamplePosition = Position;
+    SampleNormal = 0;
+    BRANCH
+    if (ToonVSMMode != 3u || !Faces.Active) return false;
+
+    float3 ToLight = Local ? (Position - Faces.AxisPosition) + LightVector : LightVector;
+    float2 D = float2(dot(ToLight, Faces.U), dot(ToLight, Faces.V));
+    float RadialSq = dot(D, D);
+    // Near-axial lighting has no stable side. A nearby lamp may lie inside
+    // the receiver or change hemisphere over one section. Keep native sampling.
+    if (RadialSq <= max(1e-10f, dot(ToLight, ToLight) * 0.01f)
+        || (Local && RadialSq <= 4.0f * dot(Faces.HalfExtent, Faces.HalfExtent))) return false;
+
+    float2 BoxDirection = abs(D) / Faces.HalfExtent;
+    float3 Radial = D.x * Faces.U + D.y * Faces.V;
+    SampleNormal = Radial * rsqrt(RadialSq);
+    float3 Surface = Faces.AxisPosition + Radial / max(BoxDirection.x, BoxDirection.y);
+    float Bias = min(VirtualShadowMapGetNormalBiasLength(Surface).x,
+        0.1f * min(Faces.HalfExtent.x, Faces.HalfExtent.y));
+    SamplePosition = Surface + SampleNormal * Bias;
+    return true;
 }
 
 // Only widen the native receiver set. Keep the real face for specular and near

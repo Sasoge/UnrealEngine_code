@@ -16,8 +16,8 @@ ROWS = (
 def apply(world, mode=1):
     if ue.GameplayStatics.get_current_level_name(world, True) != 'Level_Day_Kogecha':
         raise ValueError('Open Level_Day_Kogecha before enabling this static fixture')
-    if mode not in (0, 1, 2):
-        raise ValueError('Expected 0 (clear), 1 (representative faces) or 2 (no culling inside rows)')
+    if mode not in (0, 1, 2, 3):
+        raise ValueError('Expected 0 (clear), 1 (representative faces) 2 (no culling inside rows) or 3 (light-facing sample)')
     prefix = 'r.Toon.Structure.VSM'
     ue.SystemLibrary.execute_console_command(world, prefix + '.Row clear')
     if mode:

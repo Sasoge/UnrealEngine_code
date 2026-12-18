@@ -247,17 +247,42 @@ FVirtualShadowMapSampleResult ProjectLight(
 	BRANCH
 	if (bInLightRegion && bValidPixel)
 	{
-		const float3 WorldNormal = (bIsHairInput || ShadingInfo.bIsHair) ? L : ShadingInfo.WorldNormal;
+		float3 WorldNormal = (bIsHairInput || ShadingInfo.bIsHair) ? L : ShadingInfo.WorldNormal;
+		bool bRepresentative = false;
+		BRANCH
+		if (ToonVSMMode == 3u && ShadingInfo.ToonFaces.Active)
+		{
+			float3 ReceiverPosition, ReceiverNormal;
+#if DIRECTIONAL_LIGHT
+			bRepresentative = ToonVSMLightFacingSample(ShadingInfo.ToonFaces, TranslatedWorldPosition,
+				L, false, ReceiverPosition, ReceiverNormal);
+#else
+			if (!bIsRectLight)
+			{
+				bRepresentative = ToonVSMLightFacingSample(ShadingInfo.ToonFaces, TranslatedWorldPosition,
+					ToLight, true, ReceiverPosition, ReceiverNormal);
+			}
+#endif
+			if (bRepresentative)
+			{
+				TranslatedWorldPosition = ReceiverPosition;
+				WorldNormal = ReceiverNormal;
+#if !DIRECTIONAL_LIGHT
+				L = normalize(Light.TranslatedWorldPosition - ReceiverPosition);
+#endif
+			}
+		}
 
-		if (!ShadingInfo.bIsSubsurface)
+		if (!bRepresentative && !ShadingInfo.bIsSubsurface)
 		{
 			TranslatedWorldPosition += WorldNormal * VirtualShadowMapGetNormalBiasLength(TranslatedWorldPosition);
 		}
 
 		// Do not run contact shadow when computing the hair shadow mask (i.e. shadow mask applied on hair, has the scene 
 		// depth buffer contains fully opaque depth, which create false positive intersection resulting in wrong self shadowing)
-		float SMRTRayOffset = ScreenRayLengthWorld;
-		if (!bIsHairInput && !ShadingInfo.bIsSubsurface)
+		// A displaced receiver no longer corresponds to this screen-depth sample.
+		float SMRTRayOffset = bRepresentative ? 0.0f : ScreenRayLengthWorld;
+		if (!bRepresentative && !bIsHairInput && !ShadingInfo.bIsSubsurface)
 		{
 			if (ScreenRayLengthWorld > 0.0f)
 			{

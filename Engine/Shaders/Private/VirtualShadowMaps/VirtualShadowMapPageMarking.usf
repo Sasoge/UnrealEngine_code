@@ -658,7 +658,10 @@ void GeneratePageFlagsFromPixels(
 
 			if (bMarkPrimary)
 			{
-				MarkPageClipmap(ProjectionData, bUsePageDilation, PageDilationOffset, Primary.TranslatedWorldPosition, PrimaryExtraBias, PrimaryMinLevelClamp);
+				float3 ReceiverPosition, ReceiverNormal;
+				ToonVSMLightFacingSample(ToonFaces, Primary.TranslatedWorldPosition, ProjectionData.LightDirection,
+					false, ReceiverPosition, ReceiverNormal);
+				MarkPageClipmap(ProjectionData, bUsePageDilation, PageDilationOffset, ReceiverPosition, PrimaryExtraBias, PrimaryMinLevelClamp);
 			}
 			
 			#if PERMUTATION_WATER_DEPTH
@@ -741,14 +744,24 @@ void GeneratePageFlagsFromPixels(
 			}
 		#endif
 			int VirtualShadowMapId = LightData.Internal.VirtualShadowMapId;
+			float3 ReceiverPosition = Primary.TranslatedWorldPosition;
+			if (!bIsRectLight && ToonVSMMode == 3u && ToonFaces.Active)
+			{
+				float3 ReceiverNormal;
+				if (ToonVSMLightFacingSample(ToonFaces, Primary.TranslatedWorldPosition,
+					LightTranslatedWorldPosition - Primary.TranslatedWorldPosition, true, ReceiverPosition, ReceiverNormal))
+				{
+					ToLight = normalize(LightTranslatedWorldPosition - ReceiverPosition);
+				}
+			}
 			bool bSpotLight = GetLightSpotAngles(LightData).x > -2.0f;
 			if( !bSpotLight )
 			{
 				VirtualShadowMapId += VirtualShadowMapGetCubeFace(-ToLight);
 			}
 
-			uint MipLevel = GetMipLevelLocal(VirtualShadowMapId, Primary.TranslatedWorldPosition, Primary.SceneDepth, LocalExtraBias);
-			MarkPage(VirtualShadowMapId, MipLevel, Primary.TranslatedWorldPosition, bUsePageDilation, PageDilationOffset);
+			uint MipLevel = GetMipLevelLocal(VirtualShadowMapId, ReceiverPosition, Primary.SceneDepth, LocalExtraBias);
+			MarkPage(VirtualShadowMapId, MipLevel, ReceiverPosition, bUsePageDilation, PageDilationOffset);
 		}
 	}
 }
