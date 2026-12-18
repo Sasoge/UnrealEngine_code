@@ -47,7 +47,7 @@ Nanite 会缓存材质着色命令，随后由并行任务录制 Base Pass。每
 
 ### 2.1 细杆代表面的虚拟阴影贴图实验（2026-12-18）
 
-`r.Toon.Structure.VSM` 默认 0，沿用 UE 的背面剔除。模式 1 针对静态矩形杆件做保守判断。只有真实像素和两个可见代表面都被判为背光，才允许按朝向剔除。模式 2 在相同杆件内完全略过背面判断，用作对照。模式 3 沿用模式 1 的剔除规则，在杆件朝光侧采样。所有模式均保留实际像素的灯光范围、聚光锥和通道接收判断。全局 `r.Shadow.Virtual.CullBackfacingPixels` 关闭时无额外效果。
+`r.Toon.Structure.VSM` 设为 0 时沿用 UE 的背面剔除。模式 1 针对静态矩形杆件做保守判断。只有真实像素和两个可见代表面都被判为背光，才允许按朝向剔除。模式 2 在相同杆件内完全略过背面判断，用作对照。模式 3 沿用模式 1 的剔除规则，在杆件朝光侧采样。所有模式均保留实际像素的灯光范围、聚光锥和通道接收判断。全局 `r.Shadow.Virtual.CullBackfacingPixels` 关闭时无额外效果。
 
 - [渲染线程参数](../Engine/Source/Runtime/Renderer/Private/VirtualShadowMaps/ToonVSMReceiver.cpp) 按视图平移每排的首杆中心，传入两个截面轴、杆轴、半尺寸、间距及数量。透视视图内的有效不透明像素通过深度还原位置，投影到 U 轴找最近一根，再作三维范围检查。用相机相对杆中心的方向选择 U、V 的朝向，同一根杆的倒角与两侧共享这对法线。判定在每次着色的灯循环外执行，未增加逐面纹理或新 Pass。
 - [页面标记](../Engine/Shaders/Private/VirtualShadowMaps/VirtualShadowMapPageMarking.usf) 和 [投影](../Engine/Shaders/Private/VirtualShadowMaps/VirtualShadowMapProjection.usf) 共用[代表面判断](../Engine/Shaders/Private/VirtualShadowMaps/ToonVSMReceiver.ush)。方向光沿用光源角容差。局部灯的代表面测试使用未归一化的到灯向量，保留距离与光源半径。未命中、第一人称和头发输入保持原路径。默认页面标记步长 2×2 仍可能漏掉极细杆。模式 1、2 沿用原投影采样位置与法线偏移。模式 3 的两个面共用新的朝光侧可见度。
@@ -55,7 +55,7 @@ Nanite 会缓存材质着色命令，随后由并行任务录制 Base Pass。每
 
 #### 怎样复测
 
-在开发编辑器打开未移动过该阳台的 `Level_Day_Kogecha`，控制台执行 `py "D:/UnrealEngine-release/Tests/DeferredToon/toon_vsm_balcony.py"`，在其他检出目录请替换绝对路径。[测试脚本](../Tests/DeferredToon/toon_vsm_balcony.py) 注册 BP_Building_56 的四排共 33 根杆，并打开模式 1。仅对注册的世界有效，PIE 需要向该世界调用 `apply(world)`。用 `r.Toon.Structure.VSM 0` 关闭，`r.Toon.Structure.VSM.Row clear` 清除所有测试排。单排命令依次输入首杆中心 XYZ、Pitch Yaw Roll（度）、半尺寸 U V Axis、杆数、沿 U 的间距（厘米）。仅支持一个测试世界、最多四排。范围不带网格身份，外来几何进入盒内也会命中，模型移动后需重设。
+在开发编辑器打开未移动过该阳台的 `Level_Day_Kogecha`，控制台执行 `py "D:/UnrealEngine-release/Tests/DeferredToon/toon_vsm_balcony.py"`，在其他检出目录请替换绝对路径。[测试脚本](../Tests/DeferredToon/toon_vsm_balcony.py) 注册 BP_Building_56 的四排共 33 根杆，并打开模式 1。仅对注册的世界有效，PIE 需要向该世界调用 `apply(world)`。用 `r.Toon.Structure.VSM 0` 关闭，`r.Toon.Structure.VSM.Row clear` 清除所有测试排。单排命令依次输入首杆中心 XYZ、Pitch Yaw Roll（度）、半尺寸 U V Axis、杆数、沿 U 的间距（厘米）。手动命令仅支持一个测试世界。自动注册与当前上限见 2.4。范围不带网格身份，外来几何进入盒内也会命中，模型移动后需重设。
 
 2.1 当时只保留 VSM 功能，双面混色的后续接入见 2.3。下表为独立离屏 PIE 临时接入 D 组及诊断读数时的结果，直接切换 VSM 开关不能复现混色画面。机位为 (-50.754, -8270.4, 108.3) cm，Pitch 3.4°，Yaw 0°，水平视角 64°。临时遮挡组在 (2966, -8743, 1025) cm 放置 240×260×22 cm 的立方体，原街景组隐藏它。未保存关卡。
 
@@ -76,7 +76,7 @@ RTX 4060 Laptop，D3D12 SM6，1280×720，TSR 67%，单太阳，固定原街景�
 
 ### 2.2 在杆件朝光侧采样阴影（2026-12-18，实验模式 3）
 
-执行 2.1 中的测试脚本后，输入 `r.Toon.Structure.VSM 3`。输入 `r.Toon.Structure.VSM 1` 可在相同的代表面剔除条件下切回原表面采样。脚本默认启用 1，工程默认 0，均保持不变。
+执行 2.1 中的测试脚本后，输入 `r.Toon.Structure.VSM 3`。输入 `r.Toon.Structure.VSM 1` 可在相同的代表面剔除条件下切回原表面采样。脚本默认启用 1。当前工程的自动值见 2.4。
 
 [采样函数](../Engine/Shaders/Private/VirtualShadowMaps/ToonVSMReceiver.ush) 将当前可见点垂直投影到杆轴，保留沿杆高度。在该处计算到灯向量，方向光直接用光向。把向量投到 U、V 轴得到 (du,dv)，分别除以截面半宽。取两个绝对值的最大值作除数，将截面内的光向缩放到矩形边界。这样 45°、60° 的斜杆也可以使用自己的局部截面，切换可见面的正负号不会改变采样点。
 
@@ -116,7 +116,7 @@ RTX 4060 Laptop，D3D12 SM6，1280×720，TSR 67%，单太阳，固定原街景�
 
 开发编辑器打开 `Level_Day_Kogecha`，执行 `py "D:/UnrealEngine-release/Tests/DeferredToon/toon_structure_balcony.py"`。这个[测试脚本](../Tests/DeferredToon/toon_structure_balcony.py) 只注册当前世界的阳台并打开 VSM 3 和 Shading 1，不保存关卡。PIE 需对游戏世界调用 `apply(world)`。
 
-- `r.Toon.Structure.Shading` 默认为 0。1 启用，2 用编号着色，3 用红绿表示两面响应、蓝色表示概括混合量。调试色仍经过后续管线。VSM 与 Shading 可独立关闭。
+- `r.Toon.Structure.Shading` 为 0 时关闭。1 启用，2 用编号着色，3 用红绿表示两面响应、蓝色表示概括混合量。调试色仍经过后续管线。VSM 与 Shading 可独立关闭。
 - `r.Toon.Structure.FullPixels 2` 和 `r.Toon.Structure.FadePixels 5` 以渲染分辨率计。宽度不超过 2 像素时完全概括，达到 5 像素时恢复原漫反射。屏幕百分比和视场角均会影响切换距离。
 - 依次执行 `r.Toon.Structure.Shading 0`、`r.Toon.Structure.VSM 0` 和 `r.Toon.Structure.VSM.Row clear` 可完全退出。
 - 首版面向 SM6 延迟渲染。多方向光、静态光照配置、Substrate、矩形灯、MegaLights、灯光函数、局部灯 IES 或接触阴影、不支持的投影路径和网格数量不符等情况保留原漫反射。单元内槽位溢出或索引数量不符也放弃该像素的估算。独立开启的 VSM 实验仍然有效。
@@ -139,6 +139,40 @@ GPU 抓帧确认 VSM 页面、投影、盒体批次共用同一个 16×16 B 的�
 [ToonShadow](../Engine/Source/Runtime/Renderer/Private/ToonLightPassRendering.cpp) 使用透明黑清屏，保证加法混合时 A 从 0 起算。原来的 Black 清屏 A 为 1，会把主光可见度冲到满值。修正后多灯帧中主光遮挡量超过 0.99 的 85,790 个像素，A 的 8 位读数范围为 0–2。启动时仍有先前已存在的三项材质实例编译回退、自动化检查和 Chaos 质量提示。
 
 单方向光原街景、固定机位，VSM 模式 3，Shading 按 0、1、1、0、1、0、0、1 循环五次。连续 2,060 帧，按 2.2 的窗口每组保留 600 帧。整帧 GPUTime 中位数 8.092 → 8.227 ms，P95 为 8.815 → 8.995 ms。20 对相邻窗口有 16 对变慢，配对中位差 +0.191 ms。仅衡量同一构建切换 Shading 的整帧差异，未测大量结构排和密集多灯的开销。
+
+### 2.4 按关卡自动注册细杆（2026-12-19）
+
+`Level_Day_Kogecha` 采用[项目配置片段](../Tests/DeferredToon/Level_Day_Kogecha.structures.ini)。本机已写入 `Project/test/Config/DefaultEngine.ini`。项目目录不在引擎 Git 的跟踪范围内，在其他工作区复测需要将片段合并到目标项目的 DefaultEngine.ini 并重启。只有段名匹配世界包名的地图才启用。未配置的 `Level_Day` 继续原路径。
+
+| 网格 | 组件数 | 每组件竖杆数 | 竖杆数 |
+|---|---:|---:|---:|
+| 独立阳台 SM_Balcony_01 | 48 | 33 | 1,584 |
+| 建筑内嵌 SM_Building_03_Day 和 SM_Building_03_KG | 24 + 1 | 68 | 1,700 |
+| 围墙 SM_Closure_02 | 102 | 13 | 1,326 |
+| 铁门 SM_Closure_Door_01 | 10 | 5 | 50 |
+
+共 185 个组件、4,660 根竖杆。门的横梁两侧分段注册，故日志为 740 排、4,710 段。独立阳台正面 23 根的中心间距实测为 19.47391 cm，采用连续一排，取消单阳台实验中第 5 根起约 0.46 cm 的偏移。核对五份源网格连通块，配置的截面中心偏差均小于 0.01 cm。测试范围只包含配置中列出的细竖杆，保留横梁、粗支柱、街边弯管、线缆及其余材质。
+
+1. **游戏线程。** [提交视图前](../Engine/Source/Runtime/Renderer/Private/SceneRendering.cpp) 先同步世界更新，再按包名读 `[Toon.Structure /Game/…]`，去掉 PIE 前缀。每条 `+Row` 写完整网格对象路径、局部排列轴 X 或 Y、第一根中心 XYZ、沿排列轴和垂直于排列轴的半宽、Z 半高、根数及间距，长度均为 cm。按组件变换转换位置、朝向、镜像和缩放。普通 StaticMeshComponent 支持随组件变换更新，排除 ISM、HISM、Spline。每个场景独立保存，场景释放时清理。
+2. **刷新。** 首次扫描和 Actor 数量变化时查找网格，之后检查已绑定组件的变换、可见性与网格替换。新加组件或替换原先未匹配的网格且 Actor 数量没变时可执行 `r.Toon.Structure.Refresh` 重新扫描。修改磁盘配置后需重启。这里按空间范围认领，其他几何进入范围仍可能误命中。适用于少变动的街景，频繁移动会触发重建。
+3. **空间索引。** [生成端](../Engine/Source/Runtime/Renderer/Private/VirtualShadowMaps/ToonVSMReceiver.cpp) 将每排覆盖的保守包围盒分配到三维网格，步长从 256 cm 开始，按容量加倍。每场景最多 4,096 排，自动注册超限整组回退。四排以内直接查询，更多排在同一个 SRV 后追加原点、格距倒数、维数、每格起点与数量以及行号表。[GPU 查询](../Engine/Shaders/Private/DeferredToonStructure.ush) 由平移世界坐标查格，只对候选排执行精确截面测试。此图 63,450 格、1,161 个行索引，单格最多 10 排。每视图上传 559,648 B，VSM 页面、投影与盒体共享。没有新增逐灯或逐面屏幕纹理。
+
+**控制台。** 自动关卡默认 `r.Toon.Structure.Level 1`，设为 0 可关闭自动注册效果。VSM 与 Shading 的默认值改为 −1，分别使用自动关卡的 3 和 1。可单独覆盖，例如 `r.Toon.Structure.Shading 2` 检查范围，`r.Toon.Structure.Shading -1` 返回自动值。若运行过旧的单阳台脚本，手动排优先。依次执行 `r.Toon.Structure.VSM.Row clear`、`r.Toon.Structure.VSM -1`、`r.Toon.Structure.Shading -1`、`r.Toon.Structure.Level 1` 恢复全图。
+
+#### 开关实测
+
+RTX 4060 Laptop，离屏 PIE，D3D12 SM6，1280×720，TSR 67%。本次比较 `r.Toon.Structure.Level 0/1`，两个子开关都为 −1，包含 VSM 和双面着色的共同影响。每个机位预热 90 帧，停镜 30 帧，再水平移动 42 帧，每帧 0.92 cm。沿用 2.3 的 RGB 帧差和近似对齐方法，表中坐标为输出像素，深度单位 cm。
+
+| 机位与采样框 x, y, 宽, 高, 深度 | 停镜，关 → 开 | 横移，关 → 开 |
+|---|---:|---:|
+| 街道远眺 (381,166,62,30,3000) | 8.904 → 0.484 | 14.386 → 2.693 |
+| 建筑内嵌栏杆 (355,482,560,54,950) | 0.247 → 0.232 | 0.650 → 0.595 |
+| 镜像阳台 (425,431,430,80,1020) | 0.196 → 0.195 | 0.806 → 0.807 |
+| 围墙局部 (297,245,356,76,384) | 0.162 → 0.163 | 2.490 → 2.489 |
+
+街道斜视最明显，远处密集细杆会连成一块。近景、整片背光的区域变化很小。各机位仅一轮，不能将远处局部降幅外推到全图。编辑器世界与 PIE 均输出 185 组件、740 排、4,710 段。项目启动时仍有 2.3 已记录的无关材质回退和检查提示。
+
+原街景固定机位按 2.3 的 2,060 帧交错法测整帧 GPUTime，每模式保留 600 帧。中位数 7.981 → 8.185 ms，P95 8.760 → 8.818 ms，20 对中 19 对变慢，配对中位差 +0.214 ms。自动注册的 CPU 扫描与重建开销未单独测量。
 
 ## 3. 盒体选中哪个像素，以多少细节着色
 

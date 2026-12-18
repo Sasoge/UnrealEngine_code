@@ -22,9 +22,36 @@ struct FToonVSMFaces
 FToonVSMFaces GetToonVSMFaces(float3 Position)
 {
     FToonVSMFaces Faces = (FToonVSMFaces)0;
-    LOOP
-    for (uint Row = 0; Row < ToonVSMRowCount; ++Row)
+    // Small fixtures keep their original layout. For a level, the rows are
+    // followed by grid origin/scale, dimensions, then packed cell ranges and IDs.
+    uint Start = 0u;
+    uint Count = ToonVSMRowCount;
+    const bool Indexed = ToonVSMRowCount > TOON_STRUCTURE_LINEAR_ROWS;
+    BRANCH
+    if (Indexed)
     {
+        uint Base = 4u * ToonVSMRowCount;
+        float4 Grid = ToonStructureRows[Base];
+        uint3 Size = uint3(ToonStructureRows[Base + 1u].xyz);
+        float3 Coord = (Position - Grid.xyz) * Grid.w;
+        if (!all(Coord >= 0.0) || !all(Coord < float3(Size))) return Faces;
+        uint3 Cell = uint3(Coord);
+        uint Id = Cell.x + Size.x * (Cell.y + Size.y * Cell.z);
+        float4 Pair = ToonStructureRows[Base + 2u + (Id >> 1u)];
+        uint2 Range = uint2((Id & 1u) == 0u ? Pair.xy : Pair.zw);
+        Start = Range.x;
+        Count = Range.y;
+    }
+    LOOP
+    for (uint Candidate = 0u; Candidate < Count; ++Candidate)
+    {
+        uint Row = Candidate;
+        BRANCH
+        if (Indexed)
+        {
+            uint Slot = Start + Candidate;
+            Row = uint(ToonStructureRows[Slot >> 2u][Slot & 3u]);
+        }
         const float4 First = ToonStructureRows[4 * Row];
         const float4 U = ToonStructureRows[4 * Row + 1];
         const float4 V = ToonStructureRows[4 * Row + 2];

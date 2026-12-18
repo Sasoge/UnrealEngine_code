@@ -49,6 +49,7 @@
 #include "PrimitiveSceneDesc.h"
 #include "InstancedStaticMeshSceneProxyDesc.h"
 #include "ScenePrivate.h"
+#include "VirtualShadowMaps/ToonVSMReceiver.h"
 #include "SceneProxies/DeferredDecalProxy.h"
 #include "SceneProxies/ReflectionCaptureProxy.h"
 #include "SceneProxies/SkyAtmosphereSceneProxy.h"
@@ -4213,6 +4214,7 @@ void FScene::Release()
 #endif
 
 	GetRendererModule().RemoveScene(this);
+	ReleaseToonStructureLevel(this);
 
 	UE::RenderCommandPipe::FSyncScope SyncScope;
 

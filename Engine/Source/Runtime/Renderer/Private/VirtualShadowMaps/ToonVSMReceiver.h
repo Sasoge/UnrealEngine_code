@@ -4,6 +4,11 @@
 #include "ToonVSMReceiverDefinitions.h"
 
 class FViewInfo;
+class FSceneInterface;
+class UWorld;
+
+void UpdateToonStructureLevel(UWorld& World);
+void ReleaseToonStructureLevel(const FSceneInterface* Scene);
 
 BEGIN_SHADER_PARAMETER_STRUCT(FToonVSMReceiverParameters, )
     SHADER_PARAMETER(uint32, ToonVSMRowCount)

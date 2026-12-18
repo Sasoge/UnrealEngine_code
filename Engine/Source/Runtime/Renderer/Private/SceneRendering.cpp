@@ -21,6 +21,7 @@
 #include "DynamicPrimitiveDrawing.h"
 #include "RendererModule.h"
 #include "ScenePrivate.h"
+#include "VirtualShadowMaps/ToonVSMReceiver.h"
 #include "SceneProxies/SkyAtmosphereSceneProxy.h"
 #include "SceneProxies/SkyLightSceneProxy.h"
 #include "PostProcess/DiaphragmDOF.h"
@@ -5007,6 +5008,7 @@ void FRendererModule::BeginRenderingViewFamilies(FCanvas* Canvas, TConstArrayVie
 			{
 				// Guarantee that all render proxies are up to date before kicking off a BeginRenderViewFamily.
 				World->SendAllEndOfFrameUpdates();
+				UpdateToonStructureLevel(*World);
 			}
 			UE::Stats::FThreadIdleStats::EndCriticalPath();
 
