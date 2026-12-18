@@ -7,6 +7,41 @@ SCREEN_PASS_TEXTURE_VIEWPORT(Ink)
 Texture2D SceneTexture;
 Texture2D InkTexture;
 uint bPreviewCoverage;
+uint bBarHistoryOnly;
+Texture2D<uint> BarGuide;
+Texture2D<uint> PreviousBarGuide;
+Texture2D PreviousBarColor;
+float BarHistoryWeight;
+
+// Reproject at the analytic rod depth, even when the GBuffer actually sampled
+// the wall behind it. The display image has no jitter. The two guides do.
+float3 StabilizeBar(float2 ViewUV, float3 Current)
+{
+    float2 Screen = ViewUV * float2(2,-2) + float2(-1,1);
+    float2 At = ViewUV + View.TemporalAAJitter.xy * float2(0.5,-0.5);
+    int2 Coord = int2(At * View.ViewSizeAndInvSize.xy + View.ViewRectMin.xy);
+    if (any(At < 0) || any(At >= 1)) return Current;
+    uint Guide = BarGuide.Load(int3(Coord,0));
+    if (Guide == 0) return Current;
+    float Z = ConvertToDeviceZ(f16tof32(Guide & 65535u));
+    float4 Prev = mul(float4(Screen, Z, 1), View.ClipToPrevClip);
+    if (Prev.w <= 0) return Current;
+    float2 PrevUV = Prev.xy / Prev.w * float2(0.5,-0.5) + 0.5;
+    float2 OldAt = PrevUV + View.TemporalAAJitter.zw * float2(0.5,-0.5);
+    if (any(OldAt < 0) || any(OldAt >= 1) || any(PrevUV < 0) || any(PrevUV >= 1)) return Current;
+    int2 OldCoord = int2(OldAt * View.ViewSizeAndInvSize.xy + View.ViewRectMin.xy);
+    uint Old = PreviousBarGuide.Load(int3(OldCoord,0));
+    if ((Guide >> 16u) != (Old >> 16u)) return Current;
+    float Expected = ConvertFromDeviceZ(Prev.z / Prev.w);
+    if (abs(Expected - f16tof32(Old & 65535u)) > max(8.0, 0.018 * Expected)) return Current;
+    float2 UV = (Scene_ViewportMin + PrevUV * Scene_ViewportSize) * Scene_ExtentInverse;
+    float3 Past = PreviousBarColor.SampleLevel(GlobalBilinearClampedSampler,
+        clamp(UV, Scene_UVViewportBilinearMin, Scene_UVViewportBilinearMax), 0).rgb;
+    float Motion = length((ViewUV - PrevUV) * Scene_ViewportSize);
+    float Delta = max3(abs(Past.r-Current.r),abs(Past.g-Current.g),abs(Past.b-Current.b));
+    float Weight = BarHistoryWeight * (1.0 - smoothstep(0.1, 2.0, Motion)) * (1.0 - smoothstep(0.12, 0.4, Delta));
+    return lerp(Current, Past, Weight);
+}
 uint OutputDevice;
 uint OutputGamut;
 float OutputMaxLuminance;
@@ -38,6 +73,13 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
     out float4 OutColor : SV_Target0)
 {
     float2 ViewUV = (SvPosition.xy - Scene_ViewportMin) * Scene_ViewportSizeInverse;
+    if (bBarHistoryOnly != 0u)
+    {
+        OutColor = SceneTexture.Load(int3(SvPosition.xy,0));
+        BRANCH
+        if (BarHistoryWeight > 0) OutColor.rgb = StabilizeBar(ViewUV, OutColor.rgb);
+        return;
+    }
     float2 UV = (Ink_ViewportMin + ViewUV * Ink_ViewportSize) * Ink_ExtentInverse;
     float2 Footprint = Ink_ViewportSize * Scene_ViewportSizeInverse;
     float4 Payload;
@@ -57,4 +99,6 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
     float4 SceneColor = SceneTexture.Load(int3(SvPosition.xy, 0));
     float3 Color = Payload.rgb / max(Payload.a, 1e-5);
     OutColor = float4(lerp(SceneColor.rgb, EncodeInk(Color), Coverage), SceneColor.a);
+    BRANCH
+    if (BarHistoryWeight > 0) OutColor.rgb = StabilizeBar(ViewUV, OutColor.rgb);
 }

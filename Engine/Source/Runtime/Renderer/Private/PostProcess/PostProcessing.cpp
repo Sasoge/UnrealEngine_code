@@ -1037,6 +1037,12 @@ void AddPostProcessingPasses(
 			{
 				DeferredToonInputs.OutlineInk = &ToonOutlineInk;
 			}
+			else if (TAAConfig == EMainTAAPassConfig::TAA || TAAConfig == EMainTAAPassConfig::TSR)
+			{
+				// Early ink stays in scene color. Carry only the rod guide through the upscaler.
+				ToonOutlineInk.bGuideOnly = true;
+				DeferredToonInputs.OutlineInk = &ToonOutlineInk;
+			}
 			SceneColorSlice = AddDeferredToonVolumePass(GraphBuilder, View, Scene, DeferredToonInputs);
 			SceneColorSlice = AddToonCloudOutlinePass(GraphBuilder, View, SceneColorSlice, Inputs.SceneTextures);
 		}
@@ -2180,7 +2186,7 @@ void AddPostProcessingPasses(
 		SceneColor = FScreenPassTexture(ViewFamilyOutput);
 	}
 
-	if (ToonOutlineInk.Texture.IsValid() && ViewFamilyOutput.IsValid())
+	if ((ToonOutlineInk.Texture.IsValid() || ToonOutlineInk.BarGuide) && ViewFamilyOutput.IsValid())
 	{
 		SceneColor = AddDeferredToonOutlineInkPass(GraphBuilder, View, SceneColor, ToonOutlineInk);
 		AddDrawTexturePass(GraphBuilder, View, SceneColor, ViewFamilyOutput);

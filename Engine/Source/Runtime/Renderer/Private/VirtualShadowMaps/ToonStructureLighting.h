@@ -1,6 +1,7 @@
 #pragma once
 
 #include "RenderGraphBlackboard.h"
+#include "PostProcess/DeferredToonCoverage.h"
 #include "VirtualShadowMaps/ToonVSMReceiver.h"
 
 // Per-view references are valid only in this graph. Never retain a transient
@@ -23,6 +24,7 @@ struct FToonStructureView
 {
     FToonVSMReceiverParameters Receivers{};
     FToonStructureLightInputs Lighting;
+    FToonCoverageProjection Coverage;
     uint32 Shading = 0;
     FVector2f WidthRange = FVector2f::ZeroVector;
 };

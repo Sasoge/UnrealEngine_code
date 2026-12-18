@@ -1107,6 +1107,7 @@ struct FPreviousViewInfo
     TMap<FDeferredToonHistoryKey, TSharedPtr<FDeferredToonReflectionHistory>> DeferredToonReflectionHistories;
     TSharedPtr<FDeferredToonOutlineHistory> DeferredToonOutlineHistory;
     TSharedPtr<struct FDeferredToonFarBandHistory> DeferredToonFarBandHistory;
+    TSharedPtr<struct FToonBarHistory> ToonBarHistory;
 
 	// History for GTAO
 	FGTAOTAAHistory				 GTAOHistory;

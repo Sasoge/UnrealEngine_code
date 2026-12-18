@@ -13,8 +13,20 @@
 #include "PostProcess/PostProcessDeferredToonVolumes.h"
 #include "SceneUtils.h"
 
+struct FToonBarHistory
+{
+    TRefCountPtr<IPooledRenderTarget> Color;
+    TRefCountPtr<IPooledRenderTarget> Guide;
+    FIntRect DisplayRect;
+    FIntRect GuideRect;
+    uint32 Frame;
+    uint32 Settings;
+};
+
 namespace
 {
+TAutoConsoleVariable<float> CVarToonBarHistory(TEXT("r.Toon.Structure.CoverageHistory"), 0.80f,
+    TEXT("History weight on verified subpixel rods in the late ink pass (0-0.9)."), ECVF_RenderThreadSafe);
 TAutoConsoleVariable<int32> CVarOutlineMaterialClusters(TEXT("r.Toon.DeferredVolumes.OutlineMaterialClusters"), 1,
     TEXT("Merge depth outlines between pixels marked by the Toon Outline Cluster material output. 0 disables merging."), ECVF_RenderThreadSafe);
 TAutoConsoleVariable<int32> CVarOutlineLateInk(TEXT("r.Toon.DeferredVolumes.OutlineLateInk"), 1,
@@ -75,6 +87,11 @@ public:
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, SceneTexture)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, InkTexture)
         SHADER_PARAMETER(uint32, bPreviewCoverage)
+        SHADER_PARAMETER(uint32, bBarHistoryOnly)
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2D<uint>, BarGuide)
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2D<uint>, PreviousBarGuide)
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2D, PreviousBarColor)
+        SHADER_PARAMETER(float, BarHistoryWeight)
         RENDER_TARGET_BINDING_SLOTS()
     END_SHADER_PARAMETER_STRUCT()
     static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
@@ -90,22 +107,51 @@ bool IsDeferredToonLateOutlineEnabled() { return CVarOutlineLateInk.GetValueOnRe
 FScreenPassTexture AddDeferredToonOutlineInkPass(FRDGBuilder& GraphBuilder, const FViewInfo& View,
     FScreenPassTexture SceneColor, const FDeferredToonOutlineInk& Ink)
 {
-    check(Ink.Texture.IsValid());
+    check(Ink.Texture.IsValid() || Ink.BarGuide);
     auto Output = FScreenPassRenderTarget::CreateFromInput(GraphBuilder, SceneColor.Texture, SceneColor.Texture->Desc.Extent,
         ERenderTargetLoadAction::ENoAction, TEXT("DeferredToon.FinalInk"));
     Output.ViewRect = SceneColor.ViewRect;
     auto* P = GraphBuilder.AllocParameters<FDeferredToonOutlineInkPS::FParameters>();
     P->View = View.ViewUniformBuffer;
     P->Scene = GetScreenPassTextureViewportParameters(FScreenPassTextureViewport(SceneColor));
-    P->Ink = GetScreenPassTextureViewportParameters(FScreenPassTextureViewport(Ink.Texture));
+    P->Ink = GetScreenPassTextureViewportParameters(FScreenPassTextureViewport(Ink.Texture.IsValid() ? Ink.Texture : SceneColor));
     P->OutputDevice = GetTonemapperOutputDeviceParameters(*View.Family);
     P->SceneTexture = SceneColor.Texture;
-    P->InkTexture = Ink.Texture.Texture;
+    P->InkTexture = Ink.Texture.IsValid() ? Ink.Texture.Texture : GSystemTextures.GetBlackDummy(GraphBuilder);
     P->bPreviewCoverage = Ink.bPreviewCoverage;
+    P->bBarHistoryOnly = !Ink.Texture.IsValid();
+    const float Weight = FMath::Clamp(CVarToonBarHistory.GetValueOnRenderThread(), 0.f, 0.9f);
+    const bool bWritable = View.ViewState && !View.bIsSceneCapture && !View.bStatePrevViewInfoIsReadOnly;
+    const bool bKeep = bWritable && Ink.BarGuide && Weight > 0 && !Ink.bPreviewCoverage;
+    const auto* Prev = bKeep ? View.PrevViewInfo.ToonBarHistory.Get() : nullptr;
+    if (Prev && (View.bCameraCut || View.bPrevTransformsReset || Prev->Frame + 1 != View.Family->FrameNumber
+        || Prev->Settings != Ink.SettingsHash || Prev->DisplayRect != SceneColor.ViewRect || Prev->GuideRect != View.ViewRect
+        || !Prev->Color || !Prev->Guide || Prev->Color->GetDesc().Format != Output.Texture->Desc.Format
+        || Prev->Color->GetDesc().Extent != Output.Texture->Desc.Extent || Prev->Guide->GetDesc().Extent != Ink.BarGuide->Desc.Extent))
+    {
+        Prev = nullptr;
+    }
+    P->BarHistoryWeight = Prev ? Weight : 0.f;
+    const auto Zero = GSystemTextures.GetZeroUIntDummy(GraphBuilder);
+    P->BarGuide = Prev ? Ink.BarGuide : Zero;
+    P->PreviousBarGuide = Prev ? GraphBuilder.RegisterExternalTexture(Prev->Guide) : Zero;
+    P->PreviousBarColor = Prev ? GraphBuilder.RegisterExternalTexture(Prev->Color) : GSystemTextures.GetBlackDummy(GraphBuilder);
     P->RenderTargets[0] = Output.GetRenderTargetBinding();
     TShaderMapRef<FDeferredToonOutlineInkPS> Shader(View.ShaderMap);
     AddDrawScreenPass(GraphBuilder, RDG_EVENT_NAME("DeferredToon FinalInk"), View,
         FScreenPassTextureViewport(Output), FScreenPassTextureViewport(SceneColor), Shader, P);
+    if (bKeep)
+    {
+        auto Next = MakeShared<FToonBarHistory>();
+        Next->Frame = View.Family->FrameNumber;
+        Next->Settings = Ink.SettingsHash;
+        Next->DisplayRect = SceneColor.ViewRect;
+        Next->GuideRect = View.ViewRect;
+        View.ViewState->PrevFrameViewInfo.ToonBarHistory = Next;
+        GraphBuilder.QueueTextureExtraction(Ink.BarGuide, &Next->Guide);
+        GraphBuilder.QueueTextureExtraction(Output.Texture, &Next->Color);
+    }
+    else if (bWritable) { View.ViewState->PrevFrameViewInfo.ToonBarHistory.Reset(); }
     return FScreenPassTexture(Output);
 }
 
@@ -118,7 +164,7 @@ FScreenPassTextureSlice AddDeferredToonOutlinePasses(
     const FScreenPassTexture Input = FScreenPassTexture::CopyFromSlice(GraphBuilder, SceneColor);
     const FScreenPassTextureViewport Viewport(Input);
     // Other diagnostic views retain their original pre-tonemap presentation.
-    const bool bExportInk = OutInk && (DebugView == 0u || DebugView == 54u);
+    const bool bExportInk = OutInk && !OutInk->bGuideOnly && (DebugView == 0u || DebugView == 54u);
     const FIntPoint DisplaySize = View.UnscaledViewRect.Size();
     const FVector2f Scale(float(Input.ViewRect.Width()) / FMath::Max(DisplaySize.X, 1),
         float(Input.ViewRect.Height()) / FMath::Max(DisplaySize.Y, 1));
@@ -254,6 +300,7 @@ FScreenPassTextureSlice AddDeferredToonOutlinePasses(
         GraphBuilder.QueueTextureExtraction(Features, &Next->Features);
     }
     else if (View.ViewState && !View.bStatePrevViewInfoIsReadOnly) { View.ViewState->PrevFrameViewInfo.DeferredToonOutlineHistory.Reset(); }
+    if (OutInk && OutInk->bGuideOnly) { OutInk->SettingsHash = SettingsHash; }
     if (bExportInk)
     {
         OutInk->Texture = FScreenPassTexture(Output);

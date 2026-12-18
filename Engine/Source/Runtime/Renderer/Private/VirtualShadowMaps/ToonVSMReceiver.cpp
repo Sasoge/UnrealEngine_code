@@ -23,6 +23,7 @@ namespace ToonVSMReceiver
         FVector Center;
         FQuat Rotation;
         FVector3f HalfSize;
+        FVector2f PhysicalSection;
         float Spacing;
         int32 Count;
     };
@@ -116,6 +117,7 @@ namespace ToonVSMReceiver
         double Step;
         int32 Count;
         bool bAlongY;
+        FVector2D PhysicalSection;
     };
 
     struct FBinding
@@ -154,22 +156,25 @@ namespace ToonVSMReceiver
         {
             TArray<FString> Fields;
             Line.ParseIntoArrayWS(Fields);
-            double Values[8]{};
-            bool bValid = Fields.Num() == 10 && (Fields[1] == TEXT("X") || Fields[1] == TEXT("Y"));
-            for (int32 I = 0; bValid && I < 8; ++I)
+            double Values[10]{};
+            const bool bSection = Fields.Num() == 12;
+            bool bValid = (Fields.Num() == 10 || bSection) && (Fields[1] == TEXT("X") || Fields[1] == TEXT("Y"));
+            for (int32 I = 0; bValid && I < Fields.Num() - 2; ++I)
             {
                 bValid = Fields[I+2].IsNumeric() && LexTryParseString(Values[I], *Fields[I+2])
                     && FMath::IsFinite(Values[I]) && FMath::Abs(Values[I]) <= 1.e6;
             }
             if (!bValid || Values[3] <= 0 || Values[4] <= 0 || Values[5] <= 0 || Values[6] < 1 || Values[6] > 4096
-                || Values[6] != int32(Values[6]) || Values[7] <= 2 * Values[3])
+                || Values[6] != int32(Values[6]) || Values[7] <= 2 * Values[3]
+                || (bSection && (Values[8] <= 0 || Values[9] <= 0 || Values[8] > Values[3] || Values[9] > Values[4])))
             {
                 UE_LOG(LogToonVSMReceiver, Warning, TEXT("Skipping invalid structure row %s"), *Line);
                 continue;
             }
             Level.Profiles.FindOrAdd(Fields[0]).Add(FLocalRow{
                 FVector(Values[0], Values[1], Values[2]), FVector(Values[3], Values[4], Values[5]),
-                Values[7], int32(Values[6]), Fields[1] == TEXT("Y")});
+                Values[7], int32(Values[6]), Fields[1] == TEXT("Y"),
+                bSection ? FVector2D(Values[8], Values[9]) : FVector2D(Values[3], Values[4])});
         }
     }
 
@@ -225,6 +230,7 @@ namespace ToonVSMReceiver
                 Row.Rotation = Transform.GetRotation() * FRotator(0, Yaw, 0).Quaternion();
                 Row.Count = Local.Count;
                 Row.HalfSize = FVector3f(Local.HalfSize * FVector(U, V, Scale.Z).GetAbs());
+                Row.PhysicalSection = FVector2f(Local.PhysicalSection.X * FMath::Abs(U), Local.PhysicalSection.Y * FMath::Abs(V));
                 Row.Spacing = float(Local.Step * FMath::Abs(U));
                 Rods += Row.Count;
             }
@@ -275,6 +281,7 @@ namespace ToonVSMReceiver
             Row.Center = FVector(V[0], V[1], V[2]);
             Row.Rotation = FRotator(V[3], V[4], V[5]).Quaternion();
             Row.HalfSize = FVector3f(float(V[6]), float(V[7]), float(V[8]));
+            Row.PhysicalSection = FVector2f(Row.HalfSize.X, Row.HalfSize.Y);
             Row.Count = int32(V[9]);
             Row.Spacing = Row.Count > 1 ? float(V[10]) : 1.0f;
         }
@@ -420,6 +427,13 @@ static FToonStructureView* GetOrUploadStructure(FRDGBuilder& GraphBuilder, const
     Out.ToonStructureRows = GraphBuilder.CreateSRV(CreateStructuredBuffer(
         GraphBuilder, TEXT("DeferredToon.StructureRows"), MakeConstArrayView(Data)));
     Entry.Shading = uint32(Diffuse);
+    if (Diffuse == 1)
+    {
+        TArray<FVector2f> Section;
+        Section.Reserve(Rows.Num());
+        for (const FRow& Row : Rows) { Section.Add(Row.PhysicalSection); }
+        ProjectToonCoverage(View, Entry, MakeConstArrayView(Data), MakeConstArrayView(Section));
+    }
     Entry.WidthRange.X = FMath::Max(0.01f, FullPixels.GetValueOnRenderThread());
     Entry.WidthRange.Y = FMath::Max(Entry.WidthRange.X + 0.01f, FadePixels.GetValueOnRenderThread());
     return &Entry;

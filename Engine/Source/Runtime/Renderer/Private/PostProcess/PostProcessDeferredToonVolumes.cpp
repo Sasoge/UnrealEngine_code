@@ -4,6 +4,7 @@
 #include "DeferredToonDistanceViewData.h"
 #include "PostProcess/DeferredToonFarImage.h"
 #include "PostProcess/DeferredToonOutline.h"
+#include "PostProcess/DeferredToonCoverage.h"
 #include "PostProcess/DeferredToonStroke.h"
 #include "PostProcess/DeferredToonReflectionStabilization.h"
 #include "PostProcess/DeferredToonRegions.h"
@@ -1174,6 +1175,11 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
     {
         Current = AddDeferredToonOutlinePasses(GraphBuilder, View, Current, Inputs.SceneTextures, OutlineFeatures, OutlineLayers, OutlineTexture, RegionPlan.TierTransition > 0.f ? RegionSelection : nullptr, Volumes, OutlineDebug, Inputs.OutlineInk,
             FarMode ? HashCombineFast(RegionPlan.LayoutHash, FarMode) : RegionPlan.LayoutHash);
+    }
+    if (!bOtherDebug && !OutlineDebug && FarPreview == 0)
+    {
+        Current = AddToonCoveragePass(GraphBuilder, View, Current, Inputs.SceneTextures,
+            bWriteFeatures ? OutlineFeatures : nullptr, RegionSelection, Inputs.OutlineInk);
     }
 	return Current;
 }

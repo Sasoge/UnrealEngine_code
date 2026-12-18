@@ -1,0 +1,247 @@
+#include "Common.ush"
+#include "DeferredShadingCommon.ush"
+#include "DeferredToonStructure.ush"
+#include "DeferredToonTiers.ush"
+
+// All projected positions are relative to ViewRect. Texture loads use absolute pixels.
+StructuredBuffer<float4> BarSegments;
+Texture2D BarScene;
+Texture2D BarInk;
+Texture2D BarFeatures;
+Texture2D BarRegions;
+uint HasBarRegions;
+uint HasBarFeatures;
+
+bool BarInside(int2 Pixel)
+{
+    int2 Local = Pixel - int2(View.ViewRectMin.xy);
+    return all(Local >= 0) && all(Local < int2(View.ViewSizeAndInvSize.xy));
+}
+
+float BarDeviceZ(int2 Pixel)
+{
+    return SceneTexturesStruct.SceneDepthTexture.Load(int3(Pixel, 0)).r;
+}
+
+bool BarHit(int2 Pixel, float DeviceZ, uint Row)
+{
+    if (DeviceZ <= 0) return false;
+    float3 Position = SvPositionToTranslatedWorld(float4(float2(Pixel) + 0.5, DeviceZ, 1));
+    FToonVSMFaces Faces = GetToonVSMFaces(Position);
+    return Faces.Active && (Faces.Key - 1u) / 4096u == Row;
+}
+
+float BarStyleWeight(int2 Pixel)
+{
+    if (HasBarFeatures != 0u)
+    {
+        float4 F = BarFeatures.Load(int3(Pixel, 0));
+        if (F.g < 0.5 || F.b <= 0 || F.r < 0) return 0;
+    }
+    if (HasBarRegions != 0u)
+    {
+        float Key = BarRegions.Load(int3(Pixel, 0)).x;
+        float4 Weights = ToonTierWeights(Key);
+        return Weights.x + Weights.y;
+    }
+    return 1;
+}
+
+#if COMPUTESHADER
+StructuredBuffer<uint2> BarRuns;
+RWStructuredBuffer<float4> OutBarSamples;
+groupshared float4 BarColors[32];
+groupshared float4 BarInks[32];
+
+// One workgroup per projected row. Never use background colors as light samples.
+// A missing individual bar can borrow other visible bars from the same run.
+[numthreads(32,1,1)]
+void BarSamplesCS(uint3 Group : SV_GroupID, uint Lane : SV_GroupIndex)
+{
+    uint2 Run = BarRuns[Group.x];
+    float4 Sum = 0;
+    float4 Ink = 0;
+    for (uint Id = Run.x + Lane; Id < Run.y; Id += 32u)
+    {
+        float4 Segment = BarSegments[Id*3u];
+        float4 ZR = BarSegments[Id*3u+1u];
+        float4 Meta = BarSegments[Id*3u+2u];
+        float2 Delta = Segment.zw - Segment.xy;
+        LOOP
+        for (uint I = 0; I < 9u; ++I)
+        {
+            float T = (I + 0.5) / 9.0;
+            int2 Pixel = int2(floor(Segment.xy + T * Delta)) + int2(View.ViewRectMin.xy);
+            if (!BarInside(Pixel)) continue;
+            float DeviceZ = BarDeviceZ(Pixel);
+            float Expected = rcp(lerp(ZR.x, ZR.y, T));
+            if (abs(ConvertFromDeviceZ(DeviceZ) - Expected) > Meta.z + 1.0) continue;
+            if (!BarHit(Pixel, DeviceZ, uint(Meta.x))) continue;
+            float W = BarStyleWeight(Pixel);
+            Sum += float4(BarScene.Load(int3(Pixel,0)).rgb, 1.0) * W;
+            Ink += BarInk.Load(int3(Pixel,0)) * W;
+        }
+    }
+    BarColors[Lane] = Sum;
+    BarInks[Lane] = Ink;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for (uint Span = 16u; Span > 0u; Span >>= 1u)
+    {
+        if (Lane < Span)
+        {
+            BarColors[Lane] += BarColors[Lane + Span];
+            BarInks[Lane] += BarInks[Lane + Span];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (Lane == 0u)
+    {
+        float Divisor = max(BarColors[0].w, 0.0001);
+        OutBarSamples[Group.x * 2u] = float4(BarColors[0].rgb / Divisor, saturate(BarColors[0].w));
+        OutBarSamples[Group.x * 2u + 1u] = BarInks[0] / Divisor;
+    }
+}
+#endif
+
+#if PIXELSHADER
+StructuredBuffer<uint> BarTiles;
+StructuredBuffer<float4> BarSamples;
+uint BarTilesX;
+uint BarMode;
+float BarMaxWidth;
+
+// Average over the pixel footprint in the perpendicular direction. Keep the
+// integrated energy of a narrow bar even when it straddles two pixel centers.
+float BarOverlap(float Distance, float Radius, float Footprint)
+{
+
+    // Integrate a triangular reconstruction filter to give a continuous derivative.
+    float2 T = clamp(float2(Distance + Radius, Distance - Radius) / Footprint, -1, 1);
+    float2 Area = T * (1.0 - 0.5 * abs(T));
+    return Area.x - Area.y;
+}
+
+void BarCoveragePS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition : SV_POSITION,
+    out float4 OutColor : SV_Target0
+#if EXPORT_BAR_INK
+    , out float4 OutInk : SV_Target1
+    , out uint OutGuide : SV_Target2
+#else
+    , out uint OutGuide : SV_Target1
+#endif
+)
+{
+    int2 Pixel = int2(SvPosition.xy);
+    float2 P = SvPosition.xy - View.ViewRectMin.xy;
+    OutColor = BarScene.Load(int3(Pixel,0));
+#if EXPORT_BAR_INK
+    OutInk = BarInk.Load(int3(Pixel,0));
+#endif
+    OutGuide = 0u;
+    uint2 Tile = uint2(P) / 8u;
+    uint Index = Tile.x + Tile.y * BarTilesX;
+    uint Begin = BarTiles[Index];
+    uint End = BarTiles[Index+1u];
+    BRANCH
+    if (Begin == End) return;
+
+    float DeviceZ = BarDeviceZ(Pixel);
+    float Depth = DeviceZ > 0 ? ConvertFromDeviceZ(DeviceZ) : 1.e20;
+    float BestZ = 1.e20;
+    float Coverage = 0;
+    float Influence = 0;
+    float2 Normal = 0;
+    float Tolerance = 0;
+    uint Run = 0;
+    uint RowKey = 0;
+    bool Hit = false;
+    LOOP
+    for (uint Slot = Begin; Slot < End; ++Slot)
+    {
+        uint Id = BarTiles[Slot];
+        float4 S = BarSegments[Id*3u];
+        float2 D = S.zw - S.xy;
+        float T = dot(P - S.xy,D) / dot(D,D);
+        if (T < 0 || T > 1) continue;
+        float2 N = float2(D.y,-D.x) * rsqrt(dot(D,D));
+        float Distance = abs(dot(P - S.xy,N));
+        float4 ZR = BarSegments[Id*3u+1u];
+        float Radius = lerp(ZR.z,ZR.w,T);
+        float Footprint = 1.6;
+        if (Distance > Radius + Footprint || Radius*2 >= BarMaxWidth) continue;
+        float Z = rcp(lerp(ZR.x,ZR.y,T));
+        float4 Meta = BarSegments[Id*3u+2u];
+        float Bias = Meta.z + 0.5;
+        if (Depth < Z - Bias) continue;
+        bool OnSurface = Depth <= Z + Bias;
+        if (OnSurface && !BarHit(Pixel, DeviceZ, uint(Meta.x))) continue;
+        uint RunId = uint(Meta.y);
+        float Support = BarSamples[RunId * 2u].a;
+        if (Support <= 0) continue;
+        float Part = BarOverlap(Distance, Radius, Footprint);
+        if (BestZ < 1.e19 && Run == RunId)
+        {
+            Coverage = saturate(Coverage + Part);
+            if (Z >= BestZ) continue;
+        }
+        else
+        {
+            if (Z >= BestZ) continue;
+            Coverage = Part;
+        }
+        BestZ = Z;
+        Influence = Support * (1.0 - smoothstep(0.6 * BarMaxWidth, BarMaxWidth, 2 * Radius));
+        Run = RunId;
+        RowKey = uint(Meta.x) + 1u;
+        Normal = N;
+        Tolerance = Bias;
+        Hit = OnSurface;
+    }
+    BRANCH
+    if (Influence <= 0) return;
+
+    float3 Background = OutColor.rgb;
+    BRANCH
+    if (Hit || Coverage > 0)
+    {
+        if (Hit) Influence *= BarStyleWeight(Pixel);
+        float3 Sum = Hit ? 0 : sqrt(max(Background,0)) * 2.0;
+        float Weight = Hit ? 0 : 2;
+        // Do not cross a foreground occluder when recovering the missing backdrop.
+        [unroll] for (int Side = -1; Side <= 1; Side += 2)
+        {
+            LOOP
+            for (int J = 1; J <= 3; ++J)
+            {
+                int2 Q = Pixel + int2(round(Normal * (Side * J)));
+                if (!BarInside(Q)) break;
+                float OtherZ = BarDeviceZ(Q);
+                float OtherDepth = OtherZ > 0 ? ConvertFromDeviceZ(OtherZ) : 1.e20;
+                if (OtherDepth < BestZ - Tolerance) break;
+                if (OtherDepth <= BestZ + Tolerance) continue;
+                float W = rcp(float(J));
+                Sum += W * sqrt(max(BarScene.Load(int3(Q,0)).rgb,0));
+                Weight += W;
+                break;
+            }
+        }
+        if (Weight <= 0) return;
+        Background = Square(Sum / Weight);
+    }
+    float3 Body = BarSamples[Run * 2u].rgb;
+    float3 Combined = Square(lerp(sqrt(max(Background,0)), sqrt(max(Body,0)), Coverage));
+    OutColor.rgb = lerp(OutColor.rgb, Combined, Influence);
+#if EXPORT_BAR_INK
+    float4 Ink = BarSamples[Run * 2u + 1u];
+    OutInk = lerp(OutInk, Ink * saturate(Coverage * 1.8), Influence);
+#endif
+    if (Influence > 0.2 && BestZ < 65000) OutGuide = (RowKey << 16u) | f32tof16(BestZ);
+    if (BarMode == 2u)
+    {
+        OutColor.rgb = (Hit ? float3(1,0.1,0.02) : float3(0.02,0.95,1.0)) * Coverage * View.PreExposure;
+#if EXPORT_BAR_INK
+        OutInk = 0;
+#endif
+    }
+}
+#endif

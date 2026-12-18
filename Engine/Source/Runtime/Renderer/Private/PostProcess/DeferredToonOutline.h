@@ -12,6 +12,8 @@ struct FDeferredToonOutlineInk
     FScreenPassTexture Texture;
     uint32 SettingsHash = 0;
     bool bPreviewCoverage = false;
+    FRDGTextureRef BarGuide = nullptr;
+    bool bGuideOnly = false;
 };
 
 FScreenPassTextureSlice AddToonCloudOutlinePass(FRDGBuilder& GraphBuilder, const FViewInfo& View,
