@@ -31,18 +31,18 @@ bool BarHit(int2 Pixel, float DeviceZ, uint Row)
     return Faces.Active && (Faces.Key - 1u) / 4096u == Row;
 }
 
-float BarStyleWeight(int2 Pixel)
+float BarStyleWeight(int2 Pixel, bool Grouped)
 {
     if (HasBarFeatures != 0u)
     {
         float4 F = BarFeatures.Load(int3(Pixel, 0));
-        if (F.g < 0.5 || F.b <= 0 || F.r < 0) return 0;
+        if (F.g < 0.5 || F.b <= 0 || (Grouped ? F.a < 0.5 : F.r < 0)) return 0;
     }
     if (HasBarRegions != 0u)
     {
         float Key = BarRegions.Load(int3(Pixel, 0)).x;
         float4 Weights = ToonTierWeights(Key);
-        return Weights.x + Weights.y;
+        return Weights.x + Weights.y + (Grouped ? Weights.z : 0);
     }
     return 1;
 }
@@ -50,6 +50,12 @@ float BarStyleWeight(int2 Pixel)
 #if COMPUTESHADER
 StructuredBuffer<uint2> BarRuns;
 RWStructuredBuffer<float4> OutBarSamples;
+StructuredBuffer<float4> PreviousRows;
+uint HasPreviousRows;
+groupshared uint RowRejected[32];
+groupshared float4 RowGaps[32];
+groupshared float4 RowColors[32];
+groupshared float4 RowInks[32];
 groupshared float4 BarColors[32];
 groupshared float4 BarInks[32];
 
@@ -59,6 +65,10 @@ groupshared float4 BarInks[32];
 void BarSamplesCS(uint3 Group : SV_GroupID, uint Lane : SV_GroupIndex)
 {
     uint2 Run = BarRuns[Group.x];
+    float4 Info = BarSegments[Run.x*3u+2u];
+    float4 RowSum = 0, RowInk = 0;
+    float4 Gaps = 0;
+    uint Rejected = 0;
     float4 Sum = 0;
     float4 Ink = 0;
     for (uint Id = Run.x + Lane; Id < Run.y; Id += 32u)
@@ -75,13 +85,41 @@ void BarSamplesCS(uint3 Group : SV_GroupID, uint Lane : SV_GroupIndex)
             if (!BarInside(Pixel)) continue;
             float DeviceZ = BarDeviceZ(Pixel);
             float Expected = rcp(lerp(ZR.x, ZR.y, T));
-            if (abs(ConvertFromDeviceZ(DeviceZ) - Expected) > Meta.z + 1.0) continue;
-            if (!BarHit(Pixel, DeviceZ, uint(Meta.x))) continue;
-            float W = BarStyleWeight(Pixel);
-            Sum += float4(BarScene.Load(int3(Pixel,0)).rgb, 1.0) * W;
-            Ink += BarInk.Load(int3(Pixel,0)) * W;
+            float Dz = ConvertFromDeviceZ(DeviceZ) - Expected;
+            if (Dz < -Meta.z - 1.0 || DeviceZ <= 0) continue;
+            if (Info.w <= 0 && Dz > Meta.z + 1.0) continue;
+            bool Rod = BarHit(Pixel, DeviceZ, uint(Meta.x));
+            if (!Rod)
+            {
+                // Estimate the negative space independently of the rod color.
+                // Only nearby surfaces behind the plane qualify. Never sample
+                // the sky or borrow a foreground object to fill the gaps.
+                if (Info.w > 0 && Dz > Meta.z + 0.5 && Dz < 6.0 * ToonStructureRows[uint(Meta.x)*4u+3u].w)
+                {
+                    float Eligible = BarStyleWeight(Pixel, true);
+                    Gaps += float4(BarScene.Load(int3(Pixel,0)).rgb * Eligible, Eligible);
+                }
+                continue;
+            }
+            if (abs(Dz) > Meta.z + 1.0) continue;
+            float4 Color = float4(BarScene.Load(int3(Pixel,0)).rgb, 1.0);
+            float4 Payload = BarInk.Load(int3(Pixel,0));
+            float W = BarStyleWeight(Pixel, false);
+            Sum += Color * W;
+            Ink += Payload * W;
+            if (Info.w > 0)
+            {
+                float FarW = BarStyleWeight(Pixel, true);
+                RowSum += Color * FarW;
+                RowInk += Payload * FarW;
+                if (FarW <= 0) Rejected = 1;
+            }
         }
     }
+    RowRejected[Lane] = Rejected;
+    RowGaps[Lane] = Gaps;
+    RowColors[Lane] = RowSum;
+    RowInks[Lane] = RowInk;
     BarColors[Lane] = Sum;
     BarInks[Lane] = Ink;
     GroupMemoryBarrierWithGroupSync();
@@ -89,6 +127,10 @@ void BarSamplesCS(uint3 Group : SV_GroupID, uint Lane : SV_GroupIndex)
     {
         if (Lane < Span)
         {
+            RowRejected[Lane] |= RowRejected[Lane + Span];
+            RowGaps[Lane] += RowGaps[Lane + Span];
+            RowColors[Lane] += RowColors[Lane + Span];
+            RowInks[Lane] += RowInks[Lane + Span];
             BarColors[Lane] += BarColors[Lane + Span];
             BarInks[Lane] += BarInks[Lane + Span];
         }
@@ -97,8 +139,52 @@ void BarSamplesCS(uint3 Group : SV_GroupID, uint Lane : SV_GroupIndex)
     if (Lane == 0u)
     {
         float Divisor = max(BarColors[0].w, 0.0001);
-        OutBarSamples[Group.x * 2u] = float4(BarColors[0].rgb / Divisor, saturate(BarColors[0].w));
-        OutBarSamples[Group.x * 2u + 1u] = BarInks[0] / Divisor;
+        // Stable indices refer to registered rows, even when the visible list changes.
+        uint Base = uint(Info.x) * 6u;
+        OutBarSamples[Base] = float4(BarColors[0].rgb / Divisor, saturate(BarColors[0].w));
+        OutBarSamples[Base + 1u] = BarInks[0] / Divisor;
+        if (Info.w == 0) return;
+
+        float Count = RowColors[0].w;
+        float4 Body = float4(RowColors[0].rgb * View.OneOverPreExposure / max(Count, 0.0001), saturate(Count));
+        float4 Edge = RowInks[0] / max(Count, 0.0001);
+        float4 Gap = RowGaps[0].w > 0 ? float4(RowGaps[0].rgb * View.OneOverPreExposure / RowGaps[0].w, 1) : 0;
+        if (RowRejected[0] != 0 && Count <= 0) return;
+        float Age = 0;
+        // A fully missed sample pattern can borrow recent light, never visibility.
+        // Do not carry a row past an explicit style rejection.
+        BRANCH
+        if (HasPreviousRows != 0)
+        {
+            float4 State = PreviousRows[Base + 4u];
+            if (State.x == Info.w && State.y < 8)
+            {
+                float4 Old = PreviousRows[Base + 2u];
+                float4 OldEdge = PreviousRows[Base + 3u];
+                float4 OldGap = PreviousRows[Base + 5u];
+                if (OldGap.a > 0)
+                {
+                    Gap = Gap.a > 0 ? lerp(Gap, OldGap, 0.8) : float4(OldGap.rgb, OldGap.a * 0.8);
+                }
+                if (Count > 0)
+                {
+                    float History = 0.7 * Old.a;
+                    Body.rgb = lerp(Body.rgb, Old.rgb, History);
+                    Edge = lerp(Edge, OldEdge, History);
+                }
+                else
+                {
+                    Age = State.y + 1;
+                    Body = Old;
+                    Body.a *= 1.0 - smoothstep(4.0, 9.0, Age);
+                    Edge = OldEdge;
+                }
+            }
+        }
+        OutBarSamples[Base + 5u] = Gap;
+        OutBarSamples[Base + 2u] = Body;
+        OutBarSamples[Base + 3u] = Edge;
+        OutBarSamples[Base + 4u] = float4(Info.w, Age, 0, 0);
     }
 }
 #endif
@@ -106,6 +192,9 @@ void BarSamplesCS(uint3 Group : SV_GroupID, uint Lane : SV_GroupIndex)
 #if PIXELSHADER
 StructuredBuffer<uint> BarTiles;
 StructuredBuffer<float4> BarSamples;
+StructuredBuffer<float4> RowPatches;
+float2 RowThresholds;
+uint RowMode;
 uint BarTilesX;
 uint BarMode;
 float BarMaxWidth;
@@ -119,6 +208,74 @@ float BarOverlap(float Distance, float Radius, float Footprint)
     float2 T = clamp(float2(Distance + Radius, Distance - Radius) / Footprint, -1, 1);
     float2 Area = T * (1.0 - 0.5 * abs(T));
     return Area.x - Area.y;
+}
+
+float BarCross(float2 A, float2 B)
+{
+    return A.x * B.y - A.y * B.x;
+}
+
+struct FRowShape
+{
+    float Depth;
+    float Blend;
+    float Single;
+    float Fill;
+    float Rim;
+    float2 Normal;
+    uint Row;
+};
+
+// Solve (origin + u * step + v * up).xy / w = pixel, where u is in
+// rod intervals and v spans [-0.5, 0.5]. Measure distances perpendicular
+// to the projected edges, not along the screen axes or the world run.
+FRowShape ProjectRow(uint Id, float2 P)
+{
+    FRowShape R = (FRowShape)0;
+    float4 O = RowPatches[Id];
+    float4 U = RowPatches[Id + 1u];
+    float4 V = RowPatches[Id + 2u];
+    float4 Side = RowPatches[Id + 3u];
+    float2 A = U.xy - P * U.z;
+    float2 B = V.xy - P * V.z;
+    float2 Q = P * O.z - O.xy;
+    float Det = BarCross(A, B);
+    if (abs(Det) < 1.e-6) return R;
+    float u = BarCross(Q, B) / Det;
+    float v = BarCross(A, Q) / Det;
+    float Z = O.z + clamp(u, 0.0, O.w - 1.0) * U.z + clamp(v,-0.5,0.5) * V.z;
+    if (Z < 1) return R;
+    float Pitch = abs(Det) / max(length(B) * Z, 1.e-6);
+    float H = abs(Det) / max(length(A) * Z, 1.e-6);
+    float Extent = (O.w - 1.0) * Pitch;
+    float2 N = float2(B.y,-B.x) / max(length(B),1.e-6);
+    float Radius = U.w * Pitch + abs(dot(Side.xy - P * Side.z, N)) / Z;
+    float W = 2.0 * Radius;
+    float Lateral = min(u, O.w - 1.0 - u) * Pitch + Radius;
+    float Height = length(B) / Z;
+    float Across = abs(v) * H;
+    if (Lateral < -0.65 || Across > H * 0.5 + 1.25 || W >= BarMaxWidth) return R;
+    float Single = 1.0 - smoothstep(0.65,1.35, Height / RowThresholds.y);
+    float Dense = 1.0 - smoothstep(0.65,1.35, Pitch / RowThresholds.x);
+    float Fade = smoothstep(0.4, 2.0, Extent) * smoothstep(0.25, 0.8, Height);
+    R.Blend = max(Dense,Single) * Fade * (1.0 - smoothstep(0.6 * BarMaxWidth, BarMaxWidth, W));
+    if (R.Blend <= 0) return R;
+
+    float Ends = smoothstep(-0.65,0.65,Lateral);
+    // Limit replacement of the backdrop and the ink guide to the actual strip.
+    // The handrail and the slab remain independent foreground surfaces.
+    R.Blend *= Ends * smoothstep(-0.8, 0.65, max(H * 0.5, 0.95 * Single) - Across);
+    float Edge = BarOverlap(abs(Across - H * 0.5 + 0.25), 0.38, 1.05);
+    float Center = BarOverlap(Across, 0.58, 1.0);
+    float Density = clamp(W / max(Pitch,0.01), 0.18, 0.82);
+    float Inside = BarOverlap(Across, H * 0.5, 0.85);
+    R.Fill = lerp(lerp(Inside * Density, 1.0, Edge), Center, Single);
+    R.Rim = lerp(Edge, Center, Single);
+    R.Normal = N;
+    R.Single = Single;
+    R.Row = uint(Side.w);
+    R.Depth = Z;
+    return R;
 }
 
 void BarCoveragePS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition : SV_POSITION,
@@ -152,13 +309,49 @@ void BarCoveragePS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPos
     float Influence = 0;
     float2 Normal = 0;
     float Tolerance = 0;
-    uint Run = 0;
+    float GroupBlend = 0;
+    float Rim = 0;
+    float Single = 0;
     uint RowKey = 0;
     bool Hit = false;
     LOOP
     for (uint Slot = Begin; Slot < End; ++Slot)
     {
         uint Id = BarTiles[Slot];
+        BRANCH
+        if ((Id & 0x80000000u) != 0)
+        {
+            FRowShape Shape = ProjectRow(Id & 0x7fffffffu, P);
+            if (Shape.Blend <= 0) continue;
+            uint Row = Shape.Row;
+            float Support = BarSamples[Row * 6u + 2u].a;
+            // A subpixel row without any rod hits can still leave a line
+            // over a verified backing surface. Never invent a lit body.
+            Support = max(Support, BarSamples[Row * 6u + 5u].a * smoothstep(0.0, 0.35, Shape.Single));
+            if (Support <= 0) continue;
+            float Z = Shape.Depth;
+            float Bias = ToonStructureRows[4u * Row + 1u].w + ToonStructureRows[4u * Row + 2u].w + 0.5;
+            bool Same = RowKey == Row + 1u;
+            if (!Same && Z >= BestZ) continue;
+            bool OnSurface = BarHit(Pixel, DeviceZ, Row);
+            if (OnSurface ? BarStyleWeight(Pixel, true) <= 0 : Depth <= Z + Bias) continue;
+
+            // Crossfade contributions including their strength, so losing the last
+            // individual rod does not switch on a full-strength patch in the gaps.
+            float GroupWeight = Shape.Blend * Support;
+            float RodWeight = Same ? Influence * (1.0 - GroupWeight) : 0.0;
+            Influence = GroupWeight + RodWeight;
+            GroupBlend = GroupWeight / max(Influence,1.e-6);
+            Coverage = lerp(Same ? Coverage : 0, Shape.Fill, GroupBlend);
+            Rim = Shape.Rim;
+            Single = Shape.Single;
+            BestZ = Z;
+            Normal = Shape.Normal;
+            Tolerance = Bias;
+            RowKey = Row + 1u;
+            Hit = OnSurface;
+            continue;
+        }
         float4 S = BarSegments[Id*3u];
         float2 D = S.zw - S.xy;
         float T = dot(P - S.xy,D) / dot(D,D);
@@ -175,11 +368,11 @@ void BarCoveragePS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPos
         if (Depth < Z - Bias) continue;
         bool OnSurface = Depth <= Z + Bias;
         if (OnSurface && !BarHit(Pixel, DeviceZ, uint(Meta.x))) continue;
-        uint RunId = uint(Meta.y);
-        float Support = BarSamples[RunId * 2u].a;
+        uint NextKey = uint(Meta.x) + 1u;
+        float Support = BarSamples[uint(Meta.x) * 6u].a;
         if (Support <= 0) continue;
         float Part = BarOverlap(Distance, Radius, Footprint);
-        if (BestZ < 1.e19 && Run == RunId)
+        if (RowKey == NextKey)
         {
             Coverage = saturate(Coverage + Part);
             if (Z >= BestZ) continue;
@@ -191,8 +384,10 @@ void BarCoveragePS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPos
         }
         BestZ = Z;
         Influence = Support * (1.0 - smoothstep(0.6 * BarMaxWidth, BarMaxWidth, 2 * Radius));
-        Run = RunId;
-        RowKey = uint(Meta.x) + 1u;
+        GroupBlend = 0;
+        Rim = 0;
+        Single = 0;
+        RowKey = NextKey;
         Normal = N;
         Tolerance = Bias;
         Hit = OnSurface;
@@ -200,11 +395,14 @@ void BarCoveragePS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPos
     BRANCH
     if (Influence <= 0) return;
 
+    uint Base = (RowKey-1u) * 6u;
+    float4 RowBackground = 0;
+    if (GroupBlend > 0) RowBackground = BarSamples[Base + 5u];
     float3 Background = OutColor.rgb;
     BRANCH
     if (Hit || Coverage > 0)
     {
-        if (Hit) Influence *= BarStyleWeight(Pixel);
+        if (Hit) Influence *= BarStyleWeight(Pixel, GroupBlend > 0);
         float3 Sum = Hit ? 0 : sqrt(max(Background,0)) * 2.0;
         float Weight = Hit ? 0 : 2;
         // Do not cross a foreground occluder when recovering the missing backdrop.
@@ -225,17 +423,47 @@ void BarCoveragePS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPos
                 break;
             }
         }
-        if (Weight <= 0) return;
-        Background = Square(Sum / Weight);
+        if (Weight > 0) Background = Square(Sum / Weight);
+        else if (RowBackground.a <= 0) return;
+        else Background = RowBackground.rgb * View.PreExposure;
     }
-    float3 Body = BarSamples[Run * 2u].rgb;
+    float3 Body = BarSamples[Base].rgb;
+#if EXPORT_BAR_INK
+    float4 Ink = BarSamples[Base + 1u];
+#endif
+    BRANCH
+    if (GroupBlend > 0)
+    {
+        float4 Sample = BarSamples[Base + 2u];
+        float3 GroupColor = lerp(Background, Sample.rgb * View.PreExposure, Sample.a);
+        float3 GroupBack = RowBackground.rgb * View.PreExposure;
+        float Interior = 0.9 * GroupBlend * RowBackground.a * (1.0 - Single);
+        Background = lerp(Background, GroupBack, Interior);
+        // A graphic line should remain readable even when the bars and their
+        // backing wall share the same light band.
+        float3 Wash = GroupColor * 0.88;
+        float3 Contour = min(GroupColor, Background) * lerp(0.38, 0.12, Single);
+        float3 Paint = lerp(Wash, Contour, max(Single, saturate(1.6 * Rim)));
+        Body = lerp(Body, Paint, GroupBlend);
+#if EXPORT_BAR_INK
+        Ink = lerp(Ink, BarSamples[Base + 3u] * lerp(0.4,1.0,Rim), GroupBlend);
+#endif
+    }
     float3 Combined = Square(lerp(sqrt(max(Background,0)), sqrt(max(Body,0)), Coverage));
     OutColor.rgb = lerp(OutColor.rgb, Combined, Influence);
 #if EXPORT_BAR_INK
-    float4 Ink = BarSamples[Run * 2u + 1u];
     OutInk = lerp(OutInk, Ink * saturate(Coverage * 1.8), Influence);
 #endif
     if (Influence > 0.2 && BestZ < 65000) OutGuide = (RowKey << 16u) | f32tof16(BestZ);
+    if (RowMode == 2u && BarMode != 2u)
+    {
+        float3 Stage = lerp(float3(0.04,0.85,0.85), lerp(float3(1,0.3,0.04),float3(0.95,0.03,0.64),Single),GroupBlend);
+        OutColor.rgb = lerp(OutColor.rgb, Stage * View.PreExposure, saturate(Influence * 1.5));
+#if EXPORT_BAR_INK
+        OutInk = 0;
+#endif
+        OutGuide = 0;
+    }
     if (BarMode == 2u)
     {
         OutColor.rgb = (Hit ? float3(1,0.1,0.02) : float3(0.02,0.95,1.0)) * Coverage * View.PreExposure;

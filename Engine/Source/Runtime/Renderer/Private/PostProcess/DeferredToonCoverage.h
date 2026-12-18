@@ -11,6 +11,9 @@ struct FToonCoverageProjection
 {
     TArray<FVector4f> Segments;
     TArray<FUintVector2> Runs;
+    TArray<FVector4f> Patches; // Homogeneous screen origin, step, up and attributes per projected row.
+    FVector2f RowThresholds = FVector2f::ZeroVector;
+    uint32 RowMode = 0;
     TArray<uint32> TileData;
     uint32 TilesX = 0;
     uint32 Mode = 0;

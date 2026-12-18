@@ -1,0 +1,116 @@
+"""Run in a disposable, offscreen Level_Day_Kogecha editor with -ExecutePythonScript.
+No saves. Ordinary PIE frames retain jitter and history, unlike HighResShot.
+This exercises the configured CameraActor3, registered row profiles and normal PIE jitter.
+Run check_row_lod.py on the reported output directory after PIE exits.
+"""
+from pathlib import Path
+import struct
+import time
+import traceback
+import unreal as u
+
+assert u.get_editor_subsystem(u.UnrealEditorSubsystem).get_editor_world().get_name() == 'Level_Day_Kogecha'
+out = Path(u.Paths.project_saved_dir()).resolve() / 'Automation' / ('ToonRows-' + time.strftime('%Y%m%d-%H%M%S'))
+out.mkdir(parents=True)
+u.log('LOD_OUTPUT ' + out.as_posix())
+level = u.get_editor_subsystem(u.LevelEditorSubsystem)
+level.editor_set_viewport_realtime(False)
+level.editor_request_begin_play()
+u.EditorPythonScripting.set_keep_python_script_alive(True)
+started = time.monotonic()
+busy = False
+
+
+def run():
+    while True:
+        worlds = u.EditorLevelLibrary.get_pie_worlds(False)
+        if worlds:
+            world = worlds[0]
+            pc = u.GameplayStatics.get_player_controller(world, 0)
+            if pc:
+                break
+        yield
+    actors = u.GameplayStatics.get_all_actors_of_class
+    pawn = u.GameplayStatics.get_player_pawn(world, 0)
+    if pawn:
+        pawn.set_actor_hidden_in_game(True)
+    cam = next(a for a in actors(world, u.CameraActor) if a.get_actor_label() == 'CameraActor3')
+    cam.camera_component.set_editor_property('constrain_aspect_ratio', False)
+    cam.camera_component.set_editor_property('field_of_view', 112.35)
+    pc.set_view_target_with_blend(cam, 0)
+
+    def cmd(s):
+        u.SystemLibrary.execute_console_command(world, s, pc)
+
+    def wait(n):
+        for _ in range(n):
+            yield
+
+    def shot(label, i):
+        path = out / f'{label}-{i:03}.png'
+        for attempt in range(3):
+            cmd(f'Shot filename="{path.as_posix()}" -nosuffix')
+            yield
+            while not path.exists():
+                yield
+            if struct.unpack('>II', path.read_bytes()[16:24]) == (1270, 1066):
+                return
+            # PIE may direct a startup request to the editor viewport.
+            path.rename(out / f'discard-{label}-{i}-{attempt}.png')
+        raise RuntimeError(f'Unexpected capture size for {path}')
+
+    for c in ['Toon.Test.ViewportSize 1270 1066', 'r.AntiAliasingMethod 4', 'r.ScreenPercentage 67',
+              'ShowFlag.MotionBlur 0', 't.IdleWhenNotForeground 0', 'r.Toon.Structure.Coverage 1',
+              'r.Toon.Structure.RowPitchPixels 2', 'r.Toon.Structure.RowHeightPixels 2']:
+        cmd(c)
+
+    def move(i):
+        cam.set_actor_location_and_rotation(u.Vector(1400.39 + .302*i, -8449.44 + .953*i, 567.16),
+                                            u.Rotator(pitch=.986, yaw=-17.569, roll=0), False, True)
+
+    move(0)
+    yield from wait(140)
+    for label, mode, aa in [('stop0', 0, 4), ('stop1', 1, 4), ('pan0', 0, 4), ('pan1', 1, 4),
+                            ('tiers', 2, 4), ('off', 0, 2), ('on', 1, 2)]:
+        cmd('r.AntiAliasingMethod ' + str(aa))
+        cmd('r.Toon.Structure.RowLOD ' + str(mode))
+        move(0)
+        pc.player_camera_manager.set_game_camera_cut_this_frame()
+        yield from wait(70)
+        for i in range(48 if label.startswith('pan') else 1 if mode == 2 else 32):
+            if label.startswith('pan'):
+                move(i)
+            yield from shot(label, i)
+    cmd('r.AntiAliasingMethod 4')
+    cmd('r.Toon.Structure.RowLOD 1')
+    cmd('Toon.Test.ViewportSize 0 0')
+    u.log('LOD_CAPTURE_PASS')
+
+
+queue = run()
+
+
+def tick(dt):
+    global busy
+    if busy:
+        return
+    busy = True
+    try:
+        if time.monotonic() - started > 750:
+            raise RuntimeError('Capture timeout')
+        next(queue)
+        return
+    except StopIteration:
+        pass
+    except Exception:
+        u.log_error('LOD_CAPTURE_FAIL ' + traceback.format_exc())
+        queue.close()
+    finally:
+        busy = False
+    u.unregister_slate_post_tick_callback(handle)
+    level.editor_request_end_play()
+    level.editor_set_viewport_realtime(True)
+    u.EditorPythonScripting.set_keep_python_script_alive(False)
+
+
+handle = u.register_slate_post_tick_callback(tick)

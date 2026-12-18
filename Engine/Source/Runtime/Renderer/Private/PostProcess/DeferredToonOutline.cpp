@@ -13,16 +13,6 @@
 #include "PostProcess/PostProcessDeferredToonVolumes.h"
 #include "SceneUtils.h"
 
-struct FToonBarHistory
-{
-    TRefCountPtr<IPooledRenderTarget> Color;
-    TRefCountPtr<IPooledRenderTarget> Guide;
-    FIntRect DisplayRect;
-    FIntRect GuideRect;
-    uint32 Frame;
-    uint32 Settings;
-};
-
 namespace
 {
 TAutoConsoleVariable<float> CVarToonBarHistory(TEXT("r.Toon.Structure.CoverageHistory"), 0.80f,
@@ -148,6 +138,10 @@ FScreenPassTexture AddDeferredToonOutlineInkPass(FRDGBuilder& GraphBuilder, cons
         Next->DisplayRect = SceneColor.ViewRect;
         Next->GuideRect = View.ViewRect;
         View.ViewState->PrevFrameViewInfo.ToonBarHistory = Next;
+        if (Ink.RowSamples)
+        {
+            GraphBuilder.QueueBufferExtraction(Ink.RowSamples, &Next->Rows);
+        }
         GraphBuilder.QueueTextureExtraction(Ink.BarGuide, &Next->Guide);
         GraphBuilder.QueueTextureExtraction(Output.Texture, &Next->Color);
     }

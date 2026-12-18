@@ -6,6 +6,17 @@ class FViewInfo;
 class FSceneTextureUniformParameters;
 class FDeferredToonVolumeSceneProxy;
 
+struct FToonBarHistory
+{
+    TRefCountPtr<IPooledRenderTarget> Color;
+    TRefCountPtr<IPooledRenderTarget> Guide;
+    TRefCountPtr<FRDGPooledBuffer> Rows;
+    FIntRect DisplayRect;
+    FIntRect GuideRect;
+    uint32 Frame;
+    uint32 Settings;
+};
+
 // Display-linear premultiplied ink and continuous coverage. This never enters GI/SSR radiance.
 struct FDeferredToonOutlineInk
 {
@@ -13,6 +24,7 @@ struct FDeferredToonOutlineInk
     uint32 SettingsHash = 0;
     bool bPreviewCoverage = false;
     FRDGTextureRef BarGuide = nullptr;
+    FRDGBufferRef RowSamples = nullptr;
     bool bGuideOnly = false;
 };
 
