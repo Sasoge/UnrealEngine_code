@@ -19,6 +19,7 @@
 #include "VirtualShadowMapProjectionCommon.ush"
 #include "VirtualShadowMapStats.ush"
 #include "VirtualShadowMapLightGrid.ush"
+#include "ToonVSMReceiver.ush"
 #include "../ShaderPrint.ush"
 #include "../Froxel/Froxel.ush"
 #include "../Nanite/NaniteHZBCull.ush"
@@ -594,6 +595,12 @@ void GeneratePageFlagsFromPixels(
 	}
 	
 	const FPositionData Primary = InitPositionData(PixelPos, DeviceZ, true);
+    FToonVSMFaces ToonFaces = (FToonVSMFaces)0;
+    BRANCH
+    if (ToonVSMRowCount != 0 && bBackfaceCull && bIsValid && !bIsFirstPersonPixel)
+    {
+        ToonFaces = GetToonVSMFaces(Primary.TranslatedWorldPosition);
+    }
 
 #if PERMUTATION_WATER_DEPTH
 	const FPositionData Water = InitPositionData(PixelPos, DeviceZWater, bIsWaterDepthValid);
@@ -635,7 +642,8 @@ void GeneratePageFlagsFromPixels(
 			bool bMarkPrimary = true;
 			#if PERMUTATION_INPUT_TYPE != INPUT_TYPE_HAIRSTRANDS
 			// Backface test if requested
-			if (bBackfaceCull && IsBackfaceToDirectionalLight(WorldNormal, ProjectionData.LightDirection, ProjectionData.LightSourceRadius))
+			if (bBackfaceCull && IsBackfaceToDirectionalLight(WorldNormal, ProjectionData.LightDirection, ProjectionData.LightSourceRadius)
+				&& !ToonVSMKeepDirectional(ToonFaces, ProjectionData.LightDirection, ProjectionData.LightSourceRadius, VirtualShadowMapId))
 			{
 				bMarkPrimary = false;
 			}
@@ -726,7 +734,8 @@ void GeneratePageFlagsFromPixels(
 
 		#if PERMUTATION_INPUT_TYPE != INPUT_TYPE_HAIRSTRANDS
 			// Backface test if requested
-			if (bBackfaceCull && IsBackfaceToLocalLight(ToLight, WorldNormal, GetLightSourceRadius(LightData)))
+			if (bBackfaceCull && IsBackfaceToLocalLight(ToLight, WorldNormal, GetLightSourceRadius(LightData))
+				&& !ToonVSMKeepLocal(ToonFaces, LightTranslatedWorldPosition - Primary.TranslatedWorldPosition, GetLightSourceRadius(LightData), LightData.Internal.VirtualShadowMapId))
 			{
 				continue;
 			}

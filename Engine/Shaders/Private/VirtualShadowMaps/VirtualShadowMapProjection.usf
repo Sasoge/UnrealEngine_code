@@ -19,6 +19,7 @@
 #include "VirtualShadowMapTransmissionCommon.ush"
 #include "VirtualShadowMapScreenRayTrace.ush"
 #include "VirtualShadowMapLightGrid.ush"
+#include "ToonVSMReceiver.ush"
 #include "VirtualShadowMapStats.ush"
 #include "/Engine/Shared/VirtualShadowMapDefinitions.h"
 
@@ -44,6 +45,7 @@ DEFINE_HAIR_BLUE_NOISE_JITTER_FUNCTION
 
 struct FProjectionShadingInfo
 {
+	FToonVSMFaces ToonFaces;
 	bool bIsValid;
 	bool bIsHair;
 	bool bIsSubsurface;
@@ -56,6 +58,7 @@ struct FProjectionShadingInfo
 FProjectionShadingInfo GetProjectionShadingInfo(uint2 PixelPos)
 {
 	FProjectionShadingInfo Out;
+	Out.ToonFaces = (FToonVSMFaces)0;
 	Out.bDisableBackFaceCulling = false;
 
 #if SUBTRATE_GBUFFER_FORMAT==1
@@ -200,7 +203,8 @@ FVirtualShadowMapSampleResult ProjectLight(
 	float3 L = Light.Direction;
 	bool bInLightRegion = true;
 
-	if (bBackfaceCull && IsBackfaceToDirectionalLight(ShadingInfo.WorldNormal, Light.Direction, Light.SourceRadius))
+	if (bBackfaceCull && IsBackfaceToDirectionalLight(ShadingInfo.WorldNormal, Light.Direction, Light.SourceRadius)
+				&& !ToonVSMKeepDirectional(ShadingInfo.ToonFaces, Light.Direction, Light.SourceRadius, VirtualShadowMapId))
 	{
 		bInLightRegion = false;
 	}
@@ -228,7 +232,8 @@ FVirtualShadowMapSampleResult ProjectLight(
 
 	if (bInLightRegion && bBackfaceCull)
 	{
-		if (IsBackfaceToLocalLight(ToLight, ShadingInfo.WorldNormal, Light.SourceRadius))
+		if (IsBackfaceToLocalLight(ToLight, ShadingInfo.WorldNormal, Light.SourceRadius)
+				&& !ToonVSMKeepLocal(ShadingInfo.ToonFaces, ToLight, Light.SourceRadius, VirtualShadowMapId))
 		{
 			bInLightRegion = false;
 		}
@@ -806,7 +811,13 @@ void VirtualShadowMapProjection(
 	const float ScreenRayLengthWorld = GetScreenRayLengthMultiplierForProjectionType(VirtualShadowMap.ScreenRayLength * SceneDepth).y;
 	const float Noise = BlueNoiseScalar(SvPosition.xy, View.StateFrameIndex);
 
-	const FProjectionShadingInfo ShadingInfo = GetProjectionShadingInfo(PixelPos);
+	FProjectionShadingInfo ShadingInfo = GetProjectionShadingInfo(PixelPos);
+    BRANCH
+    if (ToonVSMRowCount != 0 && bCullBackfacingPixels != 0 && ShadingInfo.bIsValid
+        && !ShadingInfo.bDisableBackFaceCulling && !ShadingInfo.bIsFirstPerson && !bIsHairInput)
+    {
+        ShadingInfo.ToonFaces = GetToonVSMFaces(TranslatedWorldPosition);
+    }
 
 	FSubsurfaceOpacityMFP SubsurfaceOpacityMFP = GetInitialisedSubsurfaceOpacityMFP();
 	if (!bIsHairInput)

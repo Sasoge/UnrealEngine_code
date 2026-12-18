@@ -1,0 +1,62 @@
+#pragma once
+
+#include "/Engine/Shared/ToonVSMReceiverDefinitions.h"
+
+uint ToonVSMRowCount;
+uint ToonVSMMode;
+float4 ToonVSMRows[TOON_VSM_MAX_ROWS * 4];
+
+struct FToonVSMFaces
+{
+    float3 U;
+    float3 V;
+    bool Active;
+};
+
+// Lookup is outside the light loop. Row centers use this view's translated space.
+// Keep the chosen pair stable over a bar, even when jitter selects another bevel.
+FToonVSMFaces GetToonVSMFaces(float3 Position)
+{
+    FToonVSMFaces Faces = (FToonVSMFaces)0;
+    LOOP
+    for (uint Row = 0; Row < ToonVSMRowCount; ++Row)
+    {
+        const float4 First = ToonVSMRows[4 * Row];
+        const float4 U = ToonVSMRows[4 * Row + 1];
+        const float4 V = ToonVSMRows[4 * Row + 2];
+        const float4 A = ToonVSMRows[4 * Row + 3];
+        const float3 Delta = Position - First.xyz;
+        const float Spacing = length(A.xyz);
+        const float Along = dot(U.xyz, Delta);
+        const float Index = clamp(round(Along / Spacing), 0.0f, First.w - 1.0f);
+        if (abs(Along - Index * Spacing) <= U.w && abs(dot(V.xyz, Delta)) <= V.w
+            && abs(dot(A.xyz, Delta)) <= A.w * Spacing)
+        {
+            const float3 Eye = View.TranslatedWorldCameraOrigin - (First.xyz + U.xyz * (Index * Spacing));
+            Faces.U = dot(Eye, U.xyz) < 0 ? -U.xyz : U.xyz;
+            Faces.V = dot(Eye, V.xyz) < 0 ? -V.xyz : V.xyz;
+            Faces.Active = true;
+            break;
+        }
+    }
+    return Faces;
+}
+
+// Only widen the native receiver set. Keep the real face for specular and near
+// transitions. For channel lights a shadow may contribute even when both faces
+// are dark. The deferred shader still owns receiver matching and subtraction.
+bool ToonVSMKeepDirectional(FToonVSMFaces Faces, float3 Direction, float Radius, int MapId)
+{
+    if (!Faces.Active) return false;
+    if (ToonVSMMode == 2u || !IsBackfaceToDirectionalLight(Faces.U, Direction, Radius)
+        || !IsBackfaceToDirectionalLight(Faces.V, Direction, Radius)) return true;
+    return (GetVirtualShadowMapProjectionData(MapId).Flags & VSM_PROJ_FLAG_TOON_CHANNEL_LIGHT) != 0;
+}
+
+bool ToonVSMKeepLocal(FToonVSMFaces Faces, float3 ToLight, float Radius, int MapId)
+{
+    if (!Faces.Active) return false;
+    if (ToonVSMMode == 2u || !IsBackfaceToLocalLight(ToLight, Faces.U, Radius)
+        || !IsBackfaceToLocalLight(ToLight, Faces.V, Radius)) return true;
+    return (GetVirtualShadowMapProjectionData(MapId).Flags & VSM_PROJ_FLAG_TOON_CHANNEL_LIGHT) != 0;
+}

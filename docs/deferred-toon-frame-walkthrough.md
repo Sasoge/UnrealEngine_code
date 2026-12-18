@@ -45,6 +45,35 @@ Nanite 会缓存材质着色命令，随后由并行任务录制 Base Pass。每
 
 **材质 AO 与实时 AO 的数据路径不同。** 材质 AO 来自 Base Pass 的材质输入，当前实现从 `ToonEmissive.a` 解码。其符号还标记反射接收，未标记材质保留原有绝对值范围。显式分类 1–6 用 FP16 的指数区分材质类别与聚簇描边，尾数保存 10 位 AO。读取时用 `DecodeToonMaterialClass`、`IsToonOutlineCluster` 和 `DecodeToonMaterialAO` 分别解码。独立材质 AO 可影响漫反射及直接高光。二分实时 AO 优先读取有效的 Lumen 短程 AO，可回退到天光综合遮蔽，作用于直接及间接漫反射。本文按帧计时的 13 个 AO 事件属于这条实时路径。[表面标记编码](../Engine/Shaders/Private/DeferredToonSurfaceMetadata.ush) · [直接光导出](../Engine/Shaders/Private/DeferredLightPixelShaders.usf) · [间接光合成](../Engine/Shaders/Private/DiffuseIndirectComposite.usf) · [天光与反射路径](../Engine/Shaders/Private/ReflectionEnvironmentPixelShader.usf)
 
+### 2.1 细杆代表面的虚拟阴影贴图实验（2026-12-18）
+
+`r.Toon.Structure.VSM` 默认 0，沿用 UE 的背面剔除。模式 1 针对静态矩形杆件做保守判断。只有真实像素和两个可见代表面都被判为背光，才允许按朝向剔除。模式 2 在相同杆件内完全略过背面判断，用作对照。三种模式都保留灯光范围、聚光锥、遮挡和原生接收规则。全局 `r.Shadow.Virtual.CullBackfacingPixels` 关闭时无额外效果。
+
+- [渲染线程参数](../Engine/Source/Runtime/Renderer/Private/VirtualShadowMaps/ToonVSMReceiver.cpp) 按视图平移每排的首杆中心，传入两个截面轴、杆轴、半尺寸、间距及数量。透视视图内的有效不透明像素通过深度还原位置，投影到 U 轴找最近一根，再作三维范围检查。用相机相对杆中心的方向选择 U、V 的朝向，同一根杆的倒角与两侧共享这对法线。判定在每次着色的灯循环外执行，未增加逐面纹理或新 Pass。
+- [页面标记](../Engine/Shaders/Private/VirtualShadowMaps/VirtualShadowMapPageMarking.usf) 和 [投影](../Engine/Shaders/Private/VirtualShadowMaps/VirtualShadowMapProjection.usf) 共用[代表面判断](../Engine/Shaders/Private/VirtualShadowMaps/ToonVSMReceiver.ush)。方向光沿用光源角容差。局部灯的代表面测试使用未归一化的到灯向量，保留距离与光源半径。未命中、第一人称和头发输入保持原路径。默认页面标记步长 2×2 仍可能漏掉极细杆。投影采样位置与法线偏移未改，两面仍共用当前像素的可见度。
+- [方向光](../Engine/Source/Runtime/Renderer/Private/VirtualShadowMaps/VirtualShadowMapClipmap.cpp) 和 [局部灯](../Engine/Source/Runtime/Renderer/Private/Shadows/ShadowSceneRenderer.cpp) 将开启阴影通道或关闭全部光照通道的灯标为需保留遮挡的候选，使用 VSM 投影 Flags 第 6 位。在匹配的杆件范围内，即使两面都背光也会保留此类灯的投影。实际通道匹配和减光仍由延迟光照执行。在临时启用接收通道 0 的多灯帧里，纯阴影点光只改变 LightingBuffer.a 的 19,183 个像素，直接光 RGB、高光、有效光、ShadowBuffer 与 SceneColor 均无变化。这个计数覆盖整个视口。
+
+#### 怎样复测
+
+在开发编辑器打开未移动过该阳台的 `Level_Day_Kogecha`，控制台执行 `py "D:/UnrealEngine-release/Tests/DeferredToon/toon_vsm_balcony.py"`，在其他检出目录请替换绝对路径。[测试脚本](../Tests/DeferredToon/toon_vsm_balcony.py) 注册 BP_Building_56 的四排共 33 根杆，并打开模式 1。仅对注册的世界有效，PIE 需要向该世界调用 `apply(world)`。用 `r.Toon.Structure.VSM 0` 关闭，`r.Toon.Structure.VSM.Row clear` 清除所有测试排。单排命令依次输入首杆中心 XYZ、Pitch Yaw Roll（度）、半尺寸 U V Axis、杆数、沿 U 的间距（厘米）。仅支持一个测试世界、最多四排。范围不带网格身份，外来几何进入盒内也会命中，模型移动后需重设。
+
+本提交只保留 VSM 功能。未接入通用结构编号、自动距离切换和 D 组双面混色。下表为独立离屏 PIE 临时接入 D 组及诊断读数时的结果，直接切换 VSM 开关不能复现混色画面。机位为 (-50.754, -8270.4, 108.3) cm，Pitch 3.4°，Yaw 0°，水平视角 64°。临时遮挡组在 (2966, -8743, 1025) cm 放置 240×260×22 cm 的立方体，原街景组隐藏它。未保存关卡。
+
+| 模式 0 → 1，数值越低越稳定 | 停镜 40 帧 | 横移 49 帧，每帧 +Y 0.92 cm |
+|---|---:|---:|
+| 临时遮挡，真实法线受光符号翻转且同一根杆时，8 位阴影读数平均绝对帧差 | 161.75 → 6.86 | 155.70 → 12.95 |
+| 临时遮挡，D 组最终 RGB 平均绝对帧差 | 14.391 → 0.172 | 18.240 → 0.622 |
+| 原街景，D 组最终 RGB 平均绝对帧差 | 0.262 → 0.280 | 0.850 → 0.914 |
+
+测试顺序 0、1、2、0、1，表内取各模式两轮平均。最终颜色仅测阳台中部 14×20 输出像素，横移按深度 3000 cm 近似对齐。原街景轻微变差，不能推断普遍降闪。遮挡组的收益包括恢复此前漏掉的暗色。杆与背景交替覆盖仍会引起跳变。
+
+#### GPU 计时
+
+RTX 4060 Laptop，D3D12 SM6，1280×720，TSR 67%，单太阳，固定原街景。已撤掉实验混色与诊断着色器。比较同一构建中的模式 0 和 1，不包含与改动前二进制的比较。
+
+- 首次交错 6 段，每模式各 6 次 ProfileGPU，页面标记中位数 0.0295 → 0.030 ms，方向光投影 0.2035 → 0.210 ms。GPUTime 中位数 9.397 → 10.113 ms，首段波动较大。
+- 加 300 帧预热后按 0、1、1、0、1、0、0、1 复测。每段切换后等 60 帧，采 110 帧丢前 10 帧，每模式保留 400 帧。GPUTime 中位数 8.295 → 8.353 ms，P95 为 9.126 → 9.215 ms。ProfileGPU 有效事件对分别为 6 和 7 组，页面标记中位数 0.0265 → 0.030 ms，投影 0.1935 → 0.182 ms。事件波动大，不将整帧差归因于某个 Pass。以上不能外推到大量局部光和全场景实例。
+
 ## 3. 盒体选中哪个像素，以多少细节着色
 
 1. **按视图筛盒体。** 普通输出下先考虑启用状态、权重、可见范围和数量上限。区域划分模式合并同一共享风格的覆盖，重叠的不同风格按优先级选取；旧的顺序叠加模式仍走对应路径。关卡里的 Actor 数、这一帧的候选区域数、着色批次数是三个不同的计数。

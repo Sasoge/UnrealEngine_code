@@ -5,6 +5,7 @@
 =============================================================================*/
 
 #include "VirtualShadowMapProjection.h"
+#include "ToonVSMReceiver.h"
 #include "VirtualShadowMapVisualizationData.h"
 #include "CoreMinimal.h"
 #include "Stats/Stats.h"
@@ -135,6 +136,7 @@ class FVirtualShadowMapProjectionCS : public FGlobalShader
 		SHADER_PARAMETER(float, SubsurfaceMinSourceRadius)
 		SHADER_PARAMETER(uint32, InputType)
 		SHADER_PARAMETER(uint32, bCullBackfacingPixels)
+		SHADER_PARAMETER_STRUCT_INCLUDE(FToonVSMReceiverParameters, ToonReceivers)
 		// One pass projection parameters
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FForwardLightUniformParameters, ForwardLightStruct)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D, OutShadowMaskBits)
@@ -238,6 +240,7 @@ static void RenderVirtualShadowMapProjectionCommon(
 	PassParameters->SubsurfaceMinSourceRadius = FMath::Sin(0.5f * FMath::DegreesToRadians(CVarSubsurfaceShadowMinSourceAngle.GetValueOnRenderThread()));
 	PassParameters->InputType = uint32(InputType);
 	PassParameters->bCullBackfacingPixels = VirtualShadowMapArray.ShouldCullBackfacingPixels() ? 1 : 0;
+	SetupToonVSMReceivers(PassParameters->ToonReceivers, View, InputType == EVirtualShadowMapProjectionInputType::GBuffer);
 	PassParameters->Substrate = Substrate::BindSubstrateGlobalUniformParameters(View);
 	if (bUseTileList)
 	{

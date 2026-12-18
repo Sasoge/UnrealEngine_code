@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "VirtualShadowMapArray.h"
+#include "ToonVSMReceiver.h"
 #include "VirtualShadowMapShaders.h"
 #include "BasePassRendering.h"
 #include "ComponentRecreateRenderStateContext.h"
@@ -970,6 +971,7 @@ class FGeneratePageFlagsFromPixelsCS : public FVirtualShadowMapPageManagementSha
 		RDG_BUFFER_ACCESS(IndirectBufferArgs, ERHIAccess::IndirectArgs)
 		SHADER_PARAMETER(uint32, InputType)
 		SHADER_PARAMETER(FIntPoint, PixelStride)
+		SHADER_PARAMETER_STRUCT_INCLUDE(FToonVSMReceiverParameters, ToonReceivers)
 	END_SHADER_PARAMETER_STRUCT()
 };
 IMPLEMENT_GLOBAL_SHADER(FGeneratePageFlagsFromPixelsCS, "/Engine/Private/VirtualShadowMaps/VirtualShadowMapPageMarking.usf", "GeneratePageFlagsFromPixels", SF_Compute);
@@ -2187,6 +2189,7 @@ void FVirtualShadowMapArray::BuildPageAllocations(
 				{
 					FGeneratePageFlagsFromPixelsCS::FParameters* PassParameters = GraphBuilder.AllocParameters< FGeneratePageFlagsFromPixelsCS::FParameters >();
 					PassParameters->Base = BaseParameters;
+					SetupToonVSMReceivers(PassParameters->ToonReceivers, View, InputType == EVirtualShadowMapProjectionInputType::GBuffer);
 
 					const FIntPoint PixelStride(
 						FMath::Clamp(CVarVirtualShadowMapPageMarkingPixelStrideX.GetValueOnRenderThread(), 1, 128),

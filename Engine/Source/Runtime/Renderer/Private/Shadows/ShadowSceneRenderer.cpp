@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "ShadowSceneRenderer.h"
+#include "ToonVSMReceiverDefinitions.h"
 #include "ShadowScene.h"
 #include "DeferredShadingRenderer.h"
 #include "ScenePrivate.h"
@@ -458,6 +459,7 @@ TSharedPtr<FVirtualShadowMapPerLightCacheEntry> FShadowSceneRenderer::AddLocalLi
 		uint32 Flags = PerLightCacheEntry->IsUncached() ? VSM_PROJ_FLAG_UNCACHED : 0U;
 		Flags |= PerLightCacheEntry->ShouldUseReceiverMask() ? VSM_PROJ_FLAG_USE_RECEIVER_MASK : 0U;
 		const FLightSceneProxy* Proxy = ProjectedShadowInfo->GetLightSceneInfo().Proxy;
+		Flags |= (Proxy->GetShadowChannelMask() != 0 || Proxy->GetLightingChannelMask() == 0) ? VSM_PROJ_FLAG_TOON_CHANNEL_LIGHT : 0U;
 
 		// For now just tie this to whether anything has invalidated the light (including movement)
 		// This is slightly over-conservative but catches the important cases
