@@ -4,6 +4,9 @@
 #include "DeferredShadingCommon.ush"
 #include "PostProcessCommon.ush"
 #include "ScreenPass.ush"
+#if TOON_STRUCTURE_LIGHTING
+#include "DeferredToonStructureLighting.ush"
+#endif
 
 // [DeferredToon] Linear HDR mapping from scene inputs inside each authored box.
 SCREEN_PASS_TEXTURE_VIEWPORT(Input)
@@ -976,6 +979,9 @@ void ComposeDeferredToonStyleLayers(
 
 struct FToonPixelInputs
 {
+#if TOON_STRUCTURE_LIGHTING
+    FToonStructureResult Structure;
+#endif
     float4 Direct;
     float4 Specular;
     float4 Effective;
@@ -1218,6 +1224,15 @@ void EvaluateToonVolume(
     // dark endpoint unique again even if both artist colors were identical.
     bool DistinctShadow = OutputMode == 3u && (Influence.x != Influence.y || ClassTint.a > 0);
     const FToonBandEdge BandEdge = ResolveDiffuseBandEdge(UV, SceneDepth, Response, ShadowChannelMask, DetailTier, DistinctShadow, PaletteOffset);
+#if TOON_STRUCTURE_LIGHTING
+    const FToonStructureResult Bar = Cached.Structure;
+    const float BarBlend = !UseSurface && DetailTier <= 1u && (OutputMode == 3u || OutputMode == 4u) && bEffectiveLightAvailable != 0u && LightBandCount > 0u ? Bar.Blend : 0.0;
+    uint2 FaceBands = 0;
+    [branch] if (BarBlend > 0)
+    {
+        FaceBands = uint2(SelectDeferredToonLightBand(Bar.U.a, ShadowChannelMask), SelectDeferredToonLightBand(Bar.V.a, ShadowChannelMask));
+    }
+#endif
     const uint SelectedLightBand = BandEdge.Selected;
     const float ShadowMapping = LightBandCount > 0u ? saturate(TOON_VECTOR(LightBandParams, SelectedLightBand).z) : ToonBinaryShadowMask;
     const bool HasShadowPaint = (OutputMode == 3u || OutputMode == 4u) && bShadowTextureValid != 0u
@@ -1522,6 +1537,23 @@ void EvaluateToonVolume(
             float3 OtherDirect = GradeDiffuseBand(BandEdge.Other > 0u, OtherColor, OtherParams.w, OtherParams.y, NativeDirect, BandEdge.Other > 0u ? LitMaterial : DarkMaterial, Incident);
             GradedDirect = lerp(GradedDirect, OtherDirect, BandEdge.OtherCoverage);
         }
+#if TOON_STRUCTURE_LIGHTING
+        [branch] if (BarBlend > 0)
+        {
+            float3 Mixed = 0;
+            [unroll] for (uint Face = 0u; Face < 2u; ++Face)
+            {
+                uint Band = FaceBands[Face];
+                float4 Params = TOON_VECTOR(LightBandParams, Band);
+                float3 Tint = PaletteBandColor(Band, VolumeColor, ShadowTexel, PaletteOffset);
+                float4 Signal = Face == 0 ? Bar.U : Bar.V;
+                float3 FaceRGB = GradeDiffuseBand(Band > 0u, Tint, Params.w, Params.y,
+                    GBufferData.DiffuseColor * Signal.a, Band > 0u ? LitMaterial : DarkMaterial, Signal.rgb);
+                Mixed += sqrt(max(FaceRGB, 0)) * (Face == 0 ? Bar.Ratio : 1.0 - Bar.Ratio);
+            }
+            GradedDirect = lerp(GradedDirect, Mixed * Mixed, BarBlend);
+        }
+#endif
         float3 FarDiffuse = GradedDirect;
         float FarTone = 0;
         // Grade the second diffuse endpoint independently in the overlap.
@@ -1713,7 +1745,13 @@ void EvaluateToonVolume(
                 && GBufferData.ShadingModelID != SHADINGMODELID_UNLIT
                 && GBufferData.ShadingModelID != SHADINGMODELID_SINGLELAYERWATER;
             const bool ValidBand = ValidSurface && (OutputMode == 3u || OutputMode == 4u) && bEffectiveLightAvailable != 0u;
-            const uint RegionIndex = LightBandCount > 0u ? SelectedLightBand : (ToonBinaryShadowMask > 0.5f ? 0u : 1u);
+            uint RegionIndex = LightBandCount > 0u ? SelectedLightBand : (ToonBinaryShadowMask > 0.5f ? 0u : 1u);
+            // Keep the native endpoint intact throughout the continuous diffuse fade.
+            bool ShadeAsBar = false;
+#if TOON_STRUCTURE_LIGHTING
+            ShadeAsBar = BarBlend >= 0.5;
+            if (ShadeAsBar) { RegionIndex = Bar.Ratio >= 0.5 ? FaceBands.x : FaceBands.y; }
+#endif
             // Negative labels identify far-tier silhouettes.
             const bool FarContour = ValidSurface && Simplified && DetailTier == 2;
             const float SurfaceLabel = DistinctShadow && RegionIndex == 0u
@@ -1722,11 +1760,11 @@ void EvaluateToonVolume(
             // The alpha channel already distinguishes ordinary/cluster surfaces and
             // the middle tier. One exact fractional bit marks a visible shadow band.
             const bool Cluster = bValidEmissive && IsToonOutlineCluster(EmissiveSample.a);
-            const bool ShadowFill = ValidBand && DetailTier <= 1 && !Cluster && ToonBinaryShadowMask > 0.5f;
+            const bool ShadowFill = ValidBand && DetailTier <= 1 && !Cluster && (ShadeAsBar ? RegionIndex == 0u : ToonBinaryShadowMask > 0.5f);
             // Positive labels are integers 1..9. Their fractional part stores
             // distance in render pixels when a continuous crossing is available.
             float PackedLabel = BandLabel;
-            if (BandLabel > 0 && BandEdge.OutlineDistance >= 0) { PackedLabel += (1.0 + BandEdge.OutlineDistance) / 8.0; }
+            if (!ShadeAsBar && BandLabel > 0 && BandEdge.OutlineDistance >= 0) { PackedLabel += (1.0 + BandEdge.OutlineDistance) / 8.0; }
             // During a handoff keep the normal band in R and the far tone
             // in the unused low bits below the 1/8-spaced flags in A.
             float SecondaryTone = DetailTier < 2 && FarSurface.a >= 0 && FarImagePreview == 0
@@ -1832,6 +1870,13 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, FStereoVSOutput Ste
     const float Depth=ConvertFromDeviceZ(SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler,UV,0).r);
     const float3 Translated=mul(float4(GetScreenPositionForProjectionType(UVAndScreenPos.zw,Depth),Depth,1),PrimaryView.ScreenToTranslatedWorld).xyz;
     const float3 World=DFFastSubtractDemote(Translated,PrimaryView.PreViewTranslation);
+#if TOON_STRUCTURE_LIGHTING
+    Cached.Structure = (FToonStructureResult)0;
+    if (Surface.ShadingModelID == SHADINGMODELID_DEFAULT_LIT)
+    {
+        Cached.Structure = EvaluateToonStructure(Translated, uint2(SvPosition.xy), Depth);
+    }
+#endif
 #if TOON_BATCHED_VOLUMES
     // Batching is compiled only for SM6. Fixed slots let DXC fold texture
     // bindings and parameter offsets; unused slots do not execute.
@@ -1853,6 +1898,14 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, FStereoVSOutput Ste
 #endif
         );
 #if TOON_BATCHED_VOLUMES
+    }
+#endif
+#if TOON_STRUCTURE_LIGHTING
+    if (StructureMode > 1u && Cached.Structure.Key != 0u)
+    {
+        float3 C = StructureMode == 2u ? frac(float(Cached.Structure.Key) * float3(0.37, 0.61, 0.83)) :
+            float3(Cached.Structure.U.a / (1 + Cached.Structure.U.a), Cached.Structure.V.a / (1 + Cached.Structure.V.a), Cached.Structure.Blend);
+        OutColor = float4(C * PrimaryView.PreExposure, 1);
     }
 #endif
 }

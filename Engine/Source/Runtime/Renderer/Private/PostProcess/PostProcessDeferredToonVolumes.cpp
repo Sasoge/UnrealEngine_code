@@ -1,4 +1,6 @@
 #include "PostProcess/PostProcessDeferredToonVolumes.h"
+#include "BasePassRendering.h"
+#include "VirtualShadowMaps/ToonStructureLighting.h"
 #include "DeferredToonDistanceViewData.h"
 #include "PostProcess/DeferredToonFarImage.h"
 #include "PostProcess/DeferredToonOutline.h"
@@ -367,14 +369,24 @@ namespace
         class FOutlineLayers : SHADER_PERMUTATION_BOOL("TOON_OUTLINE_LAYERS");
         class FBatched : SHADER_PERMUTATION_BOOL("TOON_BATCHED_VOLUMES");
         class FRegionShadeCull : SHADER_PERMUTATION_BOOL("TOON_REGION_SHADE_CULL");
-        using FPermutationDomain = TShaderPermutationDomain<FOutlineFeatures, FOutlineLayers, FBatched, FRegionShadeCull>;
+        class FStructure : SHADER_PERMUTATION_BOOL("TOON_STRUCTURE_LIGHTING");
+        using FPermutationDomain = TShaderPermutationDomain<FOutlineFeatures, FOutlineLayers, FBatched, FRegionShadeCull, FStructure>;
+
+        static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& Env)
+        {
+            FGlobalShader::ModifyCompilationEnvironment(Parameters, Env);
+            if (FPermutationDomain(Parameters.PermutationId).Get<FStructure>())
+            {
+                FForwardLightingParameters::ModifyCompilationEnvironment(Parameters.Platform, Env);
+            }
+        }
 
 		static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 		{
 			const FPermutationDomain Permutation(Parameters.PermutationId);
             if (Permutation.Get<FOutlineLayers>() && !Permutation.Get<FOutlineFeatures>()) { return false; }
             // The FXC batch incurs excessive compile time and runtime spilling.
-            if (Permutation.Get<FBatched>() && !IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM6)) { return false; }
+            if ((Permutation.Get<FBatched>() || Permutation.Get<FStructure>()) && !IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM6)) { return false; }
             return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5)
 				&& !IsForwardShadingEnabled(Parameters.Platform);
 		}
@@ -383,6 +395,21 @@ namespace
 			SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
 			SHADER_PARAMETER_STRUCT(FScreenPassTextureViewportParameters, Input)
 			SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneTextureUniformParameters, SceneTextures)
+            SHADER_PARAMETER_STRUCT_INCLUDE(FToonVSMReceiverParameters, Structure)
+            SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FForwardLightUniformParameters, ForwardLightStruct)
+            SHADER_PARAMETER_RDG_TEXTURE(Texture2D, StructureSunTexture)
+            SHADER_PARAMETER_RDG_TEXTURE(Texture2D<uint>, StructureChannels)
+            SHADER_PARAMETER_RDG_TEXTURE(Texture2D<uint4>, StructureMask)
+            SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, StructureGridCounts)
+            SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, StructureGridIndices)
+            SHADER_PARAMETER(FVector4f, StructureSunDirection)
+            SHADER_PARAMETER(FVector4f, StructureSunColor)
+            SHADER_PARAMETER(FVector2f, StructureWidths)
+            SHADER_PARAMETER(uint32, StructureMode)
+            SHADER_PARAMETER(uint32, StructureHasChannels)
+            SHADER_PARAMETER(uint32, StructureLocalCount)
+            SHADER_PARAMETER(uint32, StructureMaxGrid)
+            SHADER_PARAMETER(uint32, StructureSlots)
             SHADER_PARAMETER_ARRAY(FVector4f, ToonVolumeData, [MaxBatchVolumes * 216])
             SHADER_PARAMETER(uint32, ToonVolumeCount)
             SHADER_PARAMETER_RDG_TEXTURE_ARRAY(Texture2D, BatchShadowTexture, [MaxBatchVolumes])
@@ -892,8 +919,41 @@ namespace
         Permutation.Set<FDeferredToonVolumePS::FBatched>(bBatched);
         Permutation.Set<FDeferredToonVolumePS::FOutlineFeatures>(OutlineFeatures != nullptr);
         Permutation.Set<FDeferredToonVolumePS::FOutlineLayers>(OutlineLayers != nullptr);
-		TShaderMapRef<FDeferredToonVolumePS> PixelShader(View.ShaderMap, Permutation);
-		AddDrawScreenPass(GraphBuilder, RDG_EVENT_NAME("DeferredToonVolumes %s x%d %s", bBatched ? TEXT("Batch") : TEXT("Legacy"), Volumes.Num(), bRegionShadeCull ? TEXT("RegionCull") : TEXT("FullEval")), View, OutputViewport, InputViewport, PixelShader, PassParameters);
+		const auto* Entry = FindToonStructureView(GraphBuilder, View);
+        const auto* Lights = Entry && Entry->Shading ? &Entry->Lighting : nullptr;
+        const auto Forward = View.ForwardLightingResources.ForwardLightUniformBuffer;
+        const auto Sun = View.GetSceneTextures().ToonShadow;
+        const bool bStructure = Lights && Lights->bSupported && Forward && View.GetFeatureLevel() >= ERHIFeatureLevel::SM6
+            && (Lights->SunDirection.W == 0 || (Sun && HasBeenProduced(Sun)))
+            && Forward->GetParameters()->NumLocalLights == Lights->LocalCount;
+        if (Entry && Entry->Shading > 1 && !bStructure)
+        {
+            UE_LOG(LogTemp, Verbose, TEXT("Toon structure fallback: supported=%d sun=%d ready=%d local=%u grid=%u"),
+                Lights && Lights->bSupported, Lights && Lights->SunDirection.W > 0, Sun && HasBeenProduced(Sun),
+                Lights ? Lights->LocalCount : 0u, Forward ? Forward->GetParameters()->NumLocalLights : 0u);
+        }
+        Permutation.Set<FDeferredToonVolumePS::FStructure>(bStructure);
+        if (bStructure)
+        {
+            PassParameters->Structure = Entry->Receivers;
+            PassParameters->StructureMode = Entry->Shading;
+            PassParameters->StructureWidths = Entry->WidthRange;
+            PassParameters->ForwardLightStruct = Forward;
+            PassParameters->StructureSunDirection = Lights->SunDirection;
+            PassParameters->StructureSunColor = Lights->SunColor;
+            PassParameters->StructureSunTexture = Lights->SunDirection.W > 0 ? Sun : GSystemTextures.GetBlackDummy(GraphBuilder);
+            PassParameters->StructureHasChannels = Lights->LightingChannels ? 1u : 0u;
+            PassParameters->StructureChannels = Lights->LightingChannels ? Lights->LightingChannels : GSystemTextures.GetZeroUIntDummy(GraphBuilder);
+            PassParameters->StructureLocalCount = Lights->LocalCount;
+            PassParameters->StructureMask = Lights->PackedMask ? Lights->PackedMask : GSystemTextures.GetZeroUIntDummy(GraphBuilder);
+            PassParameters->StructureMaxGrid = Lights->MaxGridIndex;
+            PassParameters->StructureSlots = Lights->SlotCount;
+            const auto Dummy = GraphBuilder.CreateSRV(GSystemTextures.GetDefaultStructuredBuffer(GraphBuilder, sizeof(uint32)));
+            PassParameters->StructureGridCounts = Lights->GridCounts ? Lights->GridCounts : Dummy;
+            PassParameters->StructureGridIndices = Lights->GridIndices ? Lights->GridIndices : Dummy;
+        }
+        TShaderMapRef<FDeferredToonVolumePS> PixelShader(View.ShaderMap, Permutation);
+		AddDrawScreenPass(GraphBuilder, RDG_EVENT_NAME("DeferredToonVolumes %s x%d %s%s", bBatched ? TEXT("Batch") : TEXT("Legacy"), Volumes.Num(), bRegionShadeCull ? TEXT("RegionCull") : TEXT("FullEval"), bStructure ? TEXT(" Structure") : TEXT("")), View, OutputViewport, InputViewport, PixelShader, PassParameters);
 		return FScreenPassTextureSlice::CreateFromScreenPassTexture(GraphBuilder, FScreenPassTexture(Output));
 	}
 }

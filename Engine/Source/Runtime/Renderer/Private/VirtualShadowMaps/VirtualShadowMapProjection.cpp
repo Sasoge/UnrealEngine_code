@@ -240,7 +240,7 @@ static void RenderVirtualShadowMapProjectionCommon(
 	PassParameters->SubsurfaceMinSourceRadius = FMath::Sin(0.5f * FMath::DegreesToRadians(CVarSubsurfaceShadowMinSourceAngle.GetValueOnRenderThread()));
 	PassParameters->InputType = uint32(InputType);
 	PassParameters->bCullBackfacingPixels = VirtualShadowMapArray.ShouldCullBackfacingPixels() ? 1 : 0;
-	SetupToonVSMReceivers(PassParameters->ToonReceivers, View, InputType == EVirtualShadowMapProjectionInputType::GBuffer);
+	SetupToonVSMReceivers(GraphBuilder, PassParameters->ToonReceivers, View, InputType == EVirtualShadowMapProjectionInputType::GBuffer);
 	PassParameters->Substrate = Substrate::BindSubstrateGlobalUniformParameters(View);
 	if (bUseTileList)
 	{

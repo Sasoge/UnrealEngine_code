@@ -2189,7 +2189,7 @@ void FVirtualShadowMapArray::BuildPageAllocations(
 				{
 					FGeneratePageFlagsFromPixelsCS::FParameters* PassParameters = GraphBuilder.AllocParameters< FGeneratePageFlagsFromPixelsCS::FParameters >();
 					PassParameters->Base = BaseParameters;
-					SetupToonVSMReceivers(PassParameters->ToonReceivers, View, InputType == EVirtualShadowMapProjectionInputType::GBuffer);
+					SetupToonVSMReceivers(GraphBuilder, PassParameters->ToonReceivers, View, InputType == EVirtualShadowMapProjectionInputType::GBuffer);
 
 					const FIntPoint PixelStride(
 						FMath::Clamp(CVarVirtualShadowMapPageMarkingPixelStrideX.GetValueOnRenderThread(), 1, 128),

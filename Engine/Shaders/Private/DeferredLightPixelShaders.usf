@@ -116,6 +116,7 @@ Texture2D<uint> LightingChannelsTexture;
 Texture2D LightingBufferTexture;
 Texture2D ShadowBufferTexture;
 uint bWriteLightingShadowBuffers;
+uint bToonStructureSun;
 
 // [DeferredToon] A material/exposure-independent facing factor. Local attenuation
 // gates influence only; it must not scale N.L. MRT3 alpha blends with MAX across
@@ -152,21 +153,7 @@ float3 GetDeferredToonEffectiveResponse(float3 Position, float3 CameraVector,
         Light, Visibility, Dither, Pixel, SurfaceShadow).DiffuseLighting.rgb, 0.0f);
 }
 
-// Quantize each visible light before mixing colors. The continuous luminance
-// used for band selection is exported separately in EffectiveLightContribution.a.
-float3 DeferredToonLightMixContribution(float3 ReferenceRGB)
-{
-    const float Peak = max3(ReferenceRGB.r, ReferenceRGB.g, ReferenceRGB.b);
-    if (Peak <= 0.0f)
-    {
-        return 0.0f;
-    }
-
-    // Two-stop weights handle dim and HDR lights alike. Compute in scene space
-    // so exposure cannot change a light's weight. Rescaling preserves its hue.
-    const float BandedPeak = exp2(2.0f * floor(0.5f * log2(Peak)));
-    return ReferenceRGB * (BandedPeak / Peak);
-}
+#include "DeferredToonLightMix.ush"
 #endif
 
 uint GetLightingChannelMask(float2 UV)
@@ -877,6 +864,13 @@ void DeferredLightPixelMain(
 			HairShadow = GetHairShadow(ScreenSpaceData.GBuffer,  LightData, InputParams.ScreenUV);
 		}
 		ToonShadow = EncodeToonShadow(Shadow.SurfaceShadow, Shadow.TransmissionShadow, HairShadow);
+#if LIGHTING_SHADOW_BUFFER_OUTPUT
+        // Only the selected sun owns this MRT. A is independent of instantaneous N.L and AO.
+        if (bToonStructureSun != 0u)
+        {
+            ToonShadow.a = bLightingChannelMatch ? 1.0f - NativeShadowBufferAmount : 0.0f;
+        }
+#endif
 #endif
 		////////////////end//////////////////////////////
 	}

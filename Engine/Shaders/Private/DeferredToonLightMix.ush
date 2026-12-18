@@ -1,0 +1,17 @@
+#pragma once
+
+// Quantize each visible light before mixing colors. The continuous luminance
+// used for band selection is exported separately in EffectiveLightContribution.a.
+float3 DeferredToonLightMixContribution(float3 ReferenceRGB)
+{
+    const float Peak = max3(ReferenceRGB.r, ReferenceRGB.g, ReferenceRGB.b);
+    if (Peak <= 0.0f)
+    {
+        return 0.0f;
+    }
+
+    // Two-stop weights handle dim and HDR lights alike. Compute in scene space
+    // so exposure cannot change a light's weight. Rescaling preserves its hue.
+    const float BandedPeak = exp2(2.0f * floor(0.5f * log2(Peak)));
+    return ReferenceRGB * (BandedPeak / Peak);
+}

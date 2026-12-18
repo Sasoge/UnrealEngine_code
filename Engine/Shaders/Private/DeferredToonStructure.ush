@@ -1,0 +1,56 @@
+#pragma once
+
+#include "/Engine/Shared/ToonVSMReceiverDefinitions.h"
+
+uint ToonVSMRowCount;
+uint ToonVSMMode;
+StructuredBuffer<float4> ToonStructureRows;
+
+struct FToonVSMFaces
+{
+    float3 U;
+    float3 V;
+    float3 AxisPosition;
+    float2 HalfExtent;
+    float2 FaceArea;
+    uint Key;
+    bool Active;
+};
+
+// Lookup is outside the light loop. Row centers use this view's translated space.
+// Keep the chosen pair stable over a bar, even when jitter selects another bevel.
+FToonVSMFaces GetToonVSMFaces(float3 Position)
+{
+    FToonVSMFaces Faces = (FToonVSMFaces)0;
+    LOOP
+    for (uint Row = 0; Row < ToonVSMRowCount; ++Row)
+    {
+        const float4 First = ToonStructureRows[4 * Row];
+        const float4 U = ToonStructureRows[4 * Row + 1];
+        const float4 V = ToonStructureRows[4 * Row + 2];
+        const float4 A = ToonStructureRows[4 * Row + 3];
+        const float3 Delta = Position - First.xyz;
+        const float Spacing = length(A.xyz);
+        const float Along = dot(U.xyz, Delta);
+        const float Index = clamp(round(Along / Spacing), 0.0f, First.w - 1.0f);
+        if (abs(Along - Index * Spacing) <= U.w && abs(dot(V.xyz, Delta)) <= V.w
+            && abs(dot(A.xyz, Delta)) <= A.w * Spacing)
+        {
+            const float3 Eye = View.TranslatedWorldCameraOrigin - (First.xyz + U.xyz * (Index * Spacing));
+            Faces.U = dot(Eye, U.xyz) < 0 ? -U.xyz : U.xyz;
+            Faces.V = dot(Eye, V.xyz) < 0 ? -V.xyz : V.xyz;
+            Faces.Active = true;
+            Faces.Key = Row * 4096u + uint(Index) + 1u;
+            Faces.HalfExtent = float2(U.w, V.w);
+            // Projected area of the side normal to U depends on its V extent.
+            Faces.FaceArea = abs(float2(dot(Eye, U.xyz), dot(Eye, V.xyz))) * Faces.HalfExtent.yx;
+            if (ToonVSMMode == 3u)
+            {
+                // Remove just the cross section. Keep axial variation of real cast shadows.
+                Faces.AxisPosition = Position - U.xyz * (Along - Index * Spacing) - V.xyz * dot(V.xyz, Delta);
+            }
+            break;
+        }
+    }
+    return Faces;
+}

@@ -1,0 +1,125 @@
+#pragma once
+
+#include "DeferredToonStructure.ush"
+#include "DeferredToonLightMix.ush"
+#include "LightGridCommon.ush"
+
+Texture2D StructureSunTexture;
+Texture2D<uint> StructureChannels;
+Texture2D<uint4> StructureMask;
+StructuredBuffer<uint> StructureGridCounts;
+StructuredBuffer<uint> StructureGridIndices;
+float4 StructureSunDirection;
+float4 StructureSunColor;
+float2 StructureWidths;
+uint StructureMode;
+uint StructureHasChannels;
+uint StructureLocalCount;
+uint StructureMaxGrid;
+uint StructureSlots;
+
+struct FToonStructureResult
+{
+    float4 U;
+    float4 V;
+    float Ratio;
+    float Blend;
+    uint Key;
+};
+
+float4 ToonFaceSignal(float3 RGB)
+{
+    return float4(DeferredToonLightMixContribution(RGB), Luminance(RGB));
+}
+
+void AddToonFaceLight(FToonVSMFaces Faces, float3 L, float3 Color, inout FToonStructureResult Result)
+{
+    float3 White = max(Color, 0) * (1.0 / PI);
+    Result.U += ToonFaceSignal(White * saturate(dot(Faces.U, L)));
+    Result.V += ToonFaceSignal(White * saturate(dot(Faces.V, L)));
+}
+
+void AddToonLocalLight(FToonVSMFaces Faces, float3 Position, FLocalLightData Lamp, uint Channels,
+    uint Stencil, float Visibility, inout FToonStructureResult Result)
+{
+    // The subtractive channel already arrives in LightingBuffer.a.
+    if ((Channels & UnpackLightingChannelMask(Lamp)) == 0u) return;
+    uint Receiver = UnpackShadowReceiverChannelMask(Lamp);
+    if (Receiver != 0u && ((Stencil & 128u) == 0u || (Stencil & Receiver) == 0u)) Visibility = 1.0;
+    float3 D = UnpackLightTranslatedWorldPosition(Lamp) - Position;
+    float D2 = dot(D, D);
+    float R2 = D2 * Square(UnpackLightInvRadius(Lamp));
+    if (R2 >= 1.0 || Visibility <= 0 || D2 <= 1.e-8) return;
+    float3 L = D * rsqrt(D2);
+    float Exponent = UnpackLightFalloffExponent(Lamp);
+    float Attenuation = Exponent == 0.0 ? Square(1.0 - Square(R2)) / (D2 + 1.0)
+        : pow(saturate(1.0 - R2), Exponent);
+    float2 Angles = GetLightSpotAngles(Lamp);
+    float Cone = saturate((dot(L, UnpackLightDirection(Lamp)) - Angles.x) * Angles.y);
+    float3 Color = UnpackLightColor(Lamp) * (UnpackLightDiffuseScale(Lamp) * Attenuation * Square(Cone) * Visibility);
+    AddToonFaceLight(Faces, L, Color, Result);
+}
+
+// Called once before the per-volume loop. Discard the entire estimate on a grid
+// mismatch or slot overflow, so we never replace the native input with partial light.
+FToonStructureResult EvaluateToonStructure(float3 Position, uint2 Pixel, float Depth)
+{
+    FToonStructureResult Empty = (FToonStructureResult)0;
+    FToonVSMFaces Faces = GetToonVSMFaces(Position);
+    if (!Faces.Active || Depth <= 0.0) return Empty;
+    float Area = Faces.FaceArea.x + Faces.FaceArea.y;
+    float Radial = length(Faces.FaceArea / Faces.HalfExtent.yx);
+    if (Radial < 1.e-4 || Area < 1.e-4) return Empty;
+    float Width = Area / Radial * abs(View.ViewToClip._11) * View.ViewSizeAndInvSize.x / Depth;
+    FToonStructureResult Result = Empty;
+    Result.Ratio = Faces.FaceArea.x / Area;
+    Result.Blend = 1.0 - smoothstep(StructureWidths.x, StructureWidths.y, Width);
+    Result.Key = Faces.Key;
+    if (StructureMode == 2u || Result.Blend <= 0.0) return Result;
+
+    if (StructureSunDirection.w > 0)
+    {
+        float Visibility = StructureSunTexture.Load(int3(Pixel,0)).a;
+        AddToonFaceLight(Faces, StructureSunDirection.xyz, StructureSunColor.rgb * (StructureSunColor.w * Visibility), Result);
+    }
+    if (StructureLocalCount == 0u) return Result;
+
+    uint Eye = View.StereoPassIndex;
+    uint GridIndex = ComputeLightGridCellIndex(Pixel - uint2(View.ViewRectMin.xy), Depth, Eye);
+    FCulledLightsGridHeader Header = GetCulledLightsGridHeader(GridIndex);
+    if (Header.NumLights > GetMaxLightsPerCell() || Header.NumMegaLights > 0u) return Empty;
+    uint Count = 0;
+    uint4 Bits = 0;
+    if (StructureSlots > 0u)
+    {
+        if (GridIndex > StructureMaxGrid) return Empty;
+        Count = StructureGridCounts[GridIndex];
+        if (Count > StructureSlots || Count > Header.NumLights) return Empty;
+        if (Count > 0u) Bits = StructureMask.Load(int3(Pixel,0));
+    }
+    uint Channels = StructureHasChannels != 0u ? StructureChannels.Load(int3(Pixel,0)) : 1u;
+    uint Stencil = CalcSceneCustomStencil(Pixel);
+    // Shadow slots follow the pruned VSM list, not the ordinary grid order.
+    LOOP
+    for (uint Slot = 0u; Slot < Count; ++Slot)
+    {
+        uint ID = StructureGridIndices[Header.DataStartIndex + Slot];
+        FLocalLightData Lamp = GetLocalLightData(ID, Eye);
+        if (Lamp.Internal.VirtualShadowMapId < 0) return Empty;
+        AddToonLocalLight(Faces, Position, Lamp, Channels, Stencil, UnpackShadowMask(Bits, Slot), Result);
+    }
+    if (Count < Header.NumLights)
+    {
+        uint Processed = Count;
+        LOOP
+        for (uint J = 0u; J < Header.NumLights; ++J)
+        {
+            FLocalLightData Lamp = GetLocalLightDataFromGrid(Header.DataStartIndex + J, Eye);
+            if (Lamp.Internal.VirtualShadowMapId >= 0) continue;
+            AddToonLocalLight(Faces, Position, Lamp, Channels, Stencil, 1.0, Result);
+            ++Processed;
+        }
+        if (Processed != Header.NumLights) return Empty;
+    }
+    return Result;
+}

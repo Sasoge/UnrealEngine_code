@@ -26,6 +26,7 @@
 #include "AnisotropyRendering.h"
 #include "Engine/SubsurfaceProfile.h"
 #include "Shadows/ShadowSceneRenderer.h"
+#include "VirtualShadowMaps/ToonStructureLighting.h"
 #include "RenderCore.h"
 #include "BasePassRendering.h"
 #include "MobileBasePassRendering.h"
@@ -959,6 +960,7 @@ class FDeferredLightPS : public FGlobalShader
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, SpecularBufferTexture)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, EffectiveLightBufferTexture) // [DeferredToon]
 		SHADER_PARAMETER(uint32, bWriteLightingShadowBuffers)
+		SHADER_PARAMETER(uint32, bToonStructureSun)
 	////////////////////custom////////////////////////////
 		// ToonActorTexture
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, ToonActorTexture)
@@ -1598,6 +1600,77 @@ void FDeferredShadingSceneRenderer::RenderLights(
 		if(ViewFamily.EngineShowFlags.DirectLighting)
 		{
 			ShadowSceneRenderer.RenderVirtualShadowMapProjectionMaskBits(GraphBuilder, SceneTextures);
+
+            // Publish the view's light inputs, not copies of the per-light shadow targets.
+            if (bLightingShadowBuffersEnabled && !Substrate::IsSubstrateEnabled())
+            {
+                for (int32 Eye = 0; Eye < Views.Num(); ++Eye)
+                {
+                    const FViewInfo& StructureView = Views[Eye];
+                    FToonStructureView* Entry = PrepareToonStructureLighting(GraphBuilder, StructureView);
+                    if (!Entry) { continue; }
+
+                    auto& Inputs = Entry->Lighting;
+                    Inputs.bSupported = !IsStaticLightingAllowed() && !SortedLightSet.bHasFirstPersonSelfShadowLights;
+                    Inputs.LightingChannels = StructureView.bUsesLightingChannels ? LightingChannelsTexture : nullptr;
+                    if (StructureView.bUsesLightingChannels && !LightingChannelsTexture) { Inputs.bSupported = false; }
+                    bool bNeedsPacked = false;
+                    for (const FSortedLightSceneInfo& Item : SortedLights)
+                    {
+                        if (!Item.SortKey.Fields.bIsNotSimpleLight || Item.SortKey.Fields.bHandledByMegaLights
+                            || Item.SortKey.Fields.bLightFunction || Item.SortKey.Fields.LightType == LightType_Rect)
+                        {
+                            Inputs.bSupported = false;
+                            break;
+                        }
+                        const FLightSceneInfo& Info = *Item.LightSceneInfo;
+                        if (!Info.ShouldRenderLight(StructureView)) { continue; }
+                        if (Item.SortKey.Fields.LightType == LightType_Directional)
+                        {
+                            if (Info.Id != Scene->ToonMainLightId || Inputs.SunDirection.W != 0)
+                            {
+                                Inputs.bSupported = false;
+                                break;
+                            }
+                            const auto Params = GetDeferredLightParameters(StructureView, Info, false);
+                            Inputs.SunDirection = FVector4f(Params.LightParameters.Direction, 1.f);
+                            Inputs.SunColor = FVector4f(Params.LightParameters.Color, Params.LightParameters.DiffuseScale);
+                        }
+                        else
+                        {
+                            ++Inputs.LocalCount;
+                            const auto& Visible = VisibleLightInfos[Info.Id];
+                            if (Info.Proxy->GetIESTexture() || Info.Proxy->GetContactShadowLength() > 0
+                                || (Item.SortKey.Fields.bShadowed && (!Visible.ContainsOnlyVirtualShadowMaps()
+                                    || Visible.GetVirtualShadowMapId(&StructureView) == INDEX_NONE
+                                    || ShouldRenderRayTracingShadowsForLight(ViewFamily, *Info.Proxy))))
+                            {
+                                Inputs.bSupported = false;
+                                break;
+                            }
+                            bNeedsPacked |= !!Item.SortKey.Fields.bShadowed;
+                        }
+                    }
+                    if (Inputs.LocalCount && !AreLightsInLightGrid()) { Inputs.bSupported = false; }
+                    if (Inputs.bSupported && bNeedsPacked)
+                    {
+                        const auto UB = VirtualShadowMapArray.GetUniformBuffer(Eye);
+                        if (!UB || !ShadowSceneRenderer.UsePackedShadowMaskBits())
+                        {
+                            Inputs.bSupported = false;
+                            continue;
+                        }
+                        const auto& VS = UB->GetParameters();
+                        Inputs.GridCounts = VS->PerViewData.NumCulledLightsGrid;
+                        Inputs.GridIndices = VS->PerViewData.LightGridData;
+                        Inputs.MaxGridIndex = VS->PerViewData.MaxLightGridEntryIndex;
+                        Inputs.SlotCount = VS->PackedShadowMaskMaxLightCount;
+                        Inputs.PackedMask = ShadowSceneRenderer.VirtualShadowMapMaskBits;
+                        Inputs.bSupported = Inputs.GridCounts && Inputs.GridIndices && Inputs.PackedMask
+                            && Inputs.SlotCount > 0 && Inputs.SlotCount <= 32;
+                    }
+                }
+            }
 
 			RDG_EVENT_SCOPE(GraphBuilder, "BatchedLights");
 			INC_DWORD_STAT_BY(STAT_NumBatchedLights, UnbatchedLightStart);
@@ -2646,6 +2719,8 @@ static FDeferredLightPS::FParameters GetDeferredLightPSParameters(
 	Out.SpecularBufferTexture = SpecularBufferTexture ? SpecularBufferTexture : BlackDummy;
 	Out.EffectiveLightBufferTexture = EffectiveLightBufferTexture ? EffectiveLightBufferTexture : BlackDummy; // [DeferredToon]
 	Out.bWriteLightingShadowBuffers = bWriteLightingShadowBuffers ? 1u : 0u;
+    const FToonStructureView* ToonView = bIsDirectional && bWriteLightingShadowBuffers ? FindToonStructureView(GraphBuilder, View) : nullptr;
+    Out.bToonStructureSun = ToonView && ToonView->Shading && ToonView->Lighting.bSupported && LightSceneInfo->Id == Scene->ToonMainLightId;
 	Out.CloudShadowAO = GetCloudShadowAOParameters(GraphBuilder, View, CloudInfo);
 	Out.CloudShadowEnabled = SetupLightCloudTransmittanceParameters(GraphBuilder, Scene, View, LightSceneInfo, Out.CloudShadow) ? 1 : 0;
 	Out.LightAttenuationTexture = ShadowMaskTexture ? ShadowMaskTexture : WhiteDummy;

@@ -43,7 +43,8 @@ void FToonLightPassPS::GetShaderBindings(
 // Toon Shadow
 FRDGTextureRef CreateToonShadowTexture(FRDGBuilder& GraphBuilder, FIntPoint Extent, ETextureCreateFlags CreateFlags)
 {
-	const FRDGTextureDesc ToonShadowTextureDesc = FRDGTextureDesc::Create2D(Extent, PF_R8G8B8A8, FClearValueBinding::Black, TexCreate_UAV | TexCreate_RenderTargetable | TexCreate_ShaderResource | CreateFlags);
+	// Slot 5 adds RGBA. Clear alpha to zero so the structure sun visibility does not saturate.
+	const FRDGTextureDesc ToonShadowTextureDesc = FRDGTextureDesc::Create2D(Extent, PF_R8G8B8A8, FClearValueBinding::Transparent, TexCreate_UAV | TexCreate_RenderTargetable | TexCreate_ShaderResource | CreateFlags);
 	return GraphBuilder.CreateTexture(ToonShadowTextureDesc, TEXT("ToonShadow"));
 }
 
