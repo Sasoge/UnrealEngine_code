@@ -8,6 +8,8 @@ With -ToonFarStructureTest, isolate the far filter in the street view. Use
 check_far_structure.py to compare the two AA methods and the depth control.
 Add -ToonFarTiming for an interleaved GPUTime CSV before taking screenshots.
 With -ToonWindowTest, hold Far 1 fixed and isolate the window pass instead.
+With -ToonWindowSketchTest, compare regular and hand-drawn windows. Also
+capture the reference sun in PIE only, leaving the saved level untouched.
 """
 from pathlib import Path
 import struct
@@ -28,7 +30,8 @@ busy = False
 
 
 def run():
-    window_test = '-toonwindowtest' in u.SystemLibrary.get_command_line().lower().split()
+    sketch_test = '-toonwindowsketchtest' in u.SystemLibrary.get_command_line().lower().split()
+    window_test = sketch_test or '-toonwindowtest' in u.SystemLibrary.get_command_line().lower().split()
     far_test = window_test or '-toonfarstructuretest' in u.SystemLibrary.get_command_line().lower().split()
     width, height = (1280, 800) if far_test else (1270, 1066)
     while True:
@@ -100,8 +103,11 @@ def run():
 
     if far_test:
         setting = 'r.Toon.Structure.FarWindows' if window_test else 'r.Toon.Structure.Far'
+        if sketch_test:
+            setting = 'r.Toon.Structure.WindowSketch'
         cmd('r.Toon.Structure.Far 1')
-        cmd('r.Toon.Structure.FarWindows 0')
+        cmd('r.Toon.Structure.FarWindows 1' if sketch_test else 'r.Toon.Structure.FarWindows 0')
+        cmd('r.Toon.Structure.WindowSketch 0')
         cmd('r.Toon.Structure.WindowPixels 16')
 
         def street(i=0):
@@ -114,6 +120,18 @@ def run():
                   'r.Toon.Structure.EnvironmentStrength 0.8', 'r.Toon.DeferredVolumes.FarImageMode 2',
                   'r.Toon.DeferredVolumes.RegionForceTier -1', 'r.Toon.Structure.RowLOD 1']:
             cmd(c)
+        if sketch_test:
+            street()
+            for strength in (0, 0.5, 1):
+                cmd(f'{setting} {strength}')
+                yield from record('saved' + str(int(strength * 100)), 1)
+            lights = [comp for actor in actors(world, u.Actor)
+                      for comp in actor.get_components_by_class(u.DirectionalLightComponent)]
+            if len(lights) != 1:
+                raise ValueError('Expected one sun in Level_Day_Kogecha')
+            lights[0].set_world_rotation(u.Rotator(pitch=-55, yaw=-114, roll=0), False, True)
+            yield from wait(70)
+            u.log('WINDOW_SKETCH_SUN ' + str(lights[0].get_forward_vector()))
         if '-toonfartiming' in u.SystemLibrary.get_command_line().lower().split():
             street()
             cmd('r.VSync 0')
@@ -136,18 +154,32 @@ def run():
                 yield from record(label + str(mode), 32)
                 yield from record(label + 'pan' + str(mode), 40, True, street)
         cmd('r.AntiAliasingMethod 4')
-        for label, x, y, z, pitch, yaw, fov in [
+        views = [
                 ('match', 21.319152, -5425.82333, 1043.4447, -1.35, 98, 62),
                 ('north', 21.319152, -5425.82333, 1043.4447, 1.400102, 98, 45),
                 ('full', 21.319152, -5425.82333, 1043.4447, 1.400102, 98, 90),
-                ('street', -50.754, -8270.4, 108.3, 3.4, 0, 37)]:
+                ('street', -50.754, -8270.4, 108.3, 3.4, 0, 37)]
+        if sketch_test:
+            views.append(('ref', 21.319152, -5425.82333, 1043.4447, 0.05, 93.05, 62))
+        for label, x, y, z, pitch, yaw, fov in views:
             cam.set_actor_location_and_rotation(u.Vector(x, y, z), u.Rotator(pitch=pitch, yaw=yaw, roll=0), False, True)
             cam.camera_component.set_editor_property('field_of_view', fov)
+            if sketch_test:
+                for strength in (0, 0.25, 0.5, 0.75, 1):
+                    cmd(f'{setting} {strength}')
+                    yield from record(label + str(int(strength * 100)), 1)
+                continue
             for mode in ((0, 1, 2) if window_test else (0, 1, 3, 2)):
                 cmd(f'{setting} {mode}')
                 yield from record(label + str(mode), 1)
         street()
         if window_test:
+            if sketch_test:
+                cmd('r.Toon.Structure.FarWindows 2')
+                yield from record('match2', 1)
+                cmd('r.Toon.Structure.FarWindows 1')
+                yield from record('return', 1)
+                cmd('r.Toon.Structure.FarWindows 2')
             # Preview paints accepted pixels green. It must never reach the
             # other tiers, old far path, or the parent-off configuration.
             for label, tier, far, env in [('near', 0, 1, 1), ('mid', 1, 1, 1), ('silhouette', 3, 1, 1),

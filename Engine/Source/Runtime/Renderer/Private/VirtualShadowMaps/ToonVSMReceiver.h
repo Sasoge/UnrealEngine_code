@@ -19,6 +19,7 @@ struct FToonWindowPlane
     int32 Panes;
     // Local depth of a matched balcony and its upper bound on the window.
     FVector2f Balcony = FVector2f::ZeroVector;
+    uint32 SketchSeed = 0;
 };
 TConstArrayView<FToonWindowPlane> GetToonWindowPlanes(const FViewInfo& View);
 

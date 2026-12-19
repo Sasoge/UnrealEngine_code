@@ -9,20 +9,19 @@ float WindowCross(float2 A, float2 B)
 
 // Solve the projection at the actual pixel center, including for CS taps
 // rounded to the nearest texel. Distances are perpendicular to each side.
-bool WindowHit(float2 P, float4 O, float4 U, float4 V, out float Depth, out float Edge, out float Height)
+bool WindowHit(float2 P, float4 O, float4 U, float4 V, out float Depth, out float Edge, out float2 Local, out float2 HalfSpan)
 {
     float2 A = U.xy - P * U.z, B = V.xy - P * V.z;
     float2 Q = P * O.z - O.xy;
     float Det = WindowCross(A,B);
     Depth = 0;
     Edge = 0;
-    Height = 0;
+    Local = HalfSpan = 0;
     if (abs(Det) < 1.e-5) return false;
-    float2 Local = float2(WindowCross(Q,B),WindowCross(A,Q)) / Det;
-    Height = Local.y;
+    Local = float2(WindowCross(Q,B),WindowCross(A,Q)) / Det;
     Depth = O.z + Local.x * U.z + Local.y * V.z;
     if (Depth < 1) return false;
-    float2 HalfSpan = abs(Det) / max(float2(length(B),length(A)) * Depth, 1.e-5);
+    HalfSpan = abs(Det) / max(float2(length(B),length(A)) * Depth, 1.e-5);
     float2 Sides = (1 - abs(Local)) * HalfSpan;
     Edge = min(Sides.x, Sides.y);
     return min(HalfSpan.x, HalfSpan.y) >= 1.5;
@@ -52,8 +51,9 @@ void WindowSamplesCS(uint3 Group : SV_GroupID, uint Lane : SV_GroupIndex)
         float3 H = O.xyz + UV.x * U.xyz + UV.y * V.xyz;
         float2 P = floor(H.xy / H.z) + 0.5;
         int2 Pixel = int2(floor(P)) + int2(View.ViewRectMin.xy);
-        float Z, Edge, Height;
-        if (!BarInside(Pixel) || !WindowHit(P,O,U,V,Z,Edge,Height) || Edge <= 0) continue;
+        float Z, Edge;
+        float2 Local, HalfSpan;
+        if (!BarInside(Pixel) || !WindowHit(P,O,U,V,Z,Edge,Local,HalfSpan) || Edge <= 0) continue;
         float2 Region = BarRegions.Load(int3(Pixel,0)).rg;
         uint Owner = uint(Region.x);
         float DeviceZ = BarDeviceZ(Pixel);
@@ -99,6 +99,70 @@ StructuredBuffer<float4> WindowStyles;
 uint WindowTilesX;
 uint WindowMode;
 
+// All marks are functions of the opening's local coordinates. Keep the
+// camera, temporal jitter, and the frame-local list index out of the seed.
+float4 WindowMarks(uint Seed)
+{
+    uint4 H = Seed + uint4(0u, 0x9e3779b9u, 0x3c6ef372u, 0xdaa66d2bu);
+    H = (H ^ (H >> 16u)) * 0x7feb352du;
+    H = (H ^ (H >> 15u)) * 0x846ca68bu;
+    return float4(H >> 16u) / 65536.0;
+}
+
+void SketchWindow(uint Seed, float2 Local, float2 HalfSpan, float Amount,
+    inout float Distance, inout float Width, out float Pressure, out float3 Tint)
+{
+    float4 A = WindowMarks(Seed);
+    float4 B = WindowMarks(Seed ^ 0x68bc21ebu);
+    float Size = min(HalfSpan.x, HalfSpan.y);
+    float Strength = Amount * smoothstep(1.5, 5.0, Size);
+    float2 UV = saturate(Local * 0.5 + 0.5);
+    float2 T = UV.yx;
+    float2 Side = step(0, Local);
+    float2 K = lerp(A.xy, A.zw, Side);
+    float2 J = lerp(B.xy, B.zw, Side);
+
+    // Each of the four strokes has its own lean, broken slope and shallow bow.
+    // Bound displacement in render pixels so the original 4px tile apron fits.
+    float2 Bend = abs(T - (0.22 + 0.56 * K)) - 0.25;
+    float2 Offset = (J - 0.5) * 3.1 * (T - 0.5) + (K - 0.5) * (3.6 * Bend + 0.55);
+    float2 Catch = saturate(1 - abs(T - 0.18 - 0.61 * J) * (6 + 4 * K));
+    Offset += Catch * (K - 0.5) * 1.9;
+    float2 Sides = (1 - abs(Local)) * HalfSpan + 0.45 + Strength * clamp(Offset, -0.85, 1.25);
+    float Corner = min(Sides.x, Sides.y);
+    float Cut = saturate(1.6 - abs(Sides.x - Sides.y)) * saturate(0.9 - Corner);
+    Distance = Corner - Strength * Cut * (0.15 + 0.45 * B.w);
+
+    // Strong lintel and one upright. Let the opposite pen lift partway
+    // along the stroke. Preserve the original box's width and opacity controls.
+    float2 Strong = float2(abs(Side.x - step(0.5, A.w)), Side.y);
+    float2 Travel = lerp(T, 1 - T, step(0.5, K));
+    float2 End = lerp(0.42 + 0.53 * J, 1.03 + 0.12 * J, Strong);
+    float2 Release = 1 - smoothstep(End - 0.23, End, Travel);
+    float2 Pen = (0.12 + 0.88 * Release) * (0.70 + 0.30 * Strong);
+    float2 Radius = 0.53 + 0.42 * Release + 0.15 * (K - J) - 0.30 * abs(T - 0.38) + 0.24 * Catch;
+    float Horizontal = smoothstep(-0.5, 0.5, Sides.x - Sides.y);
+    Width *= lerp(1.0, lerp(Radius.x, Radius.y, Horizontal), Strength);
+    Pressure = lerp(1.0, lerp(Pen.x, Pen.y, Horizontal), Strength);
+
+    // Vary how far the lintel shadow and the jamb reach into the opening.
+    // Use broad tapered shapes. Only hint at a divider on some larger panes.
+    float X = A.w < 0.5 ? UV.x : 1 - UV.x;
+    float Y = 1 - UV.y;
+    float Cap = (0.10 + 0.25 * A.x) * (1 - 0.65 * X) + (B.z - 0.5) * 0.25 * (X - 0.5);
+    Cap -= 0.07 * saturate(1 - abs(X - B.x) * 9);
+    float Top = min((Cap - Y) * HalfSpan.y, (0.32 + B.y - X - 0.64 * Y) * HalfSpan.x);
+    float Jamb = min((0.06 + 0.19 * A.y - X - 0.18 * Y) * HalfSpan.x, (0.78 - B.x - Y) * HalfSpan.y);
+    float Shade = saturate(0.5 + 2 * max(Top, Jamb)) * (0.40 + B.w * 0.60);
+    float Detail = Strength * smoothstep(3.0, 8.0, Size);
+    float Length = 0.26 + 0.44 * B.x;
+    float Taper = 1 - smoothstep(0.05, Length, Y);
+    float Seam = (X - (0.26 + 0.47 * A.y) - 0.05 * Y) * 2 * HalfSpan.x;
+    float Divider = saturate(0.55 + Taper - abs(Seam)) * Taper * smoothstep(0.28, 0.68, B.z);
+    float Wash = max(Shade, Divider * 1.18);
+    Tint = (1 + Strength * (A.z - 0.5) * 0.38) * lerp(1.0.xxx, float3(0.32,0.43,0.64), Detail * Wash);
+}
+
 void ResolveToonWindow(int2 Pixel, float2 P, inout float3 Color, inout float4 Ink, inout uint Guide)
 {
     uint2 Tile = uint2(P) / TOON_BAR_TILE_SIZE;
@@ -109,7 +173,7 @@ void ResolveToonWindow(int2 Pixel, float2 P, inout float3 Color, inout float4 In
     uint Owner = uint(Region.x);
     float Tier = ToonTierWeights(Region.x).z * saturate(abs(Region.y));
     if (!Owner || Tier <= 0) return;
-    float2 Style = WindowStyles[2*(Owner-1)+1].xy;
+    float3 Style = WindowStyles[2*(Owner-1)+1].xyz;
     if (Style.y <= 0) return;
     float DeviceZ = BarDeviceZ(Pixel);
     if (DeviceZ <= 0) return;
@@ -122,16 +186,17 @@ void ResolveToonWindow(int2 Pixel, float2 P, inout float3 Color, inout float4 In
     {
         uint Id = WindowTiles[Slot];
         float4 O = WindowPlanes[4*Id], U = WindowPlanes[4*Id+1], V = WindowPlanes[4*Id+2];
-        float Z, Edge, Height;
-        if (!WindowHit(P,O,U,V,Z,Edge,Height) || Edge < -3.5) continue;
+        float Z, Edge;
+        float2 Local, HalfSpan;
+        if (!WindowHit(P,O,U,V,Z,Edge,Local,HalfSpan) || Edge < -3.5) continue;
         float Offset = U.w * (1 - Depth/Z) / V.w;
         // Admit the matched balcony's thin front shell at its actual height.
         // Reject the space between it and the glass, and all nearer objects.
         float Visible = 1 - smoothstep(19, 27, abs(Offset));
-        float3 Balcony = WindowPlanes[4*Id+3].xyz;
+        float4 Balcony = WindowPlanes[4*Id+3];
         if (Balcony.x > 0 && Visible < 1)
         {
-            float LocalZ = lerp(Balcony.z, Height, Depth/Z);
+            float LocalZ = lerp(Balcony.z, Local.y, Depth/Z);
             float Front = 1 - smoothstep(13, 17, abs(Offset - Balcony.x));
             if (LocalZ >= -1.3 && LocalZ <= Balcony.y + 0.12) Visible = max(Visible, Front);
         }
@@ -145,12 +210,18 @@ void ResolveToonWindow(int2 Pixel, float2 P, inout float3 Color, inout float4 In
         float Core = saturate(0.74 * Style.x);
         float Width = 1.48 * Core * 2.35 / (1 + 1.35 * Core);
         float Distance = Edge + 0.45;
+        float Pressure = 1;
+        float3 Tint = 1;
+        if (Style.z > 0)
+        {
+            SketchWindow(uint(Balcony.w), Local, HalfSpan, Style.z, Distance, Width, Pressure, Tint);
+        }
         float Coverage = saturate(Distance + 0.5 * Width + 0.5);
         float Blend = Tier * Visible * Support * Fade * Coverage;
         if (Blend <= Best) continue;
         Best = Blend;
-        Rim = min(Width, saturate(0.5 * Width + 0.5 - abs(Distance))) / max(Coverage, 1.e-5);
-        Fill = Source.rgb;
+        Rim = Pressure * min(Width, saturate(0.5 * Width + 0.5 - abs(Distance))) / max(Coverage, 1.e-5);
+        Fill = Source.rgb * Tint;
         // 0x4000..0x7fff is separate from registered rows and untagged detail.
         WindowGuide = Z < 65000 ? ((0x4000u | (uint(O.w) >> 10u)) << 16u) | f32tof16(Z) : 0;
     }

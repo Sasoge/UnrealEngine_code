@@ -5,6 +5,7 @@
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SplineMeshComponent.h"
 #include "Misc/ConfigCacheIni.h"
+#include "Misc/Crc.h"
 #include "ToonStructureLighting.h"
 #include "RenderGraphUtils.h"
 #include "SystemTextures.h"
@@ -248,12 +249,18 @@ namespace ToonVSMReceiver
             const FString Path = Binding.Mesh->GetPathName();
             if (const auto* Groups = Level.Windows.Find(Path))
             {
+                // A moving instance or an unrelated visibility change must not
+                // redraw the strokes. Avoid the PIE world prefix and view indices.
+                const AActor* Owner = Binding.Component->GetOwner();
+                const uint32 InstanceSeed = FCrc::StrCrc32(*Binding.Component->GetName(),
+                    Owner ? FCrc::StrCrc32(*Owner->GetName()) : 0u);
                 for (const FToonWindowPlane& G : *Groups)
                 {
                     Result.Windows.Add(FToonWindowPlane{Transform.TransformPosition(G.Center),
                         Transform.TransformVector(G.Along), Transform.TransformVector(G.Up),
                         Transform.TransformVector(G.Normal), G.Panes});
-                    WindowOwners.Add(Binding.Component->GetOwner());
+                    Result.Windows.Last().SketchSeed = FCrc::MemCrc32(&G.Center, sizeof(G.Center), InstanceSeed) & 0x00ffffffu;
+                    WindowOwners.Add(Owner);
                 }
             }
             const auto* Profile = Level.Profiles.Find(Path);

@@ -25,6 +25,8 @@ namespace
         TEXT("Far 1 only. 0: no pane grouping, 1: group distant windows, 2: preview accepted groups."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<float> CVarToonWindowPixels(TEXT("r.Toon.Structure.WindowPixels"), 16.f,
         TEXT("Projected pane size in render pixels at the midpoint of the grouping transition."), ECVF_RenderThreadSafe);
+    TAutoConsoleVariable<float> CVarToonWindowSketch(TEXT("r.Toon.Structure.WindowSketch"), 1.f,
+        TEXT("Far window hand-drawn edges and glass accents. 0: regular rectangles, 1: full effect."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonBarCoverage(TEXT("r.Toon.Structure.Coverage"), 1,
         TEXT("0: disable, 1: reconstruct subpixel bars, 2: preview accepted coverage."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<float> CVarToonBarWidth(TEXT("r.Toon.Structure.CoveragePixels"), 1.25f,
@@ -265,7 +267,7 @@ namespace
             // Convert the ray hit from the glass plane to the true balcony
             // height before deciding if that nearer surface belongs to it.
             Out.Planes.Emplace(G.Balcony.X, G.Balcony.Y,
-                float(FVector::DotProduct(ToView, G.Up) / G.Up.SizeSquared()), 0.f);
+                float(FVector::DotProduct(ToView, G.Up) / G.Up.SizeSquared()), float(G.SketchSeed));
             const int32 EndX = int32(FMath::Min(Hi.X, double(Size.X-1))) / CoverageTileSize;
             const int32 EndY = int32(FMath::Min(Hi.Y, double(Size.Y-1))) / CoverageTileSize;
             for (int32 Y = int32(FMath::Max(Lo.Y, 0.)) / CoverageTileSize; Y <= EndY; ++Y)
@@ -448,6 +450,7 @@ FScreenPassTextureSlice AddToonCoveragePass(FRDGBuilder& GraphBuilder, const FVi
     PS->WindowTiles = GraphBuilder.CreateSRV(GSystemTextures.GetDefaultStructuredBuffer(GraphBuilder, sizeof(uint32)));
     const int32 WindowMode = FMath::Clamp(CVarToonFarWindows.GetValueOnRenderThread(), 0, 2);
     const float WindowPixels = FMath::Clamp(CVarToonWindowPixels.GetValueOnRenderThread(), 4.f, 48.f);
+    const float WindowSketch = FMath::Clamp(CVarToonWindowSketch.GetValueOnRenderThread(), 0.f, 1.f);
     FWindowProjection Windows;
     if (WindowMode && Regions && EnvironmentMode == 1 && !WindowStyles.IsEmpty()
         && ProjectToonWindows(View, WindowPixels, Windows))
@@ -460,7 +463,7 @@ FScreenPassTextureSlice AddToonCoveragePass(FRDGBuilder& GraphBuilder, const FVi
             const bool Draw = Supported && Volume->bEnableOutline && Volume->bOutlineDiffuseBands;
             const auto Color = Draw ? Volume->OutlineColor : FLinearColor::Black;
             Styles.Emplace(Color.R, Color.G, Color.B, Draw ? Volume->OutlineOpacity : 0.f);
-            Styles.Emplace(Draw ? Volume->OutlineWidth * RenderScale : 0.f, Supported ? 1.f : 0.f, 0.f, 0.f);
+            Styles.Emplace(Draw ? Volume->OutlineWidth * RenderScale : 0.f, Supported ? 1.f : 0.f, WindowSketch, 0.f);
         }
         Common.WindowPlanes = GraphBuilder.CreateSRV(CreateStructuredBuffer(GraphBuilder, TEXT("Toon.WindowPlanes"), MakeConstArrayView(Windows.Planes)));
         const int32 Count = Windows.Planes.Num() / 4;
@@ -481,6 +484,7 @@ FScreenPassTextureSlice AddToonCoveragePass(FRDGBuilder& GraphBuilder, const FVi
     if (Ink && WindowMode && !WindowStyles.IsEmpty())
     {
         Ink->SettingsHash = HashCombineFast(Ink->SettingsHash, HashCombineFast(uint32(WindowMode), GetTypeHash(WindowPixels)));
+        Ink->SettingsHash = HashCombineFast(Ink->SettingsHash, GetTypeHash(WindowSketch));
     }
     FRDGBufferRef Samples = nullptr;
     if (bBars)

@@ -1,4 +1,4 @@
-"""Run on verify_row_lod_editor.py -ToonWindowTest output, optionally with the timing CSV."""
+"""Check -ToonWindowTest or -ToonWindowSketchTest captures, optionally with the timing CSV."""
 import sys
 from pathlib import Path
 
@@ -18,12 +18,32 @@ def inspect(folder):
         for moving in (False, True):
             for mode in '01':
                 sequence(folder, aa + ('pan' if moving else '') + mode, moving)
-    for pose in ('match', 'north', 'full', 'street'):
-        old, new, preview = [frame(folder, pose + str(i)) for i in range(3)]
+    sketch = (folder / 'match100-000.png').exists()
+    poses = ['match', 'north', 'full', 'street']
+    if sketch:
+        poses += ['ref', 'saved']
+    for pose in poses:
+        if sketch:
+            levels = (0, 50, 100) if pose == 'saved' else (0, 25, 50, 75, 100)
+            steps = [frame(folder, pose + str(i)) for i in levels]
+            if any(np.array_equal(a, b) for a, b in zip(steps, steps[1:])):
+                raise ValueError(f'Missing sketch step in {pose}')
+            old, new = steps[0], steps[-1]
+        else:
+            old, new, preview = [frame(folder, pose + str(i)) for i in range(3)]
+            if not np.any(np.abs(preview.astype(float) - new) > 50):
+                raise ValueError(f'Missing window diagnostic in {pose}')
         delta = np.abs(new.astype(float) - old)
-        if not (np.any(delta > 15) and np.any(np.abs(preview.astype(float) - new) > 50)):
+        if not np.any(delta > 15):
             raise ValueError(f'No window comparison in {pose}')
         if pose == 'match':
+            if sketch:
+                roi = np.s_[282:480, 488:555]
+                changed = delta[roi].mean()
+                repeat = np.abs(frame(folder, 'return')[roi].astype(float) - new[roi]).mean()
+                print('four windows MAE change/return', changed, repeat)
+                if changed < 1 or repeat >= changed * 0.5:
+                    raise ValueError('Window drawing changed after returning to the same pose')
             for box in (delta[500:770, :220], delta[300:735, 935:1200]):
                 print('foreground MAE', box.mean())
                 if box.mean() > 1:
