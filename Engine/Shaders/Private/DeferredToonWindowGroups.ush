@@ -98,6 +98,7 @@ StructuredBuffer<float4> WindowSamples;
 StructuredBuffer<float4> WindowStyles;
 uint WindowTilesX;
 uint WindowMode;
+float WindowGlassInk;
 
 // All marks are functions of the opening's local coordinates. Keep the
 // camera, temporal jitter, and the frame-local list index out of the seed.
@@ -132,9 +133,14 @@ float WindowCornerInk(float2 Sides, float2 Strong, float2 T, float2 K, float2 J,
     return max(Line.x, Line.y);
 }
 
+float WindowGlassStroke(float D, float Width)
+{
+    return min(Width, smoothstep(-0.5, 0.5, 0.5 * Width - abs(D)));
+}
+
 void SketchWindow(uint Seed, float2 Local, float2 HalfSpan, float Amount,
     inout float Distance, inout float Width, out float Pressure, out float3 Tint,
-    out float CornerInk, out float Strength)
+    out float CornerInk, out float Strength, out float GlassInk)
 {
     float4 A = WindowMarks(Seed);
     float4 B = WindowMarks(Seed ^ 0x68bc21ebu);
@@ -161,6 +167,7 @@ void SketchWindow(uint Seed, float2 Local, float2 HalfSpan, float Amount,
     // along the stroke. Preserve the original box's width and opacity controls.
     float2 Strong = float2(abs(Side.x - step(0.5, A.w)), Side.y);
     CornerInk = WindowCornerInk(Sides, Strong, T, K, J, A, B, Width);
+    const float GlassWidth = 0.72 * Width;
     float2 Travel = lerp(T, 1 - T, step(0.5, K));
     float2 End = lerp(0.42 + 0.53 * J, 1.03 + 0.12 * J, Strong);
     float2 Release = 1 - smoothstep(End - 0.23, End, Travel);
@@ -174,18 +181,43 @@ void SketchWindow(uint Seed, float2 Local, float2 HalfSpan, float Amount,
     // Use broad tapered shapes. Only hint at a divider on some larger panes.
     float X = A.w < 0.5 ? UV.x : 1 - UV.x;
     float Y = 1 - UV.y;
-    float Cap = (0.10 + 0.25 * A.x) * (1 - 0.65 * X) + (B.z - 0.5) * 0.25 * (X - 0.5);
-    Cap -= 0.07 * saturate(1 - abs(X - B.x) * 9);
-    float Top = min((Cap - Y) * HalfSpan.y, (0.32 + B.y - X - 0.64 * Y) * HalfSpan.x);
-    float Jamb = min((0.06 + 0.19 * A.y - X - 0.18 * Y) * HalfSpan.x, (0.78 - B.x - Y) * HalfSpan.y);
-    float Shade = saturate(0.5 + 2 * max(Top, Jamb)) * (0.40 + B.w * 0.60);
+    float CapHeight = 0.10 + 0.25 * A.x;
+    float Lean = (B.z - 0.5) * 0.25;
+    float Notch = saturate(1 - abs(X - B.x) * 9);
+    float Cap = CapHeight * (1 - 0.65 * X) + Lean * (X - 0.5) - 0.07 * Notch;
+    float2 Top = float2(Cap - Y, 0.32 + B.y - X - 0.64 * Y) * HalfSpan.yx;
+    float2 Jamb = float2(0.06 + 0.19 * A.y - X - 0.18 * Y, 0.78 - B.x - Y) * HalfSpan;
+    float ShadeDepth = 0.40 + B.w * 0.60;
+    float Shade = saturate(0.5 + 2 * max(min(Top.x, Top.y), min(Jamb.x, Jamb.y))) * ShadeDepth;
     float Detail = Strength * smoothstep(3.0, 8.0, Size);
     float Length = 0.26 + 0.44 * B.x;
     float Taper = 1 - smoothstep(0.05, Length, Y);
     float Seam = (X - (0.26 + 0.47 * A.y) - 0.05 * Y) * 2 * HalfSpan.x;
-    float Divider = saturate(0.55 + Taper - abs(Seam)) * Taper * smoothstep(0.28, 0.68, B.z);
-    float Wash = max(Shade, Divider * 1.18);
+    float DividerDepth = Taper * smoothstep(0.28, 0.68, B.z) * 1.18;
+    float Divider = saturate(0.55 + Taper - abs(Seam)) * DividerDepth;
+    float Wash = max(Shade, Divider);
     Tint = (1 + Strength * (A.z - 0.5) * 0.38) * lerp(1.0.xxx, float3(0.32,0.43,0.64), Detail * Wash);
+
+    // These shapes are created after the regular outline pass. Trace their
+    // shared level sets in pane space without screen taps or quad derivatives.
+    GlassInk = 0;
+    if (WindowGlassInk > 0 && Detail > 0 && GlassWidth > 0 && Distance > 0)
+    {
+        // Convert the half-spans to approximate perpendicular pixel distances.
+        // Union the two shadows before stroking, to avoid an internal seam.
+        float CapSlope = Lean - 0.65 * CapHeight + (Notch > 0 ? 0.63 * sign(X - B.x) : 0);
+        float2 Aspect = HalfSpan / HalfSpan.yx;
+        float3 Slopes = float3(CapSlope * Aspect.y, 0.64 * Aspect.x, 0.18 * Aspect.x);
+        float3 Normalizer = 2 * rsqrt(1 + Slopes * Slopes);
+        float ShadeD = max(min(Top.x * Normalizer.x, Top.y * Normalizer.y),
+                           min(Jamb.x * Normalizer.z, 2 * Jamb.y));
+        // The divider fades into a single tapered mark. Each shape hides the
+        // other's boundary wherever its wash is darker (same max as the fill).
+        float DividerD = 0.05 + Taper - abs(Seam);
+        float ShadowLine = WindowGlassStroke(ShadeD, GlassWidth) * smoothstep(0, 0.55, ShadeDepth - Divider);
+        float DividerLine = WindowGlassStroke(DividerD, GlassWidth * 0.85) * smoothstep(0, 0.85, DividerDepth - Shade);
+        GlassInk = WindowGlassInk * Detail * smoothstep(0.25, 1.5, Distance) * max(ShadowLine, DividerLine);
+    }
 }
 
 void ResolveToonWindow(int2 Pixel, float2 P, inout float3 Color, inout float4 Ink, inout uint Guide)
@@ -237,10 +269,10 @@ void ResolveToonWindow(int2 Pixel, float2 P, inout float3 Color, inout float4 In
         float Distance = Edge + 0.45;
         float Pressure = 1;
         float3 Tint = 1;
-        float CornerInk = 0, Strength = 0;
+        float CornerInk = 0, Strength = 0, GlassInk = 0;
         if (Style.z > 0)
         {
-            SketchWindow(uint(Balcony.w), Local, HalfSpan, Style.z, Distance, Width, Pressure, Tint, CornerInk, Strength);
+            SketchWindow(uint(Balcony.w), Local, HalfSpan, Style.z, Distance, Width, Pressure, Tint, CornerInk, Strength, GlassInk);
         }
         // Keep the glass footprint independent of line sparsity. The original
         // far mask straddles the pane, so remove its exterior half as well.
@@ -253,6 +285,7 @@ void ResolveToonWindow(int2 Pixel, float2 P, inout float3 Color, inout float4 In
         Best = Blend;
         float OriginalInk = Pressure * min(Width, saturate(0.5 * Width + 0.5 - abs(Distance)));
         Rim = lerp(OriginalInk, min(CornerInk, Coverage), Sparse) / max(Coverage, 1.e-5);
+        Rim = max(Rim, GlassInk);
         Fill = Source.rgb * Tint;
         // 0x4000..0x7fff is separate from registered rows and untagged detail.
         WindowGuide = Z < 65000 ? ((0x4000u | (uint(O.w) >> 10u)) << 16u) | f32tof16(Z) : 0;

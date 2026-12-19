@@ -1,4 +1,4 @@
-"""Check -ToonWindowTest, -ToonWindowSketchTest or -ToonWindowInkTest captures and optional GPU times."""
+"""Check the window grouping, sketch, frame ink or glass ink captures and optional GPU times."""
 import sys
 from pathlib import Path
 
@@ -11,6 +11,33 @@ def accepted(image):
     # Restrict to the four balcony openings. The sky has a similar hue.
     b, g, r = image[282:480, 488:555].astype(np.float32).transpose(2, 0, 1)
     return np.count_nonzero((g > 160) & (g - b > 8) & (g - r > 80))
+
+
+def check_sketch_off(folder, prefix):
+    roi = np.s_[282:480, 488:555]
+    square = [frame(folder, prefix + mode)[roi].astype(float) for mode in '01']
+    drift = np.abs(square[0] - square[1]).mean()
+    print('sketch off MAE', drift)
+    if drift > 1.0:
+        raise ValueError('Sketch ink affected the regular window mode')
+
+
+def check_glass_ink(folder):
+    # These rectangles are inset from the rims in the backlit match camera.
+    # Check each pane separately. A darkened frame alone must not pass.
+    for aa in ('tsr', 'taa'):
+        old, new = (frame(folder, aa + mode).mean(axis=2) for mode in '01')
+        delta = old - new
+        counts = [int((delta[y+3:y+32, 492:550] > 12).sum()) for y in (287, 338, 388, 439)]
+        print(aa, 'darkened glass pixels by window', counts)
+        if min(counts) < 10:
+            raise ValueError(f'Missing interior shade ink in {aa}')
+        # The lower, flat glass should retain its fill color.
+        flat = np.stack([delta[y+23:y+30, 505:538] for y in (287, 338, 388, 439)])
+        print(aa, 'flat glass MAE', np.abs(flat).mean())
+        if np.abs(flat).mean() > 1.0:
+            raise ValueError(f'Glass ink changed the flat fill in {aa}')
+    check_sketch_off(folder, 'glassSquare')
 
 
 def check_window_ink(folder):
@@ -30,11 +57,7 @@ def check_window_ink(folder):
     print('strong dark pixels by window', dark)
     if not all(0 < new < old for old, new in zip(*dark)):
         raise ValueError('Expected a visible but reduced rim at each opening')
-    square = [frame(folder, 'square' + mode)[roi].astype(float) for mode in '01']
-    drift = np.abs(square[0] - square[1]).mean()
-    print('sketch off MAE', drift)
-    if drift > 1.0:
-        raise ValueError('Sparsity affected the regular window mode')
+    check_sketch_off(folder, 'square')
 
 
 def inspect(folder):
@@ -43,7 +66,9 @@ def inspect(folder):
             for mode in '01':
                 sequence(folder, aa + ('pan' if moving else '') + mode, moving)
     sketch = (folder / 'match100-000.png').exists()
-    if (folder / 'square0-000.png').exists():
+    if (folder / 'glassSquare0-000.png').exists():
+        check_glass_ink(folder)
+    elif (folder / 'square0-000.png').exists():
         check_window_ink(folder)
     poses = ['match', 'north', 'full', 'street']
     if sketch:

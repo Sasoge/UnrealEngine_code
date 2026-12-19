@@ -12,6 +12,8 @@ With -ToonWindowSketchTest, compare regular and hand-drawn windows. Also
 capture the reference sun in PIE only, leaving the saved level untouched.
 With -ToonWindowInkTest, hold the sketch shape and glass accents fixed and
 compare the original rim to selective strokes. Also check the sketch-off path.
+With -ToonWindowGlassTest, keep the selective rim and compare just the ink
+inside the glass. Other far tests keep that ink off for reproducibility.
 """
 from pathlib import Path
 import struct
@@ -32,10 +34,12 @@ busy = False
 
 
 def run():
-    ink_test = '-toonwindowinktest' in u.SystemLibrary.get_command_line().lower().split()
-    sketch_test = ink_test or '-toonwindowsketchtest' in u.SystemLibrary.get_command_line().lower().split()
-    window_test = sketch_test or '-toonwindowtest' in u.SystemLibrary.get_command_line().lower().split()
-    far_test = window_test or '-toonfarstructuretest' in u.SystemLibrary.get_command_line().lower().split()
+    flags = u.SystemLibrary.get_command_line().lower().split()
+    glass_test = '-toonwindowglasstest' in flags
+    ink_test = glass_test or '-toonwindowinktest' in flags
+    sketch_test = ink_test or '-toonwindowsketchtest' in flags
+    window_test = sketch_test or '-toonwindowtest' in flags
+    far_test = window_test or '-toonfarstructuretest' in flags
     width, height = (1280, 800) if far_test else (1270, 1066)
     while True:
         worlds = u.EditorLevelLibrary.get_pie_worlds(False)
@@ -108,10 +112,13 @@ def run():
         setting = 'r.Toon.Structure.FarWindows' if window_test else 'r.Toon.Structure.Far'
         if sketch_test:
             setting = 'r.Toon.Structure.WindowInkSparsity' if ink_test else 'r.Toon.Structure.WindowSketch'
+        if glass_test:
+            setting = 'r.Toon.Structure.WindowGlassInk'
         cmd('r.Toon.Structure.Far 1')
         cmd('r.Toon.Structure.FarWindows 1' if sketch_test else 'r.Toon.Structure.FarWindows 0')
         cmd('r.Toon.Structure.WindowSketch 1' if ink_test else 'r.Toon.Structure.WindowSketch 0')
-        cmd('r.Toon.Structure.WindowInkSparsity 0')
+        cmd('r.Toon.Structure.WindowInkSparsity 1' if glass_test else 'r.Toon.Structure.WindowInkSparsity 0')
+        cmd('r.Toon.Structure.WindowGlassInk 0')
         cmd('r.Toon.Structure.WindowPixels 16')
 
         def street(i=0):
@@ -140,7 +147,6 @@ def run():
             street()
             cmd('r.VSync 0')
             cmd('t.MaxFPS 0')
-            cmd('r.GPUStatsEnabled 1')
             yield from wait(300)
             cmd(f'CSVProfile STARTFILE={out.name}_csv')
             cmd('CSVProfile FRAMES=2060')
@@ -187,7 +193,7 @@ def run():
                     cmd('r.Toon.Structure.WindowSketch 0')
                     for value in (0, 1):
                         cmd(f'{setting} {value}')
-                        yield from record('square' + str(value), 1)
+                        yield from record(('glassSquare' if glass_test else 'square') + str(value), 1)
                     cmd('r.Toon.Structure.WindowSketch 1')
                 cmd('r.Toon.Structure.FarWindows 2')
             # Preview paints accepted pixels green. It must never reach the

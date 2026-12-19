@@ -29,6 +29,8 @@ namespace
         TEXT("Far window hand-drawn edges and glass accents. 0: regular rectangles, 1: full effect."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<float> CVarToonWindowInkSparsity(TEXT("r.Toon.Structure.WindowInkSparsity"), 1.f,
         TEXT("Sketched far windows only. 0: original rims, 1: selective tapered strokes. Keeps the glass accents."), ECVF_RenderThreadSafe);
+    TAutoConsoleVariable<float> CVarToonWindowGlassInk(TEXT("r.Toon.Structure.WindowGlassInk"), 1.f,
+        TEXT("Ink on the interior shade and divider of sketched far windows (0-1). Independent of frame sparsity."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonBarCoverage(TEXT("r.Toon.Structure.Coverage"), 1,
         TEXT("0: disable, 1: reconstruct subpixel bars, 2: preview accepted coverage."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<float> CVarToonBarWidth(TEXT("r.Toon.Structure.CoveragePixels"), 1.25f,
@@ -371,6 +373,7 @@ namespace
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, WindowScene)
             SHADER_PARAMETER(uint32, WindowTilesX)
             SHADER_PARAMETER(uint32, WindowMode)
+            SHADER_PARAMETER(float, WindowGlassInk)
             RENDER_TARGET_BINDING_SLOTS()
         END_SHADER_PARAMETER_STRUCT()
     };
@@ -447,6 +450,7 @@ FScreenPassTextureSlice AddToonCoveragePass(FRDGBuilder& GraphBuilder, const FVi
     }
     auto* PS = GraphBuilder.AllocParameters<FToonBarCoveragePS::FParameters>();
     PS->WindowMode = 0;
+    PS->WindowGlassInk = FMath::Clamp(CVarToonWindowGlassInk.GetValueOnRenderThread(), 0.f, 1.f);
     PS->WindowTilesX = 0;
     PS->WindowSamples = EmptySRV;
     PS->WindowStyles = EmptySRV;
@@ -493,6 +497,7 @@ FScreenPassTextureSlice AddToonCoveragePass(FRDGBuilder& GraphBuilder, const FVi
         Ink->SettingsHash = HashCombineFast(Ink->SettingsHash, HashCombineFast(uint32(WindowMode), GetTypeHash(WindowPixels)));
         Ink->SettingsHash = HashCombineFast(Ink->SettingsHash, GetTypeHash(WindowSketch));
         Ink->SettingsHash = HashCombineFast(Ink->SettingsHash, GetTypeHash(WindowInkSparsity));
+        Ink->SettingsHash = HashCombineFast(Ink->SettingsHash, GetTypeHash(PS->WindowGlassInk));
     }
     FRDGBufferRef Samples = nullptr;
     if (bBars)
