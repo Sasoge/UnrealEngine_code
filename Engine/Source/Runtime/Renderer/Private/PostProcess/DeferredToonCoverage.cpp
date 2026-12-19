@@ -1,5 +1,6 @@
 #include "PostProcess/DeferredToonCoverage.h"
 #include "PostProcess/DeferredToonOutline.h"
+#include "ToonCoverageDefinitions.h"
 #include "VirtualShadowMaps/ToonStructureLighting.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "GlobalRenderResources.h"
@@ -21,7 +22,7 @@ namespace
         TEXT("Render-pixel spacing at the center of the transition to a continuous railing."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<float> CVarToonRowHeight(TEXT("r.Toon.Structure.RowHeightPixels"), 2.f,
         TEXT("Render-pixel height at the center of the transition to one contour."), ECVF_RenderThreadSafe);
-    constexpr int32 CoverageTileSize = 8;
+    constexpr int32 CoverageTileSize = TOON_BAR_TILE_SIZE;
     constexpr int32 MaxCoverageReferences = 1 << 20;
 }
 
@@ -57,9 +58,11 @@ void ProjectToonCoverage(const FViewInfo& View, FToonStructureView& Entry,
         Links += (H.X - L.X + 1) * (H.Y - L.Y + 1);
         if (Links > MaxCoverageReferences) { return false; }
         for (int32 Y = L.Y; Y <= H.Y; ++Y)
-        for (int32 X = L.X; X <= H.X; ++X)
         {
-            Bins[Y * Tiles.X + X].Add(Id);
+            for (int32 X = L.X; X <= H.X; ++X)
+            {
+                Bins[Y * Tiles.X + X].Add(Id);
+            }
         }
         return true;
     };
@@ -82,10 +85,15 @@ void ProjectToonCoverage(const FViewInfo& View, FToonStructureView& Entry,
         const FVector Run(U.X, U.Y, U.Z);
         const FVector4 DU = VP.TransformVector(Run * Section[Row].X);
         const FVector4 DV = VP.TransformVector(FVector(V.X, V.Y, V.Z) * Section[Row].Y);
+        auto ProjectedRadius = [&](const FVector4& C, const FVector2D& Center, const FVector2D& Normal)
+        {
+            return FMath::Abs(FVector2D::DotProduct(Project(C + DU) - Center, Normal))
+                + FMath::Abs(FVector2D::DotProduct(Project(C + DV) - Center, Normal));
+        };
         const FVector4 Start = VP.TransformPosition(FVector(First.X, First.Y, First.Z));
         const FVector4 Step = VP.TransformVector(Run * Axis.Size());
         const FVector4 EndOffset = VP.TransformVector(HalfAxis);
-        const uint32 Begin = P.Segments.Num() / 3;
+        const uint32 Begin = P.Segments.Num() / TOON_BAR_SEGMENT_STRIDE;
         const FVector4 Last = Start + Step * double(First.W - 1);
         bool bPatch = P.RowMode && First.W >= 3 && FMath::Min(Start.W, Last.W) >
             FMath::Abs(EndOffset.W) + FMath::Abs(DU.W) + FMath::Abs(DV.W) + 1.;
@@ -106,15 +114,19 @@ void ProjectToonCoverage(const FViewInfo& View, FToonStructureView& Entry,
                 const FVector2D N = FVector2D(Y.Y, -Y.X).GetSafeNormal();
                 MinHeight = FMath::Min(MinHeight, Y.Size());
                 MinPitch = FMath::Min(MinPitch, FMath::Abs(FVector2D::DotProduct(X, N)));
-                MinWidth = FMath::Min(MinWidth, 2. * (FMath::Abs(FVector2D::DotProduct(Project(C + DU) - Q, N))
-                    + FMath::Abs(FVector2D::DotProduct(Project(C + DV) - Q, N))));
+                MinWidth = FMath::Min(MinWidth, 2. * ProjectedRadius(C, Q, N));
             }
             bPatch = PatchHi.X >= 0 && PatchHi.Y >= 0 && PatchLo.X < Size.X && PatchLo.Y < Size.Y
                 && MinWidth < P.MaxWidth && (MinPitch < 1.4 * P.RowThresholds.X || MinHeight < 1.4 * P.RowThresholds.Y);
         }
-        // A compact identity for rejecting stale row colors after a rescan.
-        const FVector World = FVector(First.X, First.Y, First.Z) - View.ViewMatrices.GetPreViewTranslation();
-        const uint32 Key = HashCombineFast(GetTypeHash(FIntVector(FMath::RoundToInt(World.X), FMath::RoundToInt(World.Y), FMath::RoundToInt(World.Z))), GetTypeHash(A)) & 0x00ffffffu;
+        // Zero means no row history. Only patch candidates need a rescan key.
+        float HistoryKey = 0.f;
+        if (bPatch)
+        {
+            const FVector World = FVector(First.X, First.Y, First.Z) - View.ViewMatrices.GetPreViewTranslation();
+            const FIntVector Cell(FMath::RoundToInt(World.X), FMath::RoundToInt(World.Y), FMath::RoundToInt(World.Z));
+            HistoryKey = float((HashCombineFast(GetTypeHash(Cell), GetTypeHash(A)) & 0x00ffffffu) + 1u);
+        }
         for (int32 I = 0; I < int32(First.W); ++I)
         {
             const FVector4 Mid = Start + Step * double(I);
@@ -127,27 +139,23 @@ void ProjectToonCoverage(const FViewInfo& View, FToonStructureView& Entry,
             const bool bIndividual = (E-B).SizeSquared() >= 4;
             if (!bIndividual && !bPatch) { continue; }
             const FVector2D N = FVector2D(B.Y-E.Y, E.X-B.X).GetSafeNormal();
-            auto Radius = [&](const FVector4& C, const FVector2D& Center)
-            {
-                return FMath::Abs(FVector2D::DotProduct(Project(C + DU) - Center, N))
-                    + FMath::Abs(FVector2D::DotProduct(Project(C + DV) - Center, N));
-            };
-            const double R0 = Radius(C0, B), R1 = Radius(C1, E);
+            const double R0 = ProjectedRadius(C0, B, N), R1 = ProjectedRadius(C1, E, N);
             if (2 * FMath::Min(R0, R1) >= P.MaxWidth) { continue; }
-            const uint32 Id = P.Segments.Num() / 3;
+            const uint32 Id = P.Segments.Num() / TOON_BAR_SEGMENT_STRIDE;
             P.Segments.Emplace(B.X, B.Y, E.X, E.Y);
             P.Segments.Emplace(1. / C0.W, 1. / C1.W, R0, R1);
-            P.Segments.Emplace(float(Row), float(P.Runs.Num()), U.W + V.W, bPatch ? float(Key + 1u) : 0.f);
+            // Keep the fourth lane for the patch history key. The old visible-run index is unused.
+            P.Segments.Emplace(float(Row), 0.f, U.W + V.W, HistoryKey);
             if (bIndividual && !Bin(Lo, Hi, Id)) { return; }
         }
-        const uint32 End = P.Segments.Num() / 3;
+        const uint32 End = P.Segments.Num() / TOON_BAR_SEGMENT_STRIDE;
         if (End > Begin)
         {
             P.Runs.Emplace(Begin, End);
             if (bPatch)
             {
                 // Add the row after its rods so the PS can crossfade the two estimates.
-                if (!Bin(PatchLo, PatchHi, 0x80000000u | uint32(P.Patches.Num()))) { return; }
+                if (!Bin(PatchLo, PatchHi, TOON_BAR_PATCH_BIT | uint32(P.Patches.Num()))) { return; }
                 P.Patches.Emplace(FVector3f(Origin), First.W);
                 P.Patches.Emplace(FVector3f(Along), Section[Row].X / Axis.Size());
                 P.Patches.Emplace(FVector3f(Up), Section[Row].Y);
@@ -257,18 +265,19 @@ FScreenPassTextureSlice AddToonCoveragePass(FRDGBuilder& GraphBuilder, const FVi
     CS->Inputs = Common;
     CS->BarRuns = GraphBuilder.CreateSRV(CreateStructuredBuffer(GraphBuilder, TEXT("Toon.BarRuns"), MakeConstArrayView(Data.Runs)));
     const bool bRows = !Data.Patches.IsEmpty();
+    const bool bWriteGuide = Ink && Data.Mode == 1;
     const uint32 NumRows = Entry->Receivers.ToonVSMRowCount;
-    if (Ink && Data.Mode == 1)
+    if (bWriteGuide)
     {
         Ink->SettingsHash = HashCombineFast(Ink->SettingsHash, GetTypeHash(Data.MaxWidth));
         Ink->SettingsHash = HashCombineFast(Ink->SettingsHash, GetTypeHash(bInk));
         Ink->SettingsHash = HashCombineFast(Ink->SettingsHash, GetTypeHash(Data.RowThresholds));
         Ink->SettingsHash = HashCombineFast(Ink->SettingsHash, Data.RowMode);
     }
-    const auto* Prev = bRows && Ink && Data.Mode == 1 && !View.bCameraCut && !View.bPrevTransformsReset
+    const auto* Prev = bRows && bWriteGuide && !View.bCameraCut && !View.bPrevTransformsReset
         ? View.PrevViewInfo.ToonBarHistory.Get() : nullptr;
     const auto EmptyBuffer = GSystemTextures.GetDefaultStructuredBuffer(GraphBuilder, sizeof(FVector4f));
-    const uint32 SampleCount = NumRows * 6u;
+    const uint32 SampleCount = NumRows * TOON_BAR_SAMPLE_STRIDE;
     CS->HasPreviousRows = Prev && Prev->Frame + 1 == View.Family->FrameNumber && Prev->Settings == Ink->SettingsHash
         && Prev->GuideRect == View.ViewRect && Prev->Rows && Prev->Rows->Desc.NumElements == SampleCount;
     CS->PreviousRows = GraphBuilder.CreateSRV(CS->HasPreviousRows ? GraphBuilder.RegisterExternalBuffer(Prev->Rows) : EmptyBuffer);
@@ -301,7 +310,7 @@ FScreenPassTextureSlice AddToonCoveragePass(FRDGBuilder& GraphBuilder, const FVi
         FClearValueBinding::None, TexCreate_RenderTargetable | TexCreate_ShaderResource);
     FRDGTextureRef Guide = GraphBuilder.CreateTexture(GuideDesc, TEXT("Toon.BarGuide"));
     PS->RenderTargets[bInk ? 2 : 1] = FRenderTargetBinding(Guide, ERenderTargetLoadAction::ENoAction);
-    if (Ink && Data.Mode == 1)
+    if (bWriteGuide)
     {
         Ink->BarGuide = Guide;
         Ink->RowSamples = bRows ? Samples : nullptr;
@@ -310,6 +319,6 @@ FScreenPassTextureSlice AddToonCoveragePass(FRDGBuilder& GraphBuilder, const FVi
     Permutation.Set<FToonBarCoveragePS::FInk>(bInk);
     TShaderMapRef<FToonBarCoveragePS> Shader(View.ShaderMap, Permutation);
     const FScreenPassTextureViewport Viewport(Input);
-    AddDrawScreenPass(GraphBuilder, RDG_EVENT_NAME("Toon Bar Coverage %d", Data.Segments.Num() / 3), View, Viewport, Viewport, Shader, PS);
+    AddDrawScreenPass(GraphBuilder, RDG_EVENT_NAME("Toon Bar Coverage %d", Data.Segments.Num() / TOON_BAR_SEGMENT_STRIDE), View, Viewport, Viewport, Shader, PS);
     return FScreenPassTextureSlice::CreateFromScreenPassTexture(GraphBuilder, FScreenPassTexture(Output));
 }

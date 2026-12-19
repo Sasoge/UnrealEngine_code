@@ -46,18 +46,13 @@ def run():
         for _ in range(n):
             yield
 
-    def shot(label, i):
-        path = out / f'{label}-{i:03}.png'
-        for attempt in range(3):
-            cmd(f'Shot filename="{path.as_posix()}" -nosuffix')
+    def shot(path):
+        cmd(f'Shot filename="{path.as_posix()}" -nosuffix')
+        yield
+        while not path.exists():
             yield
-            while not path.exists():
-                yield
-            if struct.unpack('>II', path.read_bytes()[16:24]) == (1270, 1066):
-                return
-            # PIE may direct a startup request to the editor viewport.
-            path.rename(out / f'discard-{label}-{i}-{attempt}.png')
-        raise RuntimeError(f'Unexpected capture size for {path}')
+        with path.open('rb') as png:
+            return struct.unpack_from('>II', png.read(24), 16)
 
     for c in ['Toon.Test.ViewportSize 1270 1066', 'r.AntiAliasingMethod 4', 'r.ScreenPercentage 67',
               'ShowFlag.MotionBlur 0', 't.IdleWhenNotForeground 0', 'r.Toon.Structure.Coverage 1',
@@ -70,6 +65,19 @@ def run():
 
     move(0)
     yield from wait(140)
+    # After a cold load the editor viewport can intercept several Shot requests.
+    # Let it settle before measuring consecutive frames, especially during pans.
+    probes = out / 'viewport-check'
+    probes.mkdir()
+    ready = 0
+    for attempt in range(24):
+        size = yield from shot(probes / f'{attempt:02}.png')
+        ready = ready + 1 if size == (1270, 1066) else 0
+        if ready == 3:
+            break
+    else:
+        raise RuntimeError(f'PIE viewport did not settle, last capture size {size}')
+
     for label, mode, aa in [('stop0', 0, 4), ('stop1', 1, 4), ('pan0', 0, 4), ('pan1', 1, 4),
                             ('tiers', 2, 4), ('off', 0, 2), ('on', 1, 2)]:
         cmd('r.AntiAliasingMethod ' + str(aa))
@@ -80,7 +88,10 @@ def run():
         for i in range(48 if label.startswith('pan') else 1 if mode == 2 else 32):
             if label.startswith('pan'):
                 move(i)
-            yield from shot(label, i)
+            path = out / f'{label}-{i:03}.png'
+            size = yield from shot(path)
+            if size != (1270, 1066):
+                raise RuntimeError(f'Unexpected capture size {size} for {path}')
     cmd('r.AntiAliasingMethod 4')
     cmd('r.Toon.Structure.RowLOD 1')
     cmd('Toon.Test.ViewportSize 0 0')
