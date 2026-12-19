@@ -1,4 +1,4 @@
-"""Check the window grouping, sketch, frame ink or glass ink captures and optional GPU times."""
+"""Check the window grouping, sketch, frame ink, glass ink or far color captures and optional GPU times."""
 import sys
 from pathlib import Path
 
@@ -20,6 +20,30 @@ def check_sketch_off(folder, prefix):
     print('sketch off MAE', drift)
     if drift > 1.0:
         raise ValueError('Sketch ink affected the regular window mode')
+
+
+def check_window_contours(folder):
+    # At the backlit camera, each sill must be darker than the glass above
+    # AND the wall below. A simple color step without a stroke cannot pass.
+    image = frame(folder, 'match100').mean(axis=2)
+    columns = []
+    for y in (287, 338, 388, 439):
+        inside = image[y+23:y+29, 493:548].mean(axis=0)
+        outside = image[y+41:y+45, 493:548].mean(axis=0)
+        sill = image[y+31:y+40, 493:548].min(axis=0)
+        columns.append(int((np.minimum(inside, outside) - sill > 10).sum()))
+    print('sill columns with visible ink out of 55', columns)
+    if min(columns) < 44:
+        raise ValueError('Missing continuous glass / wall contour')
+    # The same street with grouping disabled exercises the ordinary far
+    # contour shader. Check the doorway and the roof return, away from glass.
+    a, b = [frame(folder, 'ungrouped' + mode).mean(axis=2) for mode in '01']
+    delta = a - b
+    lower = np.count_nonzero(delta[482:538, 380:630] > 12)
+    upper = np.count_nonzero(delta[245:339, 557:663] > 12)
+    print('additional ungrouped ink pixels, lower/upper facade', lower, upper)
+    if min(lower, upper) < 8:
+        raise ValueError('Missing non-window far color contours')
 
 
 def check_glass_ink(folder):
@@ -66,7 +90,9 @@ def inspect(folder):
             for mode in '01':
                 sequence(folder, aa + ('pan' if moving else '') + mode, moving)
     sketch = (folder / 'match100-000.png').exists()
-    if (folder / 'glassSquare0-000.png').exists():
+    if (folder / 'ungrouped0-000.png').exists():
+        check_window_contours(folder)
+    elif (folder / 'glassSquare0-000.png').exists():
         check_glass_ink(folder)
     elif (folder / 'square0-000.png').exists():
         check_window_ink(folder)

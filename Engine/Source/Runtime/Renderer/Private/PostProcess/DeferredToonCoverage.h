@@ -9,6 +9,7 @@ class FSceneTextureUniformParameters;
 class FDeferredToonVolumeSceneProxy;
 
 FVector2f GetToonEnvironmentSettings();
+float GetToonFarColorInk();
 uint32 GetToonFarStructureMode(const FViewInfo& View);
 
 struct FToonCoverageProjection

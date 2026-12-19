@@ -48,6 +48,7 @@ public:
         SHADER_PARAMETER(uint32, HasTierSelection)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, FarImportanceTexture)
         SHADER_PARAMETER(FVector2f, FarInkSettings)
+        SHADER_PARAMETER(float, FarColorInk)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, OutlineMaskTexture)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, OutlineLayersTexture)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, OutlineTextureAndReflection)
@@ -221,6 +222,8 @@ FScreenPassTextureSlice AddDeferredToonOutlinePasses(
     const uint32 bOutlineMaterialClusters = CVarOutlineMaterialClusters.GetValueOnRenderThread() != 0;
     SettingsHash = HashCombineFast(SettingsHash, bOutlineMaterialClusters);
     SettingsHash = FCrc::MemCrc32(Styles.GetData(), Styles.Num() * sizeof(FVector4f), SettingsHash);
+    const float FarColorInk = FarImportance ? GetToonFarColorInk() : 0.f;
+    if (FarImportance) { SettingsHash = HashCombineFast(SettingsHash, GetTypeHash(FarColorInk)); }
     const float TemporalWeight = FMath::Clamp(CVarOutlineHistoryWeight.GetValueOnRenderThread(), 0.0f, 0.85f);
     bTemporal &= TemporalWeight > 0 && View.ViewState && !View.bIsSceneCapture && !View.bStatePrevViewInfoIsReadOnly;
     const auto* History = bTemporal ? View.PrevViewInfo.DeferredToonOutlineHistory.Get() : nullptr;
@@ -267,6 +270,7 @@ FScreenPassTextureSlice AddDeferredToonOutlinePasses(
         P->HasTierSelection = TierSelection != nullptr;
         P->FarImportanceTexture = FarImportance ? FarImportance : Black;
         P->FarInkSettings = FarImportance ? GetToonEnvironmentSettings() : FVector2f::ZeroVector;
+        P->FarColorInk = FarColorInk;
         P->OutlineMaskTexture = Stage == 0 ? Black : (Stage == 1 || DebugView == 65u ? Mask : StableMask);
         P->OutlineLayersTexture = Layers ? Layers : Black;
         P->OutlineTextureAndReflection = TextureAndReflection ? TextureAndReflection : Black;

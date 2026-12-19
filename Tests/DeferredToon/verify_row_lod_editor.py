@@ -14,6 +14,8 @@ With -ToonWindowInkTest, hold the sketch shape and glass accents fixed and
 compare the original rim to selective strokes. Also check the sketch-off path.
 With -ToonWindowGlassTest, keep the selective rim and compare just the ink
 inside the glass. Other far tests keep that ink off for reproducibility.
+With -ToonFarColorTest, leave glass ink on and vary FarColorInk. Repeat
+without grouped windows to test the color detector on its own.
 """
 from pathlib import Path
 import struct
@@ -35,7 +37,8 @@ busy = False
 
 def run():
     flags = u.SystemLibrary.get_command_line().lower().split()
-    glass_test = '-toonwindowglasstest' in flags
+    color_test = '-toonfarcolortest' in flags
+    glass_test = color_test or '-toonwindowglasstest' in flags
     ink_test = glass_test or '-toonwindowinktest' in flags
     sketch_test = ink_test or '-toonwindowsketchtest' in flags
     window_test = sketch_test or '-toonwindowtest' in flags
@@ -114,11 +117,14 @@ def run():
             setting = 'r.Toon.Structure.WindowInkSparsity' if ink_test else 'r.Toon.Structure.WindowSketch'
         if glass_test:
             setting = 'r.Toon.Structure.WindowGlassInk'
+        if color_test:
+            setting = 'r.Toon.Structure.FarColorInk'
         cmd('r.Toon.Structure.Far 1')
         cmd('r.Toon.Structure.FarWindows 1' if sketch_test else 'r.Toon.Structure.FarWindows 0')
         cmd('r.Toon.Structure.WindowSketch 1' if ink_test else 'r.Toon.Structure.WindowSketch 0')
         cmd('r.Toon.Structure.WindowInkSparsity 1' if glass_test else 'r.Toon.Structure.WindowInkSparsity 0')
-        cmd('r.Toon.Structure.WindowGlassInk 0')
+        cmd('r.Toon.Structure.WindowGlassInk 1' if color_test else 'r.Toon.Structure.WindowGlassInk 0')
+        cmd('r.Toon.Structure.FarColorInk 0')
         cmd('r.Toon.Structure.WindowPixels 16')
 
         def street(i=0):
@@ -189,7 +195,12 @@ def run():
                 yield from record('match2', 1)
                 cmd('r.Toon.Structure.FarWindows 1')
                 yield from record('return', 1)
-                if ink_test:
+                if color_test:
+                    cmd('r.Toon.Structure.FarWindows 0')
+                    for value in (0, 1):
+                        cmd(f'{setting} {value}')
+                        yield from record('ungrouped' + str(value), 1)
+                elif ink_test:
                     cmd('r.Toon.Structure.WindowSketch 0')
                     for value in (0, 1):
                         cmd(f'{setting} {value}')

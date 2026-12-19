@@ -10,6 +10,7 @@ Texture2D TierSelection;
 uint HasTierSelection;
 Texture2D FarImportanceTexture;
 float2 FarInkSettings;
+float FarColorInk;
 Texture2D OutlineFeaturesTexture;
 Texture2D OutlineMaskTexture;
 Texture2D OutlineLayersTexture;
@@ -214,6 +215,24 @@ float ShadowFillBoundary(float3 Base, float3 Fill, float2 NeighborUV, float2 Beh
         * (1.0f - smoothstep(0.25f, 0.55f, max3(Variation.r, Variation.g, Variation.b) / SignedContrast));
 }
 
+// The tone label loses differences in hue and saturation within a light band.
+// Test the graded, uninked surface. Compare a step with the slopes to either
+// side, so a smooth ramp or a one-pixel outlier does not turn into a stripe.
+float FarColorBoundary(float3 Center, float2 NeighborUV, float2 BehindUV, float2 AcrossUV)
+{
+    float3 Neighbor = SceneColorTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0).rgb;
+    float3 Magnitude = max(abs(Center), abs(Neighbor));
+    float Scale = max(max3(Magnitude.r, Magnitude.g, Magnitude.b), 0.025 * View.PreExposure);
+    float3 Gap = abs(Neighbor - Center);
+    float Step = max3(Gap.r, Gap.g, Gap.b);
+    if (Step <= 0.065 * Scale || !Inside(AcrossUV)) { return 0; }
+    float3 Behind = SceneColorTexture.SampleLevel(GlobalPointClampedSampler, BehindUV, 0).rgb;
+    float3 Across = SceneColorTexture.SampleLevel(GlobalPointClampedSampler, AcrossUV, 0).rgb;
+    float3 Slope = max(abs(Behind - Center), abs(Across - Neighbor));
+    float Variation = max3(Slope.r, Slope.g, Slope.b);
+    return smoothstep(0.065, 0.24, Step / Scale) * (1 - smoothstep(0.42, 1.04, Variation / Step));
+}
+
 float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, float4 Extra, float3 BaseColorStyle)
 {
     float BandDistance = frac(max(CenterFeature.r, 0.0)) * 8.0 - 1.0;
@@ -252,7 +271,9 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
     // Width is split between both sides of the printed edge, in display pixels.
     float BaseHalfWidth = BaseColorStyle.z > 0.0 && !FarContour && (OutlineDebugView < 59u || OutlineDebugView > 64u) ? BaseColorStyle.x * 0.5 : 0.0;
     float3 CenterBase = (ShadowFill || BaseHalfWidth > 0.0) ? SceneTexturesStruct.GBufferCTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rgb : 0;
-    float3 CenterFill = ShadowFill ? SceneColorTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rgb : 0;
+    const bool CheckColor = SurfaceInk && Style.w > 0 && FarMix > 0 && FarColorInk > 0;
+    float3 CenterFill = (ShadowFill || CheckColor) ? SceneColorTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rgb : 0;
+    float ColorEdge = 0;
     // Point samples on the render grid; fractional coverage handles display-pixel
     // widths below a render pixel.
     static const int2 Directions[8] = {
@@ -323,6 +344,11 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
                     float TapDelta = (Direction < 4 ? 0.5 : 0.25) * clamp(Delta, -1.0, 1.0);
                     FarGradient += Axis * TapDelta;
                     FarVariation += abs(TapDelta);
+                    if (CheckColor && Direction < 4 && HasOpposite)
+                    {
+                        ColorEdge = max(ColorEdge, FarColorBoundary(CenterFill, NeighborUV, OppositeUV,
+                            NeighborUV + Axis * Input_ExtentInverse));
+                    }
                 }
                 // Draw on the darker side. Require a second pixel of the same
                 // fill behind it so isolated dark samples do not acquire ink.
@@ -388,6 +414,9 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
             FarInk *= (1 + 0.16 * Importance.x * Coherence) * (1 - Importance.y * (0.55 - 0.40 * Coherence * Support));
             FarInk = saturate(FarInk);
         }
+        // The support above is measured in tones. A hue edge can have no tone
+        // support at all. Use its own confidence, never sum coincident edges.
+        FarInk = max(FarInk, FarColorInk * ColorEdge * Opacity * 0.80);
         Result.y = lerp(Result.y, FarInk, FarMix);
     }
     if (Sources.y > 0.0 && all(CenterTexture.rgb >= 0.0) && !FarContour

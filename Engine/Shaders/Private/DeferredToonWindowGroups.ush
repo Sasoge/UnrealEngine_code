@@ -99,6 +99,7 @@ StructuredBuffer<float4> WindowStyles;
 uint WindowTilesX;
 uint WindowMode;
 float WindowGlassInk;
+float FarColorInk;
 
 // All marks are functions of the opening's local coordinates. Keep the
 // camera, temporal jitter, and the frame-local list index out of the seed.
@@ -216,7 +217,8 @@ void SketchWindow(uint Seed, float2 Local, float2 HalfSpan, float Amount,
         float DividerD = 0.05 + Taper - abs(Seam);
         float ShadowLine = WindowGlassStroke(ShadeD, GlassWidth) * smoothstep(0, 0.55, ShadeDepth - Divider);
         float DividerLine = WindowGlassStroke(DividerD, GlassWidth * 0.85) * smoothstep(0, 0.85, DividerDepth - Shade);
-        GlassInk = WindowGlassInk * Detail * smoothstep(0.25, 1.5, Distance) * max(ShadowLine, DividerLine);
+        float Join = lerp(smoothstep(0.25, 1.5, Distance), smoothstep(0.0, 0.55, Distance), FarColorInk);
+        GlassInk = WindowGlassInk * Detail * Join * max(ShadowLine, DividerLine);
     }
 }
 
@@ -266,6 +268,7 @@ void ResolveToonWindow(int2 Pixel, float2 P, inout float3 Color, inout float4 In
         // coverage, including its core gain. The window rim bypasses that pass.
         float Core = saturate(0.74 * Style.x);
         float Width = 1.48 * Core * 2.35 / (1 + 1.35 * Core);
+        float FineWidth = 0.70 * Width;
         float Distance = Edge + 0.45;
         float Pressure = 1;
         float3 Tint = 1;
@@ -284,7 +287,11 @@ void ResolveToonWindow(int2 Pixel, float2 P, inout float3 Color, inout float4 In
         if (Blend <= Best) continue;
         Best = Blend;
         float OriginalInk = Pressure * min(Width, saturate(0.5 * Width + 0.5 - abs(Distance)));
-        Rim = lerp(OriginalInk, min(CornerInk, Coverage), Sparse) / max(Coverage, 1.e-5);
+        // Keep the heavy, tapered corner strokes, with a fine continuous
+        // contour at the glass / wall transition wherever the pen lifted.
+        float FrameInk = lerp(OriginalInk, min(CornerInk, Coverage), Sparse);
+        float FineInk = FarColorInk * WindowGlassStroke(Distance, FineWidth);
+        Rim = max(FrameInk, min(FineInk, Coverage)) / max(Coverage, 1.e-5);
         Rim = max(Rim, GlassInk);
         Fill = Source.rgb * Tint;
         // 0x4000..0x7fff is separate from registered rows and untagged detail.

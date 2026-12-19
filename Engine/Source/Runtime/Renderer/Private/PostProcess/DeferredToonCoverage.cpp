@@ -21,6 +21,8 @@ namespace
         TEXT("Strength of environment detail and far surface treatment (0-1)."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonFarStructure(TEXT("r.Toon.Structure.Far"), 1,
         TEXT("Surface mode in opted-in levels. 0: original, 1: structure-aware fill and ink, 2: preview, 3: fill only."), ECVF_RenderThreadSafe);
+    TAutoConsoleVariable<float> CVarToonFarColorInk(TEXT("r.Toon.Structure.FarColorInk"), 1.f,
+        TEXT("Far 1 only. Ink on color steps and lifted window edges. 0: previous selective ink, 1: full contours."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonFarWindows(TEXT("r.Toon.Structure.FarWindows"), 1,
         TEXT("Far 1 only. 0: no pane grouping, 1: group distant windows, 2: preview accepted groups."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<float> CVarToonWindowPixels(TEXT("r.Toon.Structure.WindowPixels"), 16.f,
@@ -43,6 +45,11 @@ namespace
         TEXT("Render-pixel height at the center of the transition to one contour."), ECVF_RenderThreadSafe);
     constexpr int32 CoverageTileSize = TOON_BAR_TILE_SIZE;
     constexpr int32 MaxCoverageReferences = 1 << 20;
+}
+
+float GetToonFarColorInk()
+{
+    return FMath::Clamp(CVarToonFarColorInk.GetValueOnRenderThread(), 0.f, 1.f);
 }
 
 FVector2f GetToonEnvironmentSettings()
@@ -374,6 +381,7 @@ namespace
             SHADER_PARAMETER(uint32, WindowTilesX)
             SHADER_PARAMETER(uint32, WindowMode)
             SHADER_PARAMETER(float, WindowGlassInk)
+            SHADER_PARAMETER(float, FarColorInk)
             RENDER_TARGET_BINDING_SLOTS()
         END_SHADER_PARAMETER_STRUCT()
     };
@@ -451,6 +459,7 @@ FScreenPassTextureSlice AddToonCoveragePass(FRDGBuilder& GraphBuilder, const FVi
     auto* PS = GraphBuilder.AllocParameters<FToonBarCoveragePS::FParameters>();
     PS->WindowMode = 0;
     PS->WindowGlassInk = FMath::Clamp(CVarToonWindowGlassInk.GetValueOnRenderThread(), 0.f, 1.f);
+    PS->FarColorInk = GetToonFarColorInk();
     PS->WindowTilesX = 0;
     PS->WindowSamples = EmptySRV;
     PS->WindowStyles = EmptySRV;
