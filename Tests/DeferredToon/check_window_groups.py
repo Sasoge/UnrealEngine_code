@@ -7,15 +7,19 @@ import numpy as np
 from check_far_structure import frame, sequence, timing
 
 
+# Pixel coordinates of the four registered openings in the fixed match camera.
+WINDOW_ROI = np.s_[282:480, 488:555]
+WINDOW_TOPS = (287, 338, 388, 439)
+
+
 def accepted(image):
     # Restrict to the four balcony openings. The sky has a similar hue.
-    b, g, r = image[282:480, 488:555].astype(np.float32).transpose(2, 0, 1)
+    b, g, r = image[WINDOW_ROI].astype(np.float32).transpose(2, 0, 1)
     return np.count_nonzero((g > 160) & (g - b > 8) & (g - r > 80))
 
 
 def check_sketch_off(folder, prefix):
-    roi = np.s_[282:480, 488:555]
-    square = [frame(folder, prefix + mode)[roi].astype(float) for mode in '01']
+    square = [frame(folder, prefix + mode)[WINDOW_ROI].astype(float) for mode in '01']
     drift = np.abs(square[0] - square[1]).mean()
     print('sketch off MAE', drift)
     if drift > 1.0:
@@ -27,7 +31,7 @@ def check_window_contours(folder):
     # AND the wall below. A simple color step without a stroke cannot pass.
     image = frame(folder, 'match100').mean(axis=2)
     columns = []
-    for y in (287, 338, 388, 439):
+    for y in WINDOW_TOPS:
         inside = image[y+23:y+29, 493:548].mean(axis=0)
         outside = image[y+41:y+45, 493:548].mean(axis=0)
         sill = image[y+31:y+40, 493:548].min(axis=0)
@@ -52,12 +56,12 @@ def check_glass_ink(folder):
     for aa in ('tsr', 'taa'):
         old, new = (frame(folder, aa + mode).mean(axis=2) for mode in '01')
         delta = old - new
-        counts = [int((delta[y+3:y+32, 492:550] > 12).sum()) for y in (287, 338, 388, 439)]
+        counts = [int((delta[y+3:y+32, 492:550] > 12).sum()) for y in WINDOW_TOPS]
         print(aa, 'darkened glass pixels by window', counts)
         if min(counts) < 10:
             raise ValueError(f'Missing interior shade ink in {aa}')
         # The lower, flat glass should retain its fill color.
-        flat = np.stack([delta[y+23:y+30, 505:538] for y in (287, 338, 388, 439)])
+        flat = np.stack([delta[y+23:y+30, 505:538] for y in WINDOW_TOPS])
         print(aa, 'flat glass MAE', np.abs(flat).mean())
         if np.abs(flat).mean() > 1.0:
             raise ValueError(f'Glass ink changed the flat fill in {aa}')
@@ -67,9 +71,8 @@ def check_glass_ink(folder):
 def check_window_ink(folder):
     # At the backlit street camera only, the four blue panes and surrounding
     # wall are brighter than 46. Dark pixels proxy strong strokes, not raw ink.
-    roi = np.s_[282:480, 488:555]
     for aa in ('tsr', 'taa'):
-        panes = [frame(folder, aa + mode)[roi].astype(float) for mode in '01']
+        panes = [frame(folder, aa + mode)[WINDOW_ROI].astype(float) for mode in '01']
         delta = np.abs(panes[1] - panes[0]).mean()
         print(aa, 'window stroke change MAE', delta)
         if delta < 0.8:
@@ -77,11 +80,25 @@ def check_window_ink(folder):
     dark = []
     for mode in ('0', '100'):
         rgb = frame(folder, 'match' + mode).mean(axis=2)
-        dark.append([int((rgb[y-4:y+42, 485:558] < 46).sum()) for y in (287, 338, 388, 439)])
+        dark.append([int((rgb[y-4:y+42, 485:558] < 46).sum()) for y in WINDOW_TOPS])
     print('strong dark pixels by window', dark)
     if not all(0 < new < old for old, new in zip(*dark)):
         raise ValueError('Expected a visible but reduced rim at each opening')
     check_sketch_off(folder, 'square')
+
+
+def check_variant(folder):
+    # An incomplete pair should fail its own test, not fall back to the
+    # simpler sketch test and silently skip the missing control frame.
+    variants = [
+        ('ungrouped', check_window_contours),
+        ('glassSquare', check_glass_ink),
+        ('square', check_window_ink),
+    ]
+    for prefix, check in variants:
+        if any((folder / f'{prefix}{mode}-000.png').is_file() for mode in '01'):
+            check(folder)
+            return
 
 
 def inspect(folder):
@@ -90,12 +107,7 @@ def inspect(folder):
             for mode in '01':
                 sequence(folder, aa + ('pan' if moving else '') + mode, moving)
     sketch = (folder / 'match100-000.png').exists()
-    if (folder / 'ungrouped0-000.png').exists():
-        check_window_contours(folder)
-    elif (folder / 'glassSquare0-000.png').exists():
-        check_glass_ink(folder)
-    elif (folder / 'square0-000.png').exists():
-        check_window_ink(folder)
+    check_variant(folder)
     poses = ['match', 'north', 'full', 'street']
     if sketch:
         poses += ['ref', 'saved']
@@ -115,9 +127,8 @@ def inspect(folder):
             raise ValueError(f'No window comparison in {pose}')
         if pose == 'match':
             if sketch:
-                roi = np.s_[282:480, 488:555]
-                changed = delta[roi].mean()
-                repeat = np.abs(frame(folder, 'return')[roi].astype(float) - new[roi]).mean()
+                changed = delta[WINDOW_ROI].mean()
+                repeat = np.abs(frame(folder, 'return')[WINDOW_ROI].astype(float) - new[WINDOW_ROI]).mean()
                 print('four windows MAE change/return', changed, repeat)
                 if changed < 1 or repeat >= changed * 0.5:
                     raise ValueError('Window drawing changed after returning to the same pose')

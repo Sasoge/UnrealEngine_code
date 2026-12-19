@@ -1,7 +1,8 @@
 """Run in a disposable, offscreen Level_Day_Kogecha editor with -ExecutePythonScript.
 No saves. Ordinary PIE frames retain jitter and history, unlike HighResShot.
 This exercises the configured CameraActor3, registered row profiles and normal PIE jitter.
-Run check_row_lod.py on the reported output directory after PIE exits.
+Use check_row_lod.py for the default test or check_window_groups.py for
+window and far color tests on the reported output directory after PIE exits.
 With -ToonEnvironmentTest, hold RowLOD fixed and compare environment detail
 instead. Use check_environment_detail.py for these sequences.
 With -ToonFarStructureTest, isolate the far filter in the street view. Use
@@ -35,15 +36,28 @@ started = time.monotonic()
 busy = False
 
 
+# Each comparison toggles one control and keeps earlier stages enabled.
+# Later stages stay off. Preserve the old priority if flags are combined.
+FAR_STAGES = (
+    ('-toonfarstructuretest', 'Far'),
+    ('-toonwindowtest', 'FarWindows'),
+    ('-toonwindowsketchtest', 'WindowSketch'),
+    ('-toonwindowinktest', 'WindowInkSparsity'),
+    ('-toonwindowglasstest', 'WindowGlassInk'),
+    ('-toonfarcolortest', 'FarColorInk'),
+)
+
+
+def far_comparison(flags):
+    return next((name for flag, name in reversed(FAR_STAGES) if flag in flags), None)
+
+
 def run():
     flags = u.SystemLibrary.get_command_line().lower().split()
-    color_test = '-toonfarcolortest' in flags
-    glass_test = color_test or '-toonwindowglasstest' in flags
-    ink_test = glass_test or '-toonwindowinktest' in flags
-    sketch_test = ink_test or '-toonwindowsketchtest' in flags
-    window_test = sketch_test or '-toonwindowtest' in flags
-    far_test = window_test or '-toonfarstructuretest' in flags
-    width, height = (1280, 800) if far_test else (1270, 1066)
+    comparison = far_comparison(flags)
+    window_test = comparison not in (None, 'Far')
+    sketch_test = window_test and comparison != 'FarWindows'
+    width, height = (1280, 800) if comparison else (1270, 1066)
     while True:
         worlds = u.EditorLevelLibrary.get_pie_worlds(False)
         if worlds:
@@ -111,20 +125,14 @@ def run():
             if size != (width, height):
                 raise RuntimeError(f'Unexpected capture size {size} for {path}')
 
-    if far_test:
-        setting = 'r.Toon.Structure.FarWindows' if window_test else 'r.Toon.Structure.Far'
-        if sketch_test:
-            setting = 'r.Toon.Structure.WindowInkSparsity' if ink_test else 'r.Toon.Structure.WindowSketch'
-        if glass_test:
-            setting = 'r.Toon.Structure.WindowGlassInk'
-        if color_test:
-            setting = 'r.Toon.Structure.FarColorInk'
+    if comparison:
+        setting = 'r.Toon.Structure.' + comparison
         cmd('r.Toon.Structure.Far 1')
-        cmd('r.Toon.Structure.FarWindows 1' if sketch_test else 'r.Toon.Structure.FarWindows 0')
-        cmd('r.Toon.Structure.WindowSketch 1' if ink_test else 'r.Toon.Structure.WindowSketch 0')
-        cmd('r.Toon.Structure.WindowInkSparsity 1' if glass_test else 'r.Toon.Structure.WindowInkSparsity 0')
-        cmd('r.Toon.Structure.WindowGlassInk 1' if color_test else 'r.Toon.Structure.WindowGlassInk 0')
-        cmd('r.Toon.Structure.FarColorInk 0')
+        enabled = window_test
+        for _, name in FAR_STAGES[1:]:
+            if name == comparison:
+                enabled = False
+            cmd(f'r.Toon.Structure.{name} {int(enabled)}')
         cmd('r.Toon.Structure.WindowPixels 16')
 
         def street(i=0):
@@ -149,7 +157,7 @@ def run():
             lights[0].set_world_rotation(u.Rotator(pitch=-55, yaw=-114, roll=0), False, True)
             yield from wait(70)
             u.log('WINDOW_SKETCH_SUN ' + str(lights[0].get_forward_vector()))
-        if '-toonfartiming' in u.SystemLibrary.get_command_line().lower().split():
+        if '-toonfartiming' in flags:
             street()
             cmd('r.VSync 0')
             cmd('t.MaxFPS 0')
@@ -195,16 +203,16 @@ def run():
                 yield from record('match2', 1)
                 cmd('r.Toon.Structure.FarWindows 1')
                 yield from record('return', 1)
-                if color_test:
+                if comparison == 'FarColorInk':
                     cmd('r.Toon.Structure.FarWindows 0')
                     for value in (0, 1):
                         cmd(f'{setting} {value}')
                         yield from record('ungrouped' + str(value), 1)
-                elif ink_test:
+                elif comparison in ('WindowInkSparsity', 'WindowGlassInk'):
                     cmd('r.Toon.Structure.WindowSketch 0')
                     for value in (0, 1):
                         cmd(f'{setting} {value}')
-                        yield from record(('glassSquare' if glass_test else 'square') + str(value), 1)
+                        yield from record(('glassSquare' if comparison == 'WindowGlassInk' else 'square') + str(value), 1)
                     cmd('r.Toon.Structure.WindowSketch 1')
                 cmd('r.Toon.Structure.FarWindows 2')
             # Preview paints accepted pixels green. It must never reach the
@@ -236,7 +244,7 @@ def run():
         cmd('r.Toon.DeferredVolumes.RegionForceTier -1')
         cmd('r.Toon.DeferredVolumes.DebugView 0')
         cmd('r.ScreenPercentage 67')
-    elif '-toonenvironmenttest' in u.SystemLibrary.get_command_line().lower().split():
+    elif '-toonenvironmenttest' in flags:
         cmd('r.Toon.Structure.RowLOD 1')
         cmd('r.Toon.Structure.EnvironmentPixels 5')
         cmd('r.Toon.Structure.EnvironmentStrength 0.8')
