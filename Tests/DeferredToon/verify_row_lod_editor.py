@@ -10,6 +10,8 @@ Add -ToonFarTiming for an interleaved GPUTime CSV before taking screenshots.
 With -ToonWindowTest, hold Far 1 fixed and isolate the window pass instead.
 With -ToonWindowSketchTest, compare regular and hand-drawn windows. Also
 capture the reference sun in PIE only, leaving the saved level untouched.
+With -ToonWindowInkTest, hold the sketch shape and glass accents fixed and
+compare the original rim to selective strokes. Also check the sketch-off path.
 """
 from pathlib import Path
 import struct
@@ -30,7 +32,8 @@ busy = False
 
 
 def run():
-    sketch_test = '-toonwindowsketchtest' in u.SystemLibrary.get_command_line().lower().split()
+    ink_test = '-toonwindowinktest' in u.SystemLibrary.get_command_line().lower().split()
+    sketch_test = ink_test or '-toonwindowsketchtest' in u.SystemLibrary.get_command_line().lower().split()
     window_test = sketch_test or '-toonwindowtest' in u.SystemLibrary.get_command_line().lower().split()
     far_test = window_test or '-toonfarstructuretest' in u.SystemLibrary.get_command_line().lower().split()
     width, height = (1280, 800) if far_test else (1270, 1066)
@@ -104,10 +107,11 @@ def run():
     if far_test:
         setting = 'r.Toon.Structure.FarWindows' if window_test else 'r.Toon.Structure.Far'
         if sketch_test:
-            setting = 'r.Toon.Structure.WindowSketch'
+            setting = 'r.Toon.Structure.WindowInkSparsity' if ink_test else 'r.Toon.Structure.WindowSketch'
         cmd('r.Toon.Structure.Far 1')
         cmd('r.Toon.Structure.FarWindows 1' if sketch_test else 'r.Toon.Structure.FarWindows 0')
-        cmd('r.Toon.Structure.WindowSketch 0')
+        cmd('r.Toon.Structure.WindowSketch 1' if ink_test else 'r.Toon.Structure.WindowSketch 0')
+        cmd('r.Toon.Structure.WindowInkSparsity 0')
         cmd('r.Toon.Structure.WindowPixels 16')
 
         def street(i=0):
@@ -179,6 +183,12 @@ def run():
                 yield from record('match2', 1)
                 cmd('r.Toon.Structure.FarWindows 1')
                 yield from record('return', 1)
+                if ink_test:
+                    cmd('r.Toon.Structure.WindowSketch 0')
+                    for value in (0, 1):
+                        cmd(f'{setting} {value}')
+                        yield from record('square' + str(value), 1)
+                    cmd('r.Toon.Structure.WindowSketch 1')
                 cmd('r.Toon.Structure.FarWindows 2')
             # Preview paints accepted pixels green. It must never reach the
             # other tiers, old far path, or the parent-off configuration.

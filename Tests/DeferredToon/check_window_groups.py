@@ -1,4 +1,4 @@
-"""Check -ToonWindowTest or -ToonWindowSketchTest captures, optionally with the timing CSV."""
+"""Check -ToonWindowTest, -ToonWindowSketchTest or -ToonWindowInkTest captures and optional GPU times."""
 import sys
 from pathlib import Path
 
@@ -13,12 +13,38 @@ def accepted(image):
     return np.count_nonzero((g > 160) & (g - b > 8) & (g - r > 80))
 
 
+def check_window_ink(folder):
+    # At the backlit street camera only, the four blue panes and surrounding
+    # wall are brighter than 46. Dark pixels proxy strong strokes, not raw ink.
+    roi = np.s_[282:480, 488:555]
+    for aa in ('tsr', 'taa'):
+        panes = [frame(folder, aa + mode)[roi].astype(float) for mode in '01']
+        delta = np.abs(panes[1] - panes[0]).mean()
+        print(aa, 'window stroke change MAE', delta)
+        if delta < 0.8:
+            raise ValueError(f'Missing stroke changes in {aa}')
+    dark = []
+    for mode in ('0', '100'):
+        rgb = frame(folder, 'match' + mode).mean(axis=2)
+        dark.append([int((rgb[y-4:y+42, 485:558] < 46).sum()) for y in (287, 338, 388, 439)])
+    print('strong dark pixels by window', dark)
+    if not all(0 < new < old for old, new in zip(*dark)):
+        raise ValueError('Expected a visible but reduced rim at each opening')
+    square = [frame(folder, 'square' + mode)[roi].astype(float) for mode in '01']
+    drift = np.abs(square[0] - square[1]).mean()
+    print('sketch off MAE', drift)
+    if drift > 1.0:
+        raise ValueError('Sparsity affected the regular window mode')
+
+
 def inspect(folder):
     for aa in ('tsr', 'taa'):
         for moving in (False, True):
             for mode in '01':
                 sequence(folder, aa + ('pan' if moving else '') + mode, moving)
     sketch = (folder / 'match100-000.png').exists()
+    if (folder / 'square0-000.png').exists():
+        check_window_ink(folder)
     poses = ['match', 'north', 'full', 'street']
     if sketch:
         poses += ['ref', 'saved']

@@ -27,6 +27,8 @@ namespace
         TEXT("Projected pane size in render pixels at the midpoint of the grouping transition."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<float> CVarToonWindowSketch(TEXT("r.Toon.Structure.WindowSketch"), 1.f,
         TEXT("Far window hand-drawn edges and glass accents. 0: regular rectangles, 1: full effect."), ECVF_RenderThreadSafe);
+    TAutoConsoleVariable<float> CVarToonWindowInkSparsity(TEXT("r.Toon.Structure.WindowInkSparsity"), 1.f,
+        TEXT("Sketched far windows only. 0: original rims, 1: selective tapered strokes. Keeps the glass accents."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonBarCoverage(TEXT("r.Toon.Structure.Coverage"), 1,
         TEXT("0: disable, 1: reconstruct subpixel bars, 2: preview accepted coverage."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<float> CVarToonBarWidth(TEXT("r.Toon.Structure.CoveragePixels"), 1.25f,
@@ -366,6 +368,7 @@ namespace
             SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, WindowTiles)
             SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, WindowSamples)
             SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, WindowStyles)
+            SHADER_PARAMETER_RDG_TEXTURE(Texture2D, WindowScene)
             SHADER_PARAMETER(uint32, WindowTilesX)
             SHADER_PARAMETER(uint32, WindowMode)
             RENDER_TARGET_BINDING_SLOTS()
@@ -447,10 +450,12 @@ FScreenPassTextureSlice AddToonCoveragePass(FRDGBuilder& GraphBuilder, const FVi
     PS->WindowTilesX = 0;
     PS->WindowSamples = EmptySRV;
     PS->WindowStyles = EmptySRV;
+    PS->WindowScene = Black;
     PS->WindowTiles = GraphBuilder.CreateSRV(GSystemTextures.GetDefaultStructuredBuffer(GraphBuilder, sizeof(uint32)));
     const int32 WindowMode = FMath::Clamp(CVarToonFarWindows.GetValueOnRenderThread(), 0, 2);
     const float WindowPixels = FMath::Clamp(CVarToonWindowPixels.GetValueOnRenderThread(), 4.f, 48.f);
     const float WindowSketch = FMath::Clamp(CVarToonWindowSketch.GetValueOnRenderThread(), 0.f, 1.f);
+    const float WindowInkSparsity = FMath::Clamp(CVarToonWindowInkSparsity.GetValueOnRenderThread(), 0.f, 1.f);
     FWindowProjection Windows;
     if (WindowMode && Regions && EnvironmentMode == 1 && !WindowStyles.IsEmpty()
         && ProjectToonWindows(View, WindowPixels, Windows))
@@ -463,7 +468,7 @@ FScreenPassTextureSlice AddToonCoveragePass(FRDGBuilder& GraphBuilder, const FVi
             const bool Draw = Supported && Volume->bEnableOutline && Volume->bOutlineDiffuseBands;
             const auto Color = Draw ? Volume->OutlineColor : FLinearColor::Black;
             Styles.Emplace(Color.R, Color.G, Color.B, Draw ? Volume->OutlineOpacity : 0.f);
-            Styles.Emplace(Draw ? Volume->OutlineWidth * RenderScale : 0.f, Supported ? 1.f : 0.f, WindowSketch, 0.f);
+            Styles.Emplace(Draw ? Volume->OutlineWidth * RenderScale : 0.f, Supported ? 1.f : 0.f, WindowSketch, WindowInkSparsity);
         }
         Common.WindowPlanes = GraphBuilder.CreateSRV(CreateStructuredBuffer(GraphBuilder, TEXT("Toon.WindowPlanes"), MakeConstArrayView(Windows.Planes)));
         const int32 Count = Windows.Planes.Num() / 4;
@@ -472,6 +477,8 @@ FScreenPassTextureSlice AddToonCoveragePass(FRDGBuilder& GraphBuilder, const FVi
         Common.BarSegments = EmptySRV;
         CS->Inputs = Common;
         CS->WindowScene = FScreenPassTexture::CopyFromSlice(GraphBuilder, BeforeInk).Texture;
+        // For early-composited ink, recover the unlined wall at a lifted stroke.
+        PS->WindowScene = CS->WindowScene;
         CS->OutWindowSamples = GraphBuilder.CreateUAV(Colors);
         TShaderMapRef<FToonWindowSamplesCS> WindowShader(View.ShaderMap);
         FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("Toon Window Samples %d", Count), WindowShader, CS, FIntVector(Count, 1, 1));
@@ -485,6 +492,7 @@ FScreenPassTextureSlice AddToonCoveragePass(FRDGBuilder& GraphBuilder, const FVi
     {
         Ink->SettingsHash = HashCombineFast(Ink->SettingsHash, HashCombineFast(uint32(WindowMode), GetTypeHash(WindowPixels)));
         Ink->SettingsHash = HashCombineFast(Ink->SettingsHash, GetTypeHash(WindowSketch));
+        Ink->SettingsHash = HashCombineFast(Ink->SettingsHash, GetTypeHash(WindowInkSparsity));
     }
     FRDGBufferRef Samples = nullptr;
     if (bBars)

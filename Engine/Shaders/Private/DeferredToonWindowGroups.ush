@@ -27,8 +27,8 @@ bool WindowHit(float2 P, float4 O, float4 U, float4 V, out float Depth, out floa
     return min(HalfSpan.x, HalfSpan.y) >= 1.5;
 }
 
-#if COMPUTESHADER
 Texture2D WindowScene;
+#if COMPUTESHADER
 RWStructuredBuffer<float4> OutWindowSamples;
 groupshared float4 PaneColor[32];
 groupshared uint2 PaneOwners[32];
@@ -109,13 +109,37 @@ float4 WindowMarks(uint Seed)
     return float4(H >> 16u) / 65536.0;
 }
 
+// Measure two pen strokes independently. This allows a long line to meet a
+// much shorter return at one corner without tracing the entire glass contour.
+float WindowCornerInk(float2 Sides, float2 Strong, float2 T, float2 K, float2 J,
+    float4 A, float4 B, float Width)
+{
+    // Start the main pair at their shared corner. Occasionally suggest a
+    // second corner with just a dash, leaving the rest of the sill unlined.
+    float2 Along = float2(1 - T.x, A.w < 0.5 ? 1 - T.y : T.y);
+    Along = lerp(1 - Along, Along, Strong);
+    float2 Reach = float2(0.28 + 0.71 * B.z, 0.72 + 0.40 * A.y);
+    Reach = lerp(Reach, Reach.yx, step(0.73, B.x));
+    Reach.y = max(Reach.y, 0.61 + 0.18 * A.x);
+    float2 Tail = smoothstep(0.26, 0.87, J) * (0.14 + 0.42 * K);
+    float2 End = lerp(Tail, Reach, Strong);
+    float2 Taper = smoothstep(0.0, 0.10 + 0.15 * K, End - Along);
+    // One pixel of antialiasing with a denser core near the turn. Cap
+    // subpixel strokes by their width so a zero-width rim cannot leave a dot.
+    float2 StrokeWidth = Width * (0.72 + 0.13 * J + 0.19 * Strong * (1 - Along) + 0.05 * K) * Taper;
+    float2 Line = min(StrokeWidth, smoothstep(-0.5, 0.5, 0.5 * StrokeWidth - abs(Sides)));
+    Line *= saturate(Sides.yx + 0.6 + 0.5 * StrokeWidth);
+    return max(Line.x, Line.y);
+}
+
 void SketchWindow(uint Seed, float2 Local, float2 HalfSpan, float Amount,
-    inout float Distance, inout float Width, out float Pressure, out float3 Tint)
+    inout float Distance, inout float Width, out float Pressure, out float3 Tint,
+    out float CornerInk, out float Strength)
 {
     float4 A = WindowMarks(Seed);
     float4 B = WindowMarks(Seed ^ 0x68bc21ebu);
     float Size = min(HalfSpan.x, HalfSpan.y);
-    float Strength = Amount * smoothstep(1.5, 5.0, Size);
+    Strength = Amount * smoothstep(1.5, 5.0, Size);
     float2 UV = saturate(Local * 0.5 + 0.5);
     float2 T = UV.yx;
     float2 Side = step(0, Local);
@@ -136,6 +160,7 @@ void SketchWindow(uint Seed, float2 Local, float2 HalfSpan, float Amount,
     // Strong lintel and one upright. Let the opposite pen lift partway
     // along the stroke. Preserve the original box's width and opacity controls.
     float2 Strong = float2(abs(Side.x - step(0.5, A.w)), Side.y);
+    CornerInk = WindowCornerInk(Sides, Strong, T, K, J, A, B, Width);
     float2 Travel = lerp(T, 1 - T, step(0.5, K));
     float2 End = lerp(0.42 + 0.53 * J, 1.03 + 0.12 * J, Strong);
     float2 Release = 1 - smoothstep(End - 0.23, End, Travel);
@@ -173,12 +198,12 @@ void ResolveToonWindow(int2 Pixel, float2 P, inout float3 Color, inout float4 In
     uint Owner = uint(Region.x);
     float Tier = ToonTierWeights(Region.x).z * saturate(abs(Region.y));
     if (!Owner || Tier <= 0) return;
-    float3 Style = WindowStyles[2*(Owner-1)+1].xyz;
+    float4 Style = WindowStyles[2*(Owner-1)+1];
     if (Style.y <= 0) return;
     float DeviceZ = BarDeviceZ(Pixel);
     if (DeviceZ <= 0) return;
     float Depth = ConvertFromDeviceZ(DeviceZ);
-    float Best = 0, Rim = 0;
+    float Best = 0, Rim = 0, Lift = 0;
     float3 Fill = 0;
     uint WindowGuide = 0;
     LOOP
@@ -212,21 +237,36 @@ void ResolveToonWindow(int2 Pixel, float2 P, inout float3 Color, inout float4 In
         float Distance = Edge + 0.45;
         float Pressure = 1;
         float3 Tint = 1;
+        float CornerInk = 0, Strength = 0;
         if (Style.z > 0)
         {
-            SketchWindow(uint(Balcony.w), Local, HalfSpan, Style.z, Distance, Width, Pressure, Tint);
+            SketchWindow(uint(Balcony.w), Local, HalfSpan, Style.z, Distance, Width, Pressure, Tint, CornerInk, Strength);
         }
+        // Keep the glass footprint independent of line sparsity. The original
+        // far mask straddles the pane, so remove its exterior half as well.
+        float Sparse = Style.w * Strength;
+        float Weight = Tier * Visible * Support * Fade;
+        Lift = max(Lift, Sparse * Weight * smoothstep(-2.25, -0.75, Edge));
         float Coverage = saturate(Distance + 0.5 * Width + 0.5);
-        float Blend = Tier * Visible * Support * Fade * Coverage;
+        float Blend = Weight * Coverage;
         if (Blend <= Best) continue;
         Best = Blend;
-        Rim = Pressure * min(Width, saturate(0.5 * Width + 0.5 - abs(Distance))) / max(Coverage, 1.e-5);
+        float OriginalInk = Pressure * min(Width, saturate(0.5 * Width + 0.5 - abs(Distance)));
+        Rim = lerp(OriginalInk, min(CornerInk, Coverage), Sparse) / max(Coverage, 1.e-5);
         Fill = Source.rgb * Tint;
         // 0x4000..0x7fff is separate from registered rows and untagged detail.
         WindowGuide = Z < 65000 ? ((0x4000u | (uint(O.w) >> 10u)) << 16u) | f32tof16(Z) : 0;
     }
-    if (Best <= 0) return;
     float4 Pen = WindowStyles[2*(Owner-1)];
+    if (WindowMode == 1 && Style.x > 0 && Pen.a > 0 && Lift > 0 && Best < 1)
+    {
+#if EXPORT_BAR_INK
+        Ink *= 1 - Lift;
+#else
+        Color = lerp(Color, WindowScene.Load(int3(Pixel,0)).rgb, Lift);
+#endif
+    }
+    if (Best <= 0) return;
     float Alpha = saturate(Pen.a * Rim);
     if (WindowMode == 2)
     {
