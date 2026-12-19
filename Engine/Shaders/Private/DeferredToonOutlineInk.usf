@@ -33,13 +33,21 @@ float3 StabilizeBar(float2 ViewUV, float3 Current)
     uint Old = PreviousBarGuide.Load(int3(OldCoord,0));
     if ((Guide >> 16u) != (Old >> 16u)) return Current;
     float Expected = ConvertFromDeviceZ(Prev.z / Prev.w);
-    if (abs(Expected - f16tof32(Old & 65535u)) > max(8.0, 0.018 * Expected)) return Current;
+    // The high bit denotes a screen-space detail, not a persistent row.
+    // Its key only identifies a style and material, so gate reprojection more tightly.
+    bool Environment = (Guide & 0x80000000u) != 0u;
+    float Tolerance = Environment ? max(1.0, 0.003 * Expected) : max(8.0, 0.018 * Expected);
+    if (abs(Expected - f16tof32(Old & 65535u)) > Tolerance) return Current;
     float2 UV = (Scene_ViewportMin + PrevUV * Scene_ViewportSize) * Scene_ExtentInverse;
     float3 Past = PreviousBarColor.SampleLevel(GlobalBilinearClampedSampler,
         clamp(UV, Scene_UVViewportBilinearMin, Scene_UVViewportBilinearMax), 0).rgb;
     float Motion = length((ViewUV - PrevUV) * Scene_ViewportSize);
     float Delta = max3(abs(Past.r-Current.r),abs(Past.g-Current.g),abs(Past.b-Current.b));
     float Weight = BarHistoryWeight * (1.0 - smoothstep(0.1, 2.0, Motion)) * (1.0 - smoothstep(0.12, 0.4, Delta));
+    if (Environment)
+    {
+        Weight *= 0.82 * (1.0 - smoothstep(0.1, 1.0, Motion)) * (1.0 - smoothstep(0.08, 0.22, Delta));
+    }
     return lerp(Current, Past, Weight);
 }
 uint OutputDevice;

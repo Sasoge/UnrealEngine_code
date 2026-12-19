@@ -295,23 +295,10 @@ FRowShape ProjectRow(uint Id, float2 P)
     return R;
 }
 
-void BarCoveragePS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition : SV_POSITION,
-    out float4 OutColor : SV_Target0
-#if EXPORT_BAR_INK
-    , out float4 OutInk : SV_Target1
-    , out uint OutGuide : SV_Target2
-#else
-    , out uint OutGuide : SV_Target1
-#endif
-)
+void ResolveRegisteredBars(int2 Pixel, float2 P, inout float4 OutColor, inout float4 OutInk,
+    inout uint OutGuide, out bool Painted)
 {
-    int2 Pixel = int2(SvPosition.xy);
-    float2 P = SvPosition.xy - View.ViewRectMin.xy;
-    OutColor = BarScene.Load(int3(Pixel,0));
-#if EXPORT_BAR_INK
-    OutInk = BarInk.Load(int3(Pixel,0));
-#endif
-    OutGuide = 0u;
+    Painted = false;
     uint2 Tile = uint2(P) / TOON_BAR_TILE_SIZE;
     uint Index = Tile.x + Tile.y * BarTilesX;
     uint Begin = BarTiles[Index];
@@ -471,6 +458,7 @@ void BarCoveragePS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPos
         Ink = lerp(Ink, BarSamples[Base + RowInkSlot] * lerp(0.4,1.0,Rim), GroupBlend);
 #endif
     }
+    Painted = true;
     float3 Combined = Square(lerp(sqrt(max(Background,0)), sqrt(max(Body,0)), Coverage));
     OutColor.rgb = lerp(OutColor.rgb, Combined, Influence);
 #if EXPORT_BAR_INK
@@ -493,5 +481,40 @@ void BarCoveragePS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPos
         OutInk = 0;
 #endif
     }
+}
+
+#include "DeferredToonEnvironmentDetail.ush"
+
+void BarCoveragePS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition : SV_POSITION,
+    out float4 OutColor : SV_Target0
+#if EXPORT_BAR_INK
+    , out float4 OutInk : SV_Target1
+    , out uint OutGuide : SV_Target2
+#else
+    , out uint OutGuide : SV_Target1
+#endif
+)
+{
+    int2 Pixel = int2(SvPosition.xy);
+    OutColor = BarScene.Load(int3(Pixel,0));
+    float4 Ink = 0;
+#if EXPORT_BAR_INK
+    Ink = BarInk.Load(int3(Pixel,0));
+#endif
+    OutGuide = 0;
+    bool Painted = false;
+    BRANCH
+    if (BarMode != 0)
+    {
+        ResolveRegisteredBars(Pixel, SvPosition.xy - View.ViewRectMin.xy, OutColor, Ink, OutGuide, Painted);
+    }
+    BRANCH
+    if (EnvironmentMode != 0 && !Painted)
+    {
+        ResolveEnvironmentDetail(Pixel, OutColor, Ink, OutGuide);
+    }
+#if EXPORT_BAR_INK
+    OutInk = Ink;
+#endif
 }
 #endif

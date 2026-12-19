@@ -12,6 +12,12 @@
 
 namespace
 {
+    TAutoConsoleVariable<int32> CVarToonEnvironmentDetail(TEXT("r.Toon.Structure.Environment"), 1,
+        TEXT("Opted-in levels only. 0: registered rows only, 1: also simplify small visible details, 2: preview environment weights."), ECVF_RenderThreadSafe);
+    TAutoConsoleVariable<float> CVarToonEnvironmentPixels(TEXT("r.Toon.Structure.EnvironmentPixels"), 5.f,
+        TEXT("Approximate maximum local detail width in render pixels (2-8)."), ECVF_RenderThreadSafe);
+    TAutoConsoleVariable<float> CVarToonEnvironmentStrength(TEXT("r.Toon.Structure.EnvironmentStrength"), 0.8f,
+        TEXT("Maximum environment detail simplification (0-1). Does not affect registered rows."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonBarCoverage(TEXT("r.Toon.Structure.Coverage"), 1,
         TEXT("0: disable, 1: reconstruct subpixel bars, 2: preview accepted coverage."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<float> CVarToonBarWidth(TEXT("r.Toon.Structure.CoveragePixels"), 1.25f,
@@ -228,6 +234,9 @@ namespace
             SHADER_PARAMETER(uint32, BarTilesX)
             SHADER_PARAMETER(uint32, BarMode)
             SHADER_PARAMETER(float, BarMaxWidth)
+            SHADER_PARAMETER(uint32, EnvironmentMode)
+            SHADER_PARAMETER(FVector2f, EnvironmentSettings)
+            SHADER_PARAMETER_RDG_TEXTURE(Texture2D, EnvironmentMetadata)
             RENDER_TARGET_BINDING_SLOTS()
         END_SHADER_PARAMETER_STRUCT()
     };
@@ -239,13 +248,30 @@ FScreenPassTextureSlice AddToonCoveragePass(FRDGBuilder& GraphBuilder, const FVi
     FRDGTextureRef Features, FRDGTextureRef Regions, FDeferredToonOutlineInk* Ink)
 {
     const FToonStructureView* Entry = FindToonStructureView(GraphBuilder, View);
-    if (!Entry || !Entry->Coverage.Mode || !Entry->Lighting.bSupported) { return Scene; }
-    const auto& Lights = Entry->Lighting;
-    const auto Forward = View.ForwardLightingResources.ForwardLightUniformBuffer;
-    const auto Sun = View.GetSceneTextures().ToonShadow;
-    if (!Forward || Forward->GetParameters()->NumLocalLights != Lights.LocalCount
-        || (Lights.SunDirection.W > 0 && (!Sun || !HasBeenProduced(Sun)))) { return Scene; }
-    const auto& Data = Entry->Coverage;
+    bool bBars = Entry && Entry->Coverage.Mode && Entry->Lighting.bSupported;
+    if (bBars)
+    {
+        const auto& Lights = Entry->Lighting;
+        const auto Forward = View.ForwardLightingResources.ForwardLightUniformBuffer;
+        const auto Sun = View.GetSceneTextures().ToonShadow;
+        bBars = Forward && Forward->GetParameters()->NumLocalLights == Lights.LocalCount
+            && (Lights.SunDirection.W <= 0 || (Sun && HasBeenProduced(Sun)));
+    }
+    const FVector2f EnvironmentSettings(FMath::Clamp(CVarToonEnvironmentPixels.GetValueOnRenderThread(), 2.f, 8.f),
+        FMath::Clamp(CVarToonEnvironmentStrength.GetValueOnRenderThread(), 0.f, 1.f));
+    uint32 EnvironmentMode = uint32(FMath::Clamp(CVarToonEnvironmentDetail.GetValueOnRenderThread(), 0, 2));
+    // The rows can fall back on unsupported light grids. Environment detail
+    // only reads the already shaded result and has no light-grid dependency.
+    if (EnvironmentMode && ((!Features && !Regions) || EnvironmentSettings.Y <= 0.f
+        || View.GetFeatureLevel() < ERHIFeatureLevel::SM6 || IsForwardShadingEnabled(View.GetShaderPlatform())
+        || CVarToonBarCoverage.GetValueOnRenderThread() == 2 || CVarToonRowLOD.GetValueOnRenderThread() == 2
+        || !IsToonEnvironmentDetailEnabled(View)))
+    {
+        EnvironmentMode = 0;
+    }
+    if (!bBars && !EnvironmentMode) { return Scene; }
+    const FToonCoverageProjection NoBars;
+    const auto& Data = bBars ? Entry->Coverage : NoBars;
     const FScreenPassTexture Input = FScreenPassTexture::CopyFromSlice(GraphBuilder, Scene);
     if (Input.ViewRect != View.ViewRect) { return Scene; }
     const bool bInk = Ink && Ink->Texture.IsValid();
@@ -253,44 +279,70 @@ FScreenPassTextureSlice AddToonCoveragePass(FRDGBuilder& GraphBuilder, const FVi
     FBarCoverageInputs Common{};
     Common.View = View.ViewUniformBuffer;
     Common.SceneTextures = SceneTextures;
-    Common.Structure = Entry->Receivers;
+    const auto EmptyBuffer = GSystemTextures.GetDefaultStructuredBuffer(GraphBuilder, sizeof(FVector4f));
+    const auto EmptySRV = GraphBuilder.CreateSRV(EmptyBuffer);
+    if (Entry)
+    {
+        Common.Structure = Entry->Receivers;
+    }
+    else
+    {
+        Common.Structure.ToonVSMRowCount = 0;
+        Common.Structure.ToonVSMMode = 0;
+        Common.Structure.ToonStructureRows = EmptySRV;
+    }
     Common.BarScene = Input.Texture;
     Common.BarInk = bInk ? Ink->Texture.Texture : Black;
     Common.BarFeatures = Features ? Features : Black;
     Common.BarRegions = Regions ? Regions : Black;
     Common.HasBarFeatures = Features != nullptr;
     Common.HasBarRegions = Regions != nullptr;
-    Common.BarSegments = GraphBuilder.CreateSRV(CreateStructuredBuffer(GraphBuilder, TEXT("Toon.BarSegments"), MakeConstArrayView(Data.Segments)));
-    auto* CS = GraphBuilder.AllocParameters<FToonBarSamplesCS::FParameters>();
-    CS->Inputs = Common;
-    CS->BarRuns = GraphBuilder.CreateSRV(CreateStructuredBuffer(GraphBuilder, TEXT("Toon.BarRuns"), MakeConstArrayView(Data.Runs)));
     const bool bRows = !Data.Patches.IsEmpty();
-    const bool bWriteGuide = Ink && Data.Mode == 1;
-    const uint32 NumRows = Entry->Receivers.ToonVSMRowCount;
+    const bool bWriteGuide = Ink && (Data.Mode == 1 || EnvironmentMode == 1) && EnvironmentMode != 2;
     if (bWriteGuide)
     {
         Ink->SettingsHash = HashCombineFast(Ink->SettingsHash, GetTypeHash(Data.MaxWidth));
         Ink->SettingsHash = HashCombineFast(Ink->SettingsHash, GetTypeHash(bInk));
         Ink->SettingsHash = HashCombineFast(Ink->SettingsHash, GetTypeHash(Data.RowThresholds));
         Ink->SettingsHash = HashCombineFast(Ink->SettingsHash, Data.RowMode);
+        if (EnvironmentMode)
+        {
+            Ink->SettingsHash = HashCombineFast(Ink->SettingsHash, GetTypeHash(EnvironmentSettings));
+        }
     }
-    const auto* Prev = bRows && bWriteGuide && !View.bCameraCut && !View.bPrevTransformsReset
-        ? View.PrevViewInfo.ToonBarHistory.Get() : nullptr;
-    const auto EmptyBuffer = GSystemTextures.GetDefaultStructuredBuffer(GraphBuilder, sizeof(FVector4f));
-    const uint32 SampleCount = NumRows * TOON_BAR_SAMPLE_STRIDE;
-    CS->HasPreviousRows = Prev && Prev->Frame + 1 == View.Family->FrameNumber && Prev->Settings == Ink->SettingsHash
-        && Prev->GuideRect == View.ViewRect && Prev->Rows && Prev->Rows->Desc.NumElements == SampleCount;
-    CS->PreviousRows = GraphBuilder.CreateSRV(CS->HasPreviousRows ? GraphBuilder.RegisterExternalBuffer(Prev->Rows) : EmptyBuffer);
-    FRDGBufferRef Samples = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(FVector4f), SampleCount), TEXT("Toon.BarSamples"));
-    CS->OutBarSamples = GraphBuilder.CreateUAV(Samples);
-    if (bRows) { AddClearUAVPass(GraphBuilder, CS->OutBarSamples, 0u); }
-    TShaderMapRef<FToonBarSamplesCS> SampleShader(View.ShaderMap);
-    FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("Toon Bar Samples %d", Data.Runs.Num()), SampleShader, CS, FIntVector(Data.Runs.Num(),1,1));
-
     auto* PS = GraphBuilder.AllocParameters<FToonBarCoveragePS::FParameters>();
+    FRDGBufferRef Samples = nullptr;
+    if (bBars)
+    {
+        Common.BarSegments = GraphBuilder.CreateSRV(CreateStructuredBuffer(GraphBuilder, TEXT("Toon.BarSegments"), MakeConstArrayView(Data.Segments)));
+        auto* CS = GraphBuilder.AllocParameters<FToonBarSamplesCS::FParameters>();
+        CS->Inputs = Common;
+        CS->BarRuns = GraphBuilder.CreateSRV(CreateStructuredBuffer(GraphBuilder, TEXT("Toon.BarRuns"), MakeConstArrayView(Data.Runs)));
+        const auto* Prev = bRows && bWriteGuide && !View.bCameraCut && !View.bPrevTransformsReset
+            ? View.PrevViewInfo.ToonBarHistory.Get() : nullptr;
+        const uint32 SampleCount = Entry->Receivers.ToonVSMRowCount * TOON_BAR_SAMPLE_STRIDE;
+        CS->HasPreviousRows = Prev && Prev->Frame + 1 == View.Family->FrameNumber && Prev->Settings == Ink->SettingsHash
+            && Prev->GuideRect == View.ViewRect && Prev->Rows && Prev->Rows->Desc.NumElements == SampleCount;
+        CS->PreviousRows = CS->HasPreviousRows ? GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(Prev->Rows)) : EmptySRV;
+        Samples = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(FVector4f), SampleCount), TEXT("Toon.BarSamples"));
+        CS->OutBarSamples = GraphBuilder.CreateUAV(Samples);
+        if (bRows) { AddClearUAVPass(GraphBuilder, CS->OutBarSamples, 0u); }
+        TShaderMapRef<FToonBarSamplesCS> SampleShader(View.ShaderMap);
+        FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("Toon Bar Samples %d", Data.Runs.Num()), SampleShader, CS, FIntVector(Data.Runs.Num(),1,1));
+        PS->BarTiles = GraphBuilder.CreateSRV(CreateStructuredBuffer(GraphBuilder, TEXT("Toon.BarTiles"), MakeConstArrayView(Data.TileData)));
+        PS->BarSamples = GraphBuilder.CreateSRV(Samples);
+    }
+    else
+    {
+        Common.BarSegments = EmptySRV;
+        PS->BarTiles = GraphBuilder.CreateSRV(GSystemTextures.GetDefaultStructuredBuffer(GraphBuilder, sizeof(uint32)));
+        PS->BarSamples = EmptySRV;
+    }
     PS->Inputs = Common;
-    PS->BarTiles = GraphBuilder.CreateSRV(CreateStructuredBuffer(GraphBuilder, TEXT("Toon.BarTiles"), MakeConstArrayView(Data.TileData)));
-    PS->BarSamples = GraphBuilder.CreateSRV(Samples);
+    const auto Metadata = View.GetSceneTextures().ToonEmissive;
+    PS->EnvironmentMode = EnvironmentMode;
+    PS->EnvironmentSettings = EnvironmentSettings;
+    PS->EnvironmentMetadata = EnvironmentMode && Metadata && HasBeenProduced(Metadata) ? Metadata : Black;
     PS->RowPatches = GraphBuilder.CreateSRV(bRows ? CreateStructuredBuffer(GraphBuilder, TEXT("Toon.RowPatches"),
         MakeConstArrayView(Data.Patches)) : EmptyBuffer);
     PS->RowThresholds = Data.RowThresholds;
@@ -319,6 +371,6 @@ FScreenPassTextureSlice AddToonCoveragePass(FRDGBuilder& GraphBuilder, const FVi
     Permutation.Set<FToonBarCoveragePS::FInk>(bInk);
     TShaderMapRef<FToonBarCoveragePS> Shader(View.ShaderMap, Permutation);
     const FScreenPassTextureViewport Viewport(Input);
-    AddDrawScreenPass(GraphBuilder, RDG_EVENT_NAME("Toon Bar Coverage %d", Data.Segments.Num() / TOON_BAR_SEGMENT_STRIDE), View, Viewport, Viewport, Shader, PS);
+    AddDrawScreenPass(GraphBuilder, RDG_EVENT_NAME("Toon Bar Coverage %d Environment %u", Data.Segments.Num() / TOON_BAR_SEGMENT_STRIDE, EnvironmentMode), View, Viewport, Viewport, Shader, PS);
     return FScreenPassTextureSlice::CreateFromScreenPassTexture(GraphBuilder, FScreenPassTexture(Output));
 }

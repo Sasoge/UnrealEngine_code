@@ -32,6 +32,7 @@ namespace ToonVSMReceiver
     // distant buildings does not increase the work of a pixel on this street.
     struct FSnapshot
     {
+        bool bEnvironmentDetail = false;
         TArray<FRow> Rows;
         FVector Origin = FVector::ZeroVector;
         TArray<FVector4f> Grid;
@@ -130,6 +131,7 @@ namespace ToonVSMReceiver
 
     struct FLevel
     {
+        bool bEnvironmentDetail = false;
         TMap<FString, TArray<FLocalRow>> Profiles;
         TArray<FBinding> Bindings;
         FName Package;
@@ -151,6 +153,8 @@ namespace ToonVSMReceiver
     {
         TArray<FString> Lines;
         const FString Section = TEXT("Toon.Structure ") + UWorld::RemovePIEPrefix(Level.Package.ToString());
+        Level.bEnvironmentDetail = false;
+        GConfig->GetBool(*Section, TEXT("EnvironmentDetail"), Level.bEnvironmentDetail, GEngineIni);
         GConfig->GetArray(*Section, TEXT("Row"), Lines, GEngineIni);
         for (const FString& Line : Lines)
         {
@@ -206,6 +210,7 @@ namespace ToonVSMReceiver
     static FSnapshot MakeSnapshot(const FLevel& Level)
     {
         FSnapshot Result;
+        Result.bEnvironmentDetail = Level.bEnvironmentDetail;
         int32 Rods = 0;
         for (const FBinding& Binding : Level.Bindings)
         {
@@ -218,7 +223,8 @@ namespace ToonVSMReceiver
                 if (Result.Rows.Num() >= TOON_VSM_MAX_ROWS)
                 {
                     UE_LOG(LogToonVSMReceiver, Warning, TEXT("Level exceeds %d structure rows, disabling automatic rows."), TOON_VSM_MAX_ROWS);
-                    return {};
+                    Result.Rows.Reset();
+                    return Result;
                 }
                 // Reflection changes the run direction. The other axis signs
                 // are chosen by the camera in GetToonVSMFaces.
@@ -236,8 +242,8 @@ namespace ToonVSMReceiver
             }
         }
         Result.BuildGrid();
-        UE_LOG(LogToonVSMReceiver, Verbose, TEXT("Level structures: %d components, %d rows, %d rods"),
-            Level.Bindings.Num(), Result.Rows.Num(), Rods);
+        UE_LOG(LogToonVSMReceiver, Verbose, TEXT("Level structures: %d components, %d rows, %d rods, environment detail %d"),
+            Level.Bindings.Num(), Result.Rows.Num(), Rods, int32(Result.bEnvironmentDetail));
         return Result;
     }
 
@@ -328,7 +334,7 @@ void UpdateToonStructureLevel(UWorld& World)
         Level.Profiles.Reset();
         ReadProfiles(Level);
     }
-    if (Level.Profiles.IsEmpty())
+    if (Level.Profiles.IsEmpty() && !Level.bEnvironmentDetail)
     {
         if (Level.bPublished) { ReleaseToonStructureLevel(World.Scene); }
         return;
@@ -356,7 +362,15 @@ void UpdateToonStructureLevel(UWorld& World)
         }
     }
     if (!bScan && !bChanged) { return; }
-    if (bScan) { Scan(Level, World); }
+    if (bScan)
+    {
+        if (Level.Profiles.IsEmpty())
+        {
+            Level.Bindings.Reset();
+            Level.Actors = World.GetActorCount();
+        }
+        else { Scan(Level, World); }
+    }
     Level.bPublished = true;
     ENQUEUE_RENDER_COMMAND(PublishToonStructures)(
         [Target = World.Scene, Data = MakeSnapshot(Level)](FRHICommandListImmediate&) mutable
@@ -374,6 +388,21 @@ void ReleaseToonStructureLevel(const FSceneInterface* Scene)
     }
 }
 
+
+// Screen-space detail works even when no analytic row projects into this view.
+// Resolve the map on the game thread only. Never read a UWorld from the render thread.
+bool IsToonEnvironmentDetailEnabled(const FViewInfo& View)
+{
+    using namespace ToonVSMReceiver;
+    if (!AutoLevel.GetValueOnRenderThread() || !View.Family || View.bIsSceneCapture
+        || View.bIsReflectionCapture || !View.IsPerspectiveProjection()) { return false; }
+    const int32 Setting = Shading.GetValueOnRenderThread();
+    if (Setting != -1 && Setting != 1) { return false; }
+    const auto* Scene = View.Family->Scene;
+    if (Scene == OwnerScene && !Manual.Rows.IsEmpty() && Owner.IsValid(true, true)) { return false; }
+    const FSnapshot* Snapshot = RenderLevels.Find(Scene);
+    return Snapshot && Snapshot->bEnvironmentDetail;
+}
 
 const FToonStructureView* FindToonStructureView(FRDGBuilder& GraphBuilder, const FViewInfo& View)
 {

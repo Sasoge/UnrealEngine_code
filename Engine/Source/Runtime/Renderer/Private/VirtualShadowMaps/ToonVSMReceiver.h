@@ -9,6 +9,7 @@ class UWorld;
 
 void UpdateToonStructureLevel(UWorld& World);
 void ReleaseToonStructureLevel(const FSceneInterface* Scene);
+bool IsToonEnvironmentDetailEnabled(const FViewInfo& View);
 
 BEGIN_SHADER_PARAMETER_STRUCT(FToonVSMReceiverParameters, )
     SHADER_PARAMETER(uint32, ToonVSMRowCount)

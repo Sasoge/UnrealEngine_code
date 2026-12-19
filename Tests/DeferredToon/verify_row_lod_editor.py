@@ -2,6 +2,8 @@
 No saves. Ordinary PIE frames retain jitter and history, unlike HighResShot.
 This exercises the configured CameraActor3, registered row profiles and normal PIE jitter.
 Run check_row_lod.py on the reported output directory after PIE exits.
+With -ToonEnvironmentTest, hold RowLOD fixed and compare environment detail
+instead. Use check_environment_detail.py for these sequences.
 """
 from pathlib import Path
 import struct
@@ -78,20 +80,48 @@ def run():
     else:
         raise RuntimeError(f'PIE viewport did not settle, last capture size {size}')
 
-    for label, mode, aa in [('stop0', 0, 4), ('stop1', 1, 4), ('pan0', 0, 4), ('pan1', 1, 4),
-                            ('tiers', 2, 4), ('off', 0, 2), ('on', 1, 2)]:
-        cmd('r.AntiAliasingMethod ' + str(aa))
-        cmd('r.Toon.Structure.RowLOD ' + str(mode))
-        move(0)
+    def record(label, frames, moving=False):
         pc.player_camera_manager.set_game_camera_cut_this_frame()
         yield from wait(70)
-        for i in range(48 if label.startswith('pan') else 1 if mode == 2 else 32):
-            if label.startswith('pan'):
+        for i in range(frames):
+            if moving:
                 move(i)
             path = out / f'{label}-{i:03}.png'
             size = yield from shot(path)
             if size != (1270, 1066):
                 raise RuntimeError(f'Unexpected capture size {size} for {path}')
+
+    if '-toonenvironmenttest' in u.SystemLibrary.get_command_line().lower().split():
+        cmd('r.Toon.Structure.RowLOD 1')
+        cmd('r.Toon.Structure.EnvironmentPixels 5')
+        cmd('r.Toon.Structure.EnvironmentStrength 0.8')
+        cameras = [('street', 1400.39, -8449.44, 567.16, .986, -17.569),
+                   ('wires', 1540, -8250, 246, 25, -145),
+                   ('tree', 1210, -8220, 172, 9, 19),
+                   ('facade', 2430, -7990, 260, 8, -115),
+                   ('crossing', 720, -8090, 135, 10, -168)]
+        for label, x, y, z, pitch, yaw in cameras:
+            cam.set_actor_location_and_rotation(u.Vector(x, y, z), u.Rotator(pitch=pitch, yaw=yaw, roll=0), False, True)
+            for mode in (0, 1, 2):
+                cmd(f'r.Toon.Structure.Environment {mode}')
+                yield from record(label + str(mode), 1 if mode == 2 else 32)
+        for aa, label in ((4, 'move'), (2, 'taa')):
+            cmd(f'r.AntiAliasingMethod {aa}')
+            for mode in (0, 1):
+                move(0)
+                cmd(f'r.Toon.Structure.Environment {mode}')
+                yield from record(label + str(mode), 48 if aa == 4 else 32, moving=aa == 4)
+        cmd('r.Toon.Structure.Environment 1')
+    else:
+        # Isolate the original analytic row comparison even on an opted-in map.
+        cmd('r.Toon.Structure.Environment 0')
+        for label, mode, aa in [('stop0', 0, 4), ('stop1', 1, 4), ('pan0', 0, 4), ('pan1', 1, 4),
+                                ('tiers', 2, 4), ('off', 0, 2), ('on', 1, 2)]:
+            cmd('r.AntiAliasingMethod ' + str(aa))
+            cmd('r.Toon.Structure.RowLOD ' + str(mode))
+            move(0)
+            moving = label.startswith('pan')
+            yield from record(label, 48 if moving else 1 if mode == 2 else 32, moving)
     cmd('r.AntiAliasingMethod 4')
     cmd('r.Toon.Structure.RowLOD 1')
     cmd('Toon.Test.ViewportSize 0 0')

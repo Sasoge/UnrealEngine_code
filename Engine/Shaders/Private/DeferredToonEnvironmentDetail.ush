@@ -1,0 +1,217 @@
+// Screen-sized details of the currently visible environment. No assumptions
+// about mesh names, instance transforms, spline axes or a particular light.
+#pragma once
+
+#include "DeferredToonSurfaceMetadata.ush"
+
+uint EnvironmentMode;
+float2 EnvironmentSettings; // maximum local span in render pixels, strength
+Texture2D EnvironmentMetadata;
+
+float EnvironmentDepth(int2 P)
+{
+    float DeviceZ = BarDeviceZ(P);
+    return DeviceZ > 0 ? ConvertFromDeviceZ(DeviceZ) : 1.e20;
+}
+
+float3 EnvironmentNormal(int2 P)
+{
+    return DecodeNormal(SceneTexturesStruct.GBufferATexture.Load(int3(P,0)).xyz);
+}
+
+// A single depth step is a silhouette, not evidence that the foreground is small.
+// Test opposite directions. A sloped plane also fails the two-sided ridge test.
+float2 EnvironmentPair(int2 P, int2 D, float Z, float InvFootprint, float3 N)
+{
+    if (!BarInside(P + D) || !BarInside(P - D)) return 0;
+    float2 Offset = (float2(EnvironmentDepth(P + D), EnvironmentDepth(P - D)) - Z) * InvFootprint;
+    float Ridge = smoothstep(0.65, 2.0, min(Offset.x, Offset.y));
+    float Similarity = max(dot(N, EnvironmentNormal(P + D)), dot(N, EnvironmentNormal(P - D)));
+    float Fold = (1 - smoothstep(0.56, 0.93, Similarity))
+        * (1 - smoothstep(1.25, 3.0, max(abs(Offset.x), abs(Offset.y))));
+    return float2(Ridge, Fold);
+}
+
+// The first ring recognizes subpixel changes. Wider probes see both boundaries
+// of small details such as a bracket even when its parent fills the screen.
+float2 EnvironmentFootprint(int2 P, float Z, float InvFootprint, float3 N, out float Narrow)
+{
+    const int2 Axes[4] = { int2(1,0), int2(0,1), int2(1,1), int2(1,-1) };
+    float2 Fine = 0;
+    float2 Outer = 0;
+    [unroll]
+    for (uint I = 0u; I < 4u; ++I)
+    {
+        float Length = I < 2u ? 1.0 : 1.41421356;
+        float Radius = EnvironmentSettings.x * 0.5 / Length;
+        int R = max(1, int(ceil(Radius)));
+        float2 Close = EnvironmentPair(P, Axes[I], Z, InvFootprint, N);
+        Fine = max(Fine, Close * saturate(Radius));
+        float2 Wide = EnvironmentPair(P, Axes[I] * R, Z, InvFootprint, N);
+        Outer = max(Outer, Wide * saturate(Radius - 1));
+    }
+    Narrow = Fine.x;
+    return max(Fine, Outer * 0.55);
+}
+
+float2 EnvironmentOwner(int2 P)
+{
+    if (HasBarFeatures != 0)
+    {
+        float4 F = BarFeatures.Load(int3(P,0));
+        return float2(F.g, F.a >= 0.5 ? saturate(F.b) : 0);
+    }
+    float2 Region = BarRegions.Load(int3(P,0)).xy;
+    return float2(floor(Region.x), abs(Region.y) * (1 - ToonTierWeights(Region.x).w));
+}
+
+// Reserve the full footprint of analytic rows including the junctions with
+// their crossbars. A per-tap rod hit would turn protection on/off with jitter.
+float EnvironmentRowSeparation(float3 Position, float InvFootprint)
+{
+    uint2 Range = ToonStructureCandidates(Position);
+    float Distance = 1.e20;
+    LOOP
+    for (uint I = 0u; I < Range.y; ++I)
+    {
+        uint Start = 4u * ToonStructureRowAt(Range.x + I);
+        float4 First = ToonStructureRows[Start];
+        float4 U = ToonStructureRows[Start + 1u];
+        float4 V = ToonStructureRows[Start + 2u];
+        float4 A = ToonStructureRows[Start + 3u];
+        float Step = length(A.xyz);
+        float3 P = Position - First.xyz;
+        float Along = dot(P, U.xyz);
+        // The coarse terminal post may sit one pitch beyond the last
+        // registered picket. Protect the joint, without extending its VSM.
+        float Cap = First.w > 1 ? min(Step, 24.0) : 0.0;
+        float End = max(-Along, Along - (First.w - 1) * Step) - U.w - Cap;
+        float Across = abs(dot(P, V.xyz)) - V.w;
+        float Height = abs(dot(P, A.xyz)) / Step - A.w;
+        Distance = min(Distance, max(End, max(Across, Height)));
+    }
+    // Never suppress a distant backing wall just because its projection
+    // happens to overlap a railing.
+    return smoothstep(2.0, 4.0, Distance * max(InvFootprint, 0.25));
+}
+
+void ResolveEnvironmentDetail(int2 P, inout float4 Color, inout float4 Ink, inout uint Guide)
+{
+    float2 Owner = EnvironmentOwner(P);
+    if (Owner.x < 0.5 || Owner.y <= 0) return;
+    float Z = EnvironmentDepth(P);
+    if (Z <= 0 || Z >= 65000) return;
+
+    float Packed = SceneTexturesStruct.GBufferBTexture.Load(int3(P,0)).a;
+    uint Model = DecodeShadingModelId(Packed);
+    if (Model != SHADINGMODELID_DEFAULT_LIT && Model != SHADINGMODELID_TWOSIDED_FOLIAGE
+        && Model != SHADINGMODELID_CLEAR_COAT && Model != SHADINGMODELID_SUBSURFACE
+        && Model != SHADINGMODELID_CLOTH && Model != SHADINGMODELID_TOON) return;
+#if !ALLOW_STATIC_LIGHTING
+    if ((DecodeSelectiveOutputMask(Packed) & IS_FIRST_PERSON_MASK) != 0) return;
+#endif
+    uint2 MetaSize;
+    EnvironmentMetadata.GetDimensions(MetaSize.x, MetaSize.y);
+    bool HasMetadata = all(MetaSize > 1);
+    float Metadata = HasMetadata ? EnvironmentMetadata.Load(int3(P,0)).a : 0;
+    uint Material = DecodeToonMaterialClass(Metadata);
+    if (Material == 5u || Metadata < 0.0) return;
+    bool Leaves = Model == SHADINGMODELID_TWOSIDED_FOLIAGE || Material == 3u || IsToonOutlineCluster(Metadata);
+
+    float3 N = EnvironmentNormal(P);
+    float InvFootprint = abs(View.ViewToClip._11) * View.ViewSizeAndInvSize.x * 0.5 / max(Z,0.01);
+    float Narrow;
+    float2 Detail = EnvironmentFootprint(P, Z, InvFootprint, N, Narrow);
+    float Influence = max(Detail.x, Detail.y * 0.78) * EnvironmentSettings.y * Owner.y;
+    BRANCH
+    if (Influence < 0.01) return;
+
+    // Registered geometry retains its analytic response, even if this frame
+    // had no supporting probes or its width exceeds the analytic coverage limit.
+    if (ToonVSMRowCount > 0u)
+    {
+        float3 Pos = SvPositionToTranslatedWorld(float4(float2(P) + 0.5, BarDeviceZ(P), 1));
+        Influence *= EnvironmentRowSeparation(Pos, InvFootprint);
+        if (Influence < 0.01) return;
+    }
+
+    float3 Base = SceneTexturesStruct.GBufferCTexture.Load(int3(P,0)).rgb;
+    float3 Body = sqrt(max(Color.rgb,0));
+    float4 Line = Ink;
+    float Support = 1;
+    float3 Back = 0;
+    float BackWeight = 0;
+    float Nearer = 0;
+    // Aggregate the visible, already graded faces, including multi-light and
+    // shadow-only channel results. Never borrow a nearer occluder or a label
+    // across a material boundary. Background is a separate coverage estimate.
+    const int2 Axes[4] = { int2(1,0), int2(0,1), int2(1,1), int2(1,-1) };
+    LOOP
+    for (uint K = 0; K < 4; ++K)
+    {
+        int2 D = Axes[K];
+        if (!BarInside(P + D) || !BarInside(P - D)) continue;
+        float2 Depths = float2(EnvironmentDepth(P + D), EnvironmentDepth(P - D));
+        float2 Offset = (Depths - Z) * InvFootprint;
+        Nearer = max(Nearer, smoothstep(0.75, 2.5, -min(Offset.x, Offset.y)));
+        float W = K < 2 ? 1.0 : 0.65;
+        if (Narrow > 0 && min(Offset.x, Offset.y) > 1.5
+            && abs(Depths.x - Depths.y) < 0.03 * min(Depths.x, Depths.y))
+        {
+            float3 A = sqrt(max(BarScene.Load(int3(P + D,0)).rgb,0));
+            float3 B = sqrt(max(BarScene.Load(int3(P - D,0)).rgb,0));
+            float Match = 1 - smoothstep(0.08, 0.45, length(A-B) / max(0.05, length(A+B)));
+            Back += (A+B) * (0.5 * W * Match);
+            BackWeight += W * Match;
+        }
+        [unroll]
+        for (uint Side = 0; Side < 2; ++Side)
+        {
+            int2 Q = Side == 0 ? P + D : P - D;
+            float SameDepth = 1 - smoothstep(0.55, 1.65, abs(Offset[Side]));
+            if (SameDepth <= 0) continue;
+            float2 Neighbor = EnvironmentOwner(Q);
+            if (Neighbor.x != Owner.x || Neighbor.y <= 0) continue;
+            if (DecodeShadingModelId(SceneTexturesStruct.GBufferBTexture.Load(int3(Q,0)).a) != Model) continue;
+            float OtherMetadata = HasMetadata ? EnvironmentMetadata.Load(int3(Q,0)).a : 0;
+            if (OtherMetadata < 0 || DecodeToonMaterialClass(OtherMetadata) != Material) continue;
+            float3 OtherBase = SceneTexturesStruct.GBufferCTexture.Load(int3(Q,0)).rgb;
+            float Contrast = length(Base - OtherBase) / max(0.06, length(Base + OtherBase));
+            float Amount = W * SameDepth * Neighbor.y * (1 - smoothstep(0.09, 0.42, Contrast));
+            Body += sqrt(max(BarScene.Load(int3(Q,0)).rgb,0)) * Amount;
+#if EXPORT_BAR_INK
+            Line += BarInk.Load(int3(Q,0)) * Amount;
+#endif
+            Support += Amount;
+        }
+    }
+    Body /= Support;
+    Line /= Support;
+    // Only a proven narrow foreground gets a fractional footprint. A single
+    // distant backing sample cannot wash out a silhouette against the sky.
+    // At a T-junction the apparent background changes with jitter. Retain
+    // the outline there, and don't wash a dense canopy into its backdrop.
+    float Gap = (Leaves ? 0.14 : 0.28) * Narrow * saturate(BackWeight * 0.68)
+        * (1 - smoothstep(2.0, 5.0, Support)) * (1 - Nearer);
+    Influence *= 1 - 0.85 * Nearer;
+    Body = lerp(Body, Back / max(BackWeight, 1.e-5), Gap);
+    // Preserve the dark core of the silhouette, simplify interior ink only.
+    float4 ReducedInk = lerp(Ink, Line, 0.56 * (1 - smoothstep(0.42, 0.9, Ink.a))) * (1 - Gap);
+    if (EnvironmentMode == 2u)
+    {
+        float3 Tint = Detail.x >= Detail.y ? float3(1.0,0.23,0.015) : float3(0.01,0.92,0.79);
+        Color.rgb = lerp(Color.rgb, Tint * View.PreExposure, saturate(2.4 * Influence));
+        Ink *= 1.0 - saturate(2.4 * Influence);
+        return;
+    }
+    Color.rgb = lerp(Color.rgb, Square(Body), Influence);
+    Ink = lerp(Ink, ReducedInk, Influence);
+
+    // Registered row IDs occupy 1..4096. The top bit reserves a disjoint
+    // namespace for reprojecting compatible small visible surfaces only.
+    if (Influence > 0.18)
+    {
+        uint Key = 0x8000u | ((uint(Owner.x) & 255u) << 7u) | ((Material & 7u) << 4u) | (Model & 15u);
+        Guide = (Key << 16u) | f32tof16(Z);
+    }
+}

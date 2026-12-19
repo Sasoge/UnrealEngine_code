@@ -17,41 +17,44 @@ struct FToonVSMFaces
     bool Active;
 };
 
-// Lookup is outside the light loop. Row centers use this view's translated space.
-// Keep the chosen pair stable over a bar, even when jitter selects another bevel.
-FToonVSMFaces GetToonVSMFaces(float3 Position)
+// The range addresses the packed row indices, or the rows themselves for small fixtures.
+uint2 ToonStructureCandidates(float3 Position)
 {
-    FToonVSMFaces Faces = (FToonVSMFaces)0;
     // Small fixtures keep their original layout. For a level, the rows are
     // followed by grid origin/scale, dimensions, then packed cell ranges and IDs.
-    uint Start = 0u;
-    uint Count = ToonVSMRowCount;
-    const bool Indexed = ToonVSMRowCount > TOON_STRUCTURE_LINEAR_ROWS;
     BRANCH
-    if (Indexed)
+    if (ToonVSMRowCount > TOON_STRUCTURE_LINEAR_ROWS)
     {
         uint Base = 4u * ToonVSMRowCount;
         float4 Grid = ToonStructureRows[Base];
         uint3 Size = uint3(ToonStructureRows[Base + 1u].xyz);
         float3 Coord = (Position - Grid.xyz) * Grid.w;
-        if (!all(Coord >= 0.0) || !all(Coord < float3(Size))) return Faces;
+        if (!all(Coord >= 0.0) || !all(Coord < float3(Size))) return 0;
         uint3 Cell = uint3(Coord);
         uint Id = Cell.x + Size.x * (Cell.y + Size.y * Cell.z);
         float4 Pair = ToonStructureRows[Base + 2u + (Id >> 1u)];
-        uint2 Range = uint2((Id & 1u) == 0u ? Pair.xy : Pair.zw);
-        Start = Range.x;
-        Count = Range.y;
+        return uint2((Id & 1u) == 0u ? Pair.xy : Pair.zw);
     }
+    return uint2(0u, ToonVSMRowCount);
+}
+
+uint ToonStructureRowAt(uint Slot)
+{
+    BRANCH
+    if (ToonVSMRowCount <= TOON_STRUCTURE_LINEAR_ROWS) return Slot;
+    return uint(ToonStructureRows[Slot >> 2u][Slot & 3u]);
+}
+
+// Lookup is outside the light loop. Row centers use this view's translated space.
+// Keep the chosen pair stable over a bar, even when jitter selects another bevel.
+FToonVSMFaces GetToonVSMFaces(float3 Position)
+{
+    FToonVSMFaces Faces = (FToonVSMFaces)0;
+    uint2 Range = ToonStructureCandidates(Position);
     LOOP
-    for (uint Candidate = 0u; Candidate < Count; ++Candidate)
+    for (uint Candidate = 0u; Candidate < Range.y; ++Candidate)
     {
-        uint Row = Candidate;
-        BRANCH
-        if (Indexed)
-        {
-            uint Slot = Start + Candidate;
-            Row = uint(ToonStructureRows[Slot >> 2u][Slot & 3u]);
-        }
+        uint Row = ToonStructureRowAt(Range.x + Candidate);
         const float4 First = ToonStructureRows[4 * Row];
         const float4 U = ToonStructureRows[4 * Row + 1];
         const float4 V = ToonStructureRows[4 * Row + 2];
