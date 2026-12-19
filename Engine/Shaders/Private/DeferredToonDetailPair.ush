@@ -1,0 +1,11 @@
+#pragma once
+
+// Opposing offsets in render pixels. A sloping plane or a one-sided
+// silhouette does not qualify as a small protrusion.
+float2 ToonDetailPair(float2 Offset, float Similarity)
+{
+    float Ridge = smoothstep(0.65, 2.0, min(Offset.x, Offset.y));
+    float Fold = (1 - smoothstep(0.56, 0.93, Similarity))
+        * (1 - smoothstep(1.25, 3.0, max(abs(Offset.x), abs(Offset.y))));
+    return float2(Ridge, Fold);
+}

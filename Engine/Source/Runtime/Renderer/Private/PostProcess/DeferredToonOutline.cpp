@@ -1,4 +1,5 @@
 #include "PostProcess/DeferredToonOutline.h"
+#include "PostProcess/DeferredToonCoverage.h"
 #include "PostProcess/PostProcessTonemap.h"
 
 #include "DeferredToonVolumeSceneProxy.h"
@@ -45,6 +46,8 @@ public:
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, OutlineFeaturesTexture)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, TierSelection)
         SHADER_PARAMETER(uint32, HasTierSelection)
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2D, FarImportanceTexture)
+        SHADER_PARAMETER(FVector2f, FarInkSettings)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, OutlineMaskTexture)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, OutlineLayersTexture)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, OutlineTextureAndReflection)
@@ -152,7 +155,8 @@ FScreenPassTexture AddDeferredToonOutlineInkPass(FRDGBuilder& GraphBuilder, cons
 FScreenPassTextureSlice AddDeferredToonOutlinePasses(
     FRDGBuilder& GraphBuilder, const FViewInfo& View, const FScreenPassTextureSlice& SceneColor,
     TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures, FRDGTextureRef Features, FRDGTextureRef Layers, FRDGTextureRef TextureAndReflection, FRDGTextureRef TierSelection,
-    const TArray<FDeferredToonVolumeSceneProxy*>& Volumes, uint32 DebugView, FDeferredToonOutlineInk* OutInk, uint32 RegionLayoutHash)
+    const TArray<FDeferredToonVolumeSceneProxy*>& Volumes, uint32 DebugView, FDeferredToonOutlineInk* OutInk,
+    uint32 RegionLayoutHash, FRDGTextureRef FarImportance)
 {
     check(Features && !Volumes.IsEmpty());
     const FScreenPassTexture Input = FScreenPassTexture::CopyFromSlice(GraphBuilder, SceneColor);
@@ -261,6 +265,8 @@ FScreenPassTextureSlice AddDeferredToonOutlinePasses(
         P->OutlineFeaturesTexture = Features;
         P->TierSelection = TierSelection ? TierSelection : Black;
         P->HasTierSelection = TierSelection != nullptr;
+        P->FarImportanceTexture = FarImportance ? FarImportance : Black;
+        P->FarInkSettings = FarImportance ? GetToonEnvironmentSettings() : FVector2f::ZeroVector;
         P->OutlineMaskTexture = Stage == 0 ? Black : (Stage == 1 || DebugView == 65u ? Mask : StableMask);
         P->OutlineLayersTexture = Layers ? Layers : Black;
         P->OutlineTextureAndReflection = TextureAndReflection ? TextureAndReflection : Black;

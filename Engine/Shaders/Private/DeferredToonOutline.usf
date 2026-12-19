@@ -8,6 +8,8 @@ Texture2D SceneColorTexture;
 #include "DeferredToonTiers.ush"
 Texture2D TierSelection;
 uint HasTierSelection;
+Texture2D FarImportanceTexture;
+float2 FarInkSettings;
 Texture2D OutlineFeaturesTexture;
 Texture2D OutlineMaskTexture;
 Texture2D OutlineLayersTexture;
@@ -66,6 +68,19 @@ float TransitionTone(float4 Feature)
     if (Feature.r < 0 && frac(-Feature.r) > 0) { return FarSurfaceTone(Feature.r); }
     float Code = (Feature.a - OutlineFlags(Feature.a)) * 192;
     return Code > 0.5 ? clamp((Code - 1) / 5, 0, 4) : -1;
+}
+
+// Test a wider pair in the already reconstructed, history-filtered tones.
+// Return -1 when there is no comparable pair (sky, crop or another owner).
+float FarStepSupport(float2 UV, float2 D, float Owner)
+{
+    if (!Inside(UV - D) || !Inside(UV + D)) { return -1; }
+    float4 A = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, UV - D, 0);
+    float4 B = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, UV + D, 0);
+    if (A.g != Owner || B.g != Owner || min(A.a,B.a) < 0.5) { return -1; }
+    float L = TransitionTone(A), R = TransitionTone(B);
+    if (min(L,R) < 0) { return -1; }
+    return smoothstep(0.18, 0.65, abs(L - R));
 }
 
 float4 OutlineTiers(float2 UV, float4 Feature)
@@ -218,6 +233,7 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
     const bool FarContour = CenterFeature.r < 0.0;
     const bool SurfaceInk = CenterTone >= 0;
     float2 FarGradient = 0;
+    float FarVariation = 0;
     // Keep major far silhouettes legible in display pixels after TSR.
     float FarWidth = max(Width, min(Style.x, 1.25));
     float FarMix = FarContour ? 1 : Tiers.z;
@@ -304,7 +320,9 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
                     && TransitionTone(NeighborFeature) >= 0)
                 {
                     float Delta = TransitionTone(NeighborFeature) - CenterTone;
-                    FarGradient += Axis * (Direction < 4 ? 0.5 : 0.25) * clamp(Delta, -1.0, 1.0);
+                    float TapDelta = (Direction < 4 ? 0.5 : 0.25) * clamp(Delta, -1.0, 1.0);
+                    FarGradient += Axis * TapDelta;
+                    FarVariation += abs(TapDelta);
                 }
                 // Draw on the darker side. Require a second pixel of the same
                 // fill behind it so isolated dark samples do not acquire ink.
@@ -354,6 +372,22 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
         float Crossing = saturate(1.15 - Distance) * smoothstep(0.16, 0.55, Slope);
         float Opacity = saturate(0.74 * FarWidth * min(RenderToDisplayScale.x, RenderToDisplayScale.y));
         float FarInk = Opacity * max(Crossing, smoothstep(0.37, 1.0, Slope));
+        [branch] if (FarInkSettings.y > 0 && FarMix > 0 && FarInk > 0)
+        {
+            float2 Importance = FarImportanceTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rg;
+            // Reach one pixel past the small-detail radius: the Sobel
+            // footprint itself straddles both sides of a transition.
+            float2 D = (1 + ceil(FarInkSettings.x * 0.5)) * Input_ExtentInverse;
+            float X = FarStepSupport(UV, float2(D.x,0), CenterFeature.g);
+            float Y = FarStepSupport(UV, float2(0,D.y), CenterFeature.g);
+            float Support = min(X,Y) < 0 ? 1 : max(X,Y);
+            float Coherence = smoothstep(0.34, 0.82, Slope / max(FarVariation, 1.e-4));
+            // Preserve the depth silhouette and the artist's width. Attenuate
+            // noisy interior returns before the temporal ink pass sees them.
+            FarInk *= lerp(Square(1 - FarInkSettings.y), 1.0, Support);
+            FarInk *= (1 + 0.16 * Importance.x * Coherence) * (1 - Importance.y * (0.55 - 0.40 * Coherence * Support));
+            FarInk = saturate(FarInk);
+        }
         Result.y = lerp(Result.y, FarInk, FarMix);
     }
     if (Sources.y > 0.0 && all(CenterTexture.rgb >= 0.0) && !FarContour

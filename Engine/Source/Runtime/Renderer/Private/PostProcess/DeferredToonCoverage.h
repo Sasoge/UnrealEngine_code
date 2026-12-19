@@ -7,6 +7,9 @@ struct FDeferredToonOutlineInk;
 struct FToonStructureView;
 class FSceneTextureUniformParameters;
 
+FVector2f GetToonEnvironmentSettings();
+uint32 GetToonFarStructureMode(const FViewInfo& View);
+
 struct FToonCoverageProjection
 {
     TArray<FVector4f> Segments;

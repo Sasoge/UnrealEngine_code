@@ -21,6 +21,9 @@ struct FDeferredToonFarImage
     FRDGTextureRef Color = nullptr;
     FRDGTextureRef Direct = nullptr;
     FRDGTextureRef Features = nullptr;
+    FRDGTextureRef Importance = nullptr;
+    uint32 StructureMode = 0;
+    uint32 StructureHash = 0;
 };
 
 FDeferredToonFarImage AddDeferredToonFarImage(FRDGBuilder& GraphBuilder, const FViewInfo& View,

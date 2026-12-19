@@ -17,7 +17,9 @@ namespace
     TAutoConsoleVariable<float> CVarToonEnvironmentPixels(TEXT("r.Toon.Structure.EnvironmentPixels"), 5.f,
         TEXT("Approximate maximum local detail width in render pixels (2-8)."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<float> CVarToonEnvironmentStrength(TEXT("r.Toon.Structure.EnvironmentStrength"), 0.8f,
-        TEXT("Maximum environment detail simplification (0-1). Does not affect registered rows."), ECVF_RenderThreadSafe);
+        TEXT("Strength of environment detail and far surface treatment (0-1)."), ECVF_RenderThreadSafe);
+    TAutoConsoleVariable<int32> CVarToonFarStructure(TEXT("r.Toon.Structure.Far"), 1,
+        TEXT("Surface mode in opted-in levels. 0: original, 1: structure-aware fill and ink, 2: preview, 3: fill only."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonBarCoverage(TEXT("r.Toon.Structure.Coverage"), 1,
         TEXT("0: disable, 1: reconstruct subpixel bars, 2: preview accepted coverage."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<float> CVarToonBarWidth(TEXT("r.Toon.Structure.CoveragePixels"), 1.25f,
@@ -30,6 +32,21 @@ namespace
         TEXT("Render-pixel height at the center of the transition to one contour."), ECVF_RenderThreadSafe);
     constexpr int32 CoverageTileSize = TOON_BAR_TILE_SIZE;
     constexpr int32 MaxCoverageReferences = 1 << 20;
+}
+
+FVector2f GetToonEnvironmentSettings()
+{
+    return FVector2f(FMath::Clamp(CVarToonEnvironmentPixels.GetValueOnRenderThread(), 2.f, 8.f),
+        FMath::Clamp(CVarToonEnvironmentStrength.GetValueOnRenderThread(), 0.f, 1.f));
+}
+
+uint32 GetToonFarStructureMode(const FViewInfo& View)
+{
+    const int32 Mode = FMath::Clamp(CVarToonFarStructure.GetValueOnRenderThread(), 0, 3);
+    if (!Mode || CVarToonEnvironmentDetail.GetValueOnRenderThread() != 1 || GetToonEnvironmentSettings().Y <= 0.f
+        || View.GetFeatureLevel() < ERHIFeatureLevel::SM6 || CVarToonBarCoverage.GetValueOnRenderThread() == 2
+        || CVarToonRowLOD.GetValueOnRenderThread() == 2 || !IsToonEnvironmentDetailEnabled(View)) { return 0; }
+    return uint32(Mode);
 }
 
 // Use the same jittered projection as the current GBuffer. Bin the projected
@@ -257,8 +274,7 @@ FScreenPassTextureSlice AddToonCoveragePass(FRDGBuilder& GraphBuilder, const FVi
         bBars = Forward && Forward->GetParameters()->NumLocalLights == Lights.LocalCount
             && (Lights.SunDirection.W <= 0 || (Sun && HasBeenProduced(Sun)));
     }
-    const FVector2f EnvironmentSettings(FMath::Clamp(CVarToonEnvironmentPixels.GetValueOnRenderThread(), 2.f, 8.f),
-        FMath::Clamp(CVarToonEnvironmentStrength.GetValueOnRenderThread(), 0.f, 1.f));
+    const FVector2f EnvironmentSettings = GetToonEnvironmentSettings();
     uint32 EnvironmentMode = uint32(FMath::Clamp(CVarToonEnvironmentDetail.GetValueOnRenderThread(), 0, 2));
     // The rows can fall back on unsupported light grids. Environment detail
     // only reads the already shaded result and has no light-grid dependency.

@@ -1096,6 +1096,10 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
     {
         FarImage = AddDeferredToonFarImage(GraphBuilder, View, OriginalSceneColor, RegionSelection, RegionPlan,
             Inputs.SceneTextures, FarFilter, FarPreview, FarMode, nullptr);
+        if (FarImage.StructureMode == 2)
+        {
+            return FScreenPassTextureSlice::CreateFromScreenPassTexture(GraphBuilder, FScreenPassTexture(FarImage.Color, OriginalSceneColor.ViewRect));
+        }
     }
     FIntRect AOCoverage = OriginalSceneColor.ViewRect;
     if (bAllowRegions && CVarToonAORegionCull.GetValueOnRenderThread() != 0)
@@ -1173,8 +1177,10 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
     if (StrokePreview.TextureSRV != Current.TextureSRV) { return StrokePreview; }
     if (bOutlineNeeded)
     {
+        uint32 OutlineLayout = FarMode ? HashCombineFast(RegionPlan.LayoutHash, FarMode) : RegionPlan.LayoutHash;
+        if (FarImage.StructureMode) { OutlineLayout = HashCombineFast(OutlineLayout, FarImage.StructureHash); }
         Current = AddDeferredToonOutlinePasses(GraphBuilder, View, Current, Inputs.SceneTextures, OutlineFeatures, OutlineLayers, OutlineTexture, RegionPlan.TierTransition > 0.f ? RegionSelection : nullptr, Volumes, OutlineDebug, Inputs.OutlineInk,
-            FarMode ? HashCombineFast(RegionPlan.LayoutHash, FarMode) : RegionPlan.LayoutHash);
+            OutlineLayout, FarImage.Importance);
     }
     if (!bOtherDebug && !OutlineDebug && FarPreview == 0)
     {

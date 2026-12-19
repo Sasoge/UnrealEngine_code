@@ -3,6 +3,7 @@
 #pragma once
 
 #include "DeferredToonSurfaceMetadata.ush"
+#include "DeferredToonDetailPair.ush"
 
 uint EnvironmentMode;
 float2 EnvironmentSettings; // maximum local span in render pixels, strength
@@ -25,11 +26,8 @@ float2 EnvironmentPair(int2 P, int2 D, float Z, float InvFootprint, float3 N)
 {
     if (!BarInside(P + D) || !BarInside(P - D)) return 0;
     float2 Offset = (float2(EnvironmentDepth(P + D), EnvironmentDepth(P - D)) - Z) * InvFootprint;
-    float Ridge = smoothstep(0.65, 2.0, min(Offset.x, Offset.y));
     float Similarity = max(dot(N, EnvironmentNormal(P + D)), dot(N, EnvironmentNormal(P - D)));
-    float Fold = (1 - smoothstep(0.56, 0.93, Similarity))
-        * (1 - smoothstep(1.25, 3.0, max(abs(Offset.x), abs(Offset.y))));
-    return float2(Ridge, Fold);
+    return ToonDetailPair(Offset, Similarity);
 }
 
 // The first ring recognizes subpixel changes. Wider probes see both boundaries

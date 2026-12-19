@@ -4,6 +4,9 @@ This exercises the configured CameraActor3, registered row profiles and normal P
 Run check_row_lod.py on the reported output directory after PIE exits.
 With -ToonEnvironmentTest, hold RowLOD fixed and compare environment detail
 instead. Use check_environment_detail.py for these sequences.
+With -ToonFarStructureTest, isolate the far filter in the street view. Use
+check_far_structure.py to compare the two AA methods and the depth control.
+Add -ToonFarTiming for an interleaved GPUTime CSV before taking screenshots.
 """
 from pathlib import Path
 import struct
@@ -24,6 +27,8 @@ busy = False
 
 
 def run():
+    far_test = '-toonfarstructuretest' in u.SystemLibrary.get_command_line().lower().split()
+    width, height = (1280, 800) if far_test else (1270, 1066)
     while True:
         worlds = u.EditorLevelLibrary.get_pie_worlds(False)
         if worlds:
@@ -56,7 +61,7 @@ def run():
         with path.open('rb') as png:
             return struct.unpack_from('>II', png.read(24), 16)
 
-    for c in ['Toon.Test.ViewportSize 1270 1066', 'r.AntiAliasingMethod 4', 'r.ScreenPercentage 67',
+    for c in [f'Toon.Test.ViewportSize {width} {height}', 'r.AntiAliasingMethod 4', 'r.ScreenPercentage 67',
               'ShowFlag.MotionBlur 0', 't.IdleWhenNotForeground 0', 'r.Toon.Structure.Coverage 1',
               'r.Toon.Structure.RowPitchPixels 2', 'r.Toon.Structure.RowHeightPixels 2']:
         cmd(c)
@@ -74,24 +79,84 @@ def run():
     ready = 0
     for attempt in range(24):
         size = yield from shot(probes / f'{attempt:02}.png')
-        ready = ready + 1 if size == (1270, 1066) else 0
+        ready = ready + 1 if size == (width, height) else 0
         if ready == 3:
             break
     else:
         raise RuntimeError(f'PIE viewport did not settle, last capture size {size}')
 
-    def record(label, frames, moving=False):
+    def record(label, frames, moving=False, motion=move):
         pc.player_camera_manager.set_game_camera_cut_this_frame()
         yield from wait(70)
         for i in range(frames):
             if moving:
-                move(i)
+                motion(i)
             path = out / f'{label}-{i:03}.png'
             size = yield from shot(path)
-            if size != (1270, 1066):
+            if size != (width, height):
                 raise RuntimeError(f'Unexpected capture size {size} for {path}')
 
-    if '-toonenvironmenttest' in u.SystemLibrary.get_command_line().lower().split():
+    if far_test:
+        def street(i=0):
+            cam.set_actor_location_and_rotation(
+                u.Vector(21.319152 - 2.47567*i, -5425.82333 - .34793*i, 1043.4447),
+                u.Rotator(pitch=-1.35, yaw=98, roll=0), False, True)
+            cam.camera_component.set_editor_property('field_of_view', 62)
+
+        for c in ['r.Toon.Structure.Environment 1', 'r.Toon.Structure.EnvironmentPixels 5',
+                  'r.Toon.Structure.EnvironmentStrength 0.8', 'r.Toon.DeferredVolumes.FarImageMode 2',
+                  'r.Toon.DeferredVolumes.RegionForceTier -1', 'r.Toon.Structure.RowLOD 1']:
+            cmd(c)
+        if '-toonfartiming' in u.SystemLibrary.get_command_line().lower().split():
+            street()
+            cmd('r.VSync 0')
+            cmd('t.MaxFPS 0')
+            cmd('r.GPUStatsEnabled 1')
+            yield from wait(300)
+            cmd(f'CSVProfile STARTFILE={out.name}_csv')
+            cmd('CSVProfile FRAMES=2060')
+            yield from wait(30)
+            for i, mode in enumerate([0, 1, 1, 0, 1, 0, 0, 1] * 5):
+                u.log(f'FAR_PAIR {i} {mode}')
+                cmd(f'r.Toon.Structure.Far {mode}')
+                yield from wait(50)
+            yield from wait(95)
+        for aa, label in ((4, 'tsr'), (2, 'taa')):
+            cmd(f'r.AntiAliasingMethod {aa}')
+            for mode in ((0, 1, 3) if aa == 4 else (0, 1)):
+                street()
+                cmd(f'r.Toon.Structure.Far {mode}')
+                yield from record(label + str(mode), 32)
+                yield from record(label + 'pan' + str(mode), 40, True, street)
+        cmd('r.AntiAliasingMethod 4')
+        for label, x, y, z, pitch, yaw, fov in [
+                ('match', 21.319152, -5425.82333, 1043.4447, -1.35, 98, 62),
+                ('north', 21.319152, -5425.82333, 1043.4447, 1.400102, 98, 45),
+                ('full', 21.319152, -5425.82333, 1043.4447, 1.400102, 98, 90),
+                ('street', -50.754, -8270.4, 108.3, 3.4, 0, 37)]:
+            cam.set_actor_location_and_rotation(u.Vector(x, y, z), u.Rotator(pitch=pitch, yaw=yaw, roll=0), False, True)
+            cam.camera_component.set_editor_property('field_of_view', fov)
+            for mode in (0, 1, 3, 2):
+                cmd(f'r.Toon.Structure.Far {mode}')
+                yield from record(label + str(mode), 1)
+        street()
+        cmd('r.AntiAliasingMethod 0')
+        cmd('r.ScreenPercentage 100')
+        for label, debug, tier in [('ink', 122, -1), ('depth', 121, -1), ('near', 122, 0)]:
+            cmd(f'r.Toon.DeferredVolumes.DebugView {debug}')
+            cmd(f'r.Toon.DeferredVolumes.RegionForceTier {tier}')
+            for mode in (0, 1):
+                cmd(f'r.Toon.Structure.Far {mode}')
+                yield from record(label + str(mode), 1)
+            if label == 'near':
+                yield from record('near_repeat', 1)
+        cmd('r.Toon.Structure.Far 2')
+        yield from record('near_preview', 1)
+        cmd('r.Toon.Structure.Far 1')
+        cmd('r.Toon.DeferredVolumes.RegionForceTier -1')
+        cmd('r.Toon.DeferredVolumes.DebugView 0')
+        cmd('r.ScreenPercentage 67')
+    elif '-toonenvironmenttest' in u.SystemLibrary.get_command_line().lower().split():
         cmd('r.Toon.Structure.RowLOD 1')
         cmd('r.Toon.Structure.EnvironmentPixels 5')
         cmd('r.Toon.Structure.EnvironmentStrength 0.8')

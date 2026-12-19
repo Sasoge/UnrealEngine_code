@@ -1,4 +1,18 @@
 #include "DeferredToonTiers.ush"
+#if FAR_IMPORTANCE
+#include "DeferredToonDetailPair.ush"
+float2 FarStructureSettings;
+uint FarStructureMode;
+Texture2D FarStructureTexture;
+
+// Compare unquantized albedo and the bounded white-receiver light response.
+// The floor keeps faint variations inside dark materials from dominating.
+float FarSurfaceGap(float4 A, float4 B)
+{
+    float3 D = abs(A.rgb - B.rgb) / max(A.rgb + B.rgb, 0.16);
+    return max(max3(D.r,D.g,D.b), abs(A.a - B.a) * 1.8);
+}
+#endif
 
 // Reconstruct continuous surface attributes before the box chooses its palette.
 // RGB is linear albedo. A is a bounded white-receiver response, negative for invalid taps.
@@ -19,8 +33,38 @@ float4 ReadFarSurface(float2 UV)
     return float4(G.BaseColor, R / (1 + R));
 }
 
-void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : SV_Target0)
+#if FAR_IMPORTANCE
+// R: a boundary between two supported surfaces. G: an isolated small return.
+// Use the unfiltered taps for both so tiny bars cannot acquire broad support
+// from the blur itself. A corner can have support on either axis.
+float2 FarAxis(float2 UV, float2 D, float Key, float4 Center, float Z, float3 N, float InvFootprint)
 {
+    float2 A = UV - D, B = UV + D;
+    if (!InsideFarView(A) || !InsideFarView(B)
+        || !ToonFarNeighbor(Key, Selection.SampleLevel(GlobalPointClampedSampler, A, 0).r)
+        || !ToonFarNeighbor(Key, Selection.SampleLevel(GlobalPointClampedSampler, B, 0).r)) { return 0; }
+    float4 L = ReadFarSurface(A), R = ReadFarSurface(B);
+    if (min(L.a,R.a) < 0) { return 0; }
+    float2 Offset = (float2(CalcSceneDepth(A), CalcSceneDepth(B)) - Z) * InvFootprint;
+    float3 NA = DecodeNormal(SceneTexturesStruct.GBufferATexture.SampleLevel(GlobalPointClampedSampler, A, 0).xyz);
+    float3 NB = DecodeNormal(SceneTexturesStruct.GBufferATexture.SampleLevel(GlobalPointClampedSampler, B, 0).xyz);
+    float2 Detail = ToonDetailPair(Offset, max(dot(N,NA), dot(N,NB)));
+    float Across = smoothstep(0.12, 0.43, FarSurfaceGap(L,R));
+    float Match = 1 - smoothstep(0.10, 0.42, min(FarSurfaceGap(L,Center), FarSurfaceGap(R,Center)));
+    float Narrow = max(max(Detail.x, Detail.y), (1 - Across) * (1 - Match));
+    return float2(Across * Match, Narrow);
+}
+#endif
+
+void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : SV_Target0
+#if FAR_IMPORTANCE
+    , out float2 Importance : SV_Target1
+#endif
+    )
+{
+#if FAR_IMPORTANCE
+    Importance = 0;
+#endif
     float2 UV = clamp(UVAndScreenPos.xy, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax);
     float2 Region = Selection.SampleLevel(GlobalPointClampedSampler, UV, 0).rg;
     Color = float4(0,0,0,-1);
@@ -30,6 +74,14 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : 
     if (Color.a < 0 || Filter.x <= 0 || Preview == 1) { return; }
     float Depth = CalcSceneDepth(UV);
     float3 N = DecodeNormal(SceneTexturesStruct.GBufferATexture.SampleLevel(GlobalPointClampedSampler, UV, 0).xyz);
+#if FAR_IMPORTANCE
+    float InvFootprint = abs(View.ViewToClip._11) * Input_ViewportSize.x * 0.5 / max(Depth, 0.01);
+    float2 Span = ceil(FarStructureSettings.x * 0.5) * Input_ExtentInverse;
+    Importance = max(FarAxis(UV, float2(Span.x,0), Region.x, Color, Depth, N, InvFootprint),
+                     FarAxis(UV, float2(0,Span.y), Region.x, Color, Depth, N, InvFootprint));
+    Importance.x *= 1 - Importance.y;
+    Importance *= FarStructureSettings.y;
+#endif
     float4 Sum = Color;
     float Weight = 1;
     [unroll] for (int Y = -1; Y <= 1; ++Y)
@@ -46,6 +98,9 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : 
             W *= smoothstep(0.06, 0.60, dot(N, OtherN));
             // Limit spill from sunlit returns into shadowed facades. Grazing road pixels need wider support.
             W *= 1 - (1 - saturate(N.z)) * smoothstep(0.22, 0.65, abs(Color.a - V.a));
+#if FAR_IMPORTANCE
+            W *= 1 - 0.34 * Importance.x * smoothstep(0.09, 0.35, FarSurfaceGap(Color,V));
+#endif
             Weight += W;
             Sum += W * V;
         }
@@ -55,7 +110,7 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : 
 #else
 // Reject disocclusions and moving primitives. Integrate continuous attributes,
 // never feed a selected palette index or last frame's outlines back into shading.
-void ReprojectSurface(float2 UV, uint Owner, float Facing, inout float4 Surface, inout float Shadow)
+void ReprojectSurface(float2 UV, uint Owner, float Facing, float KeepEdge, inout float4 Surface, inout float Shadow)
 {
     if (!HasHistory) { return; }
     float2 Screen = (UV - View.ScreenPositionScaleBias.wz) / View.ScreenPositionScaleBias.xy;
@@ -81,7 +136,11 @@ void ReprojectSurface(float2 UV, uint Owner, float Facing, inout float4 Surface,
             float4 Old = PreviousBands.SampleLevel(GlobalPointClampedSampler, Tap, 0);
             if (Old.x != Owner || abs(Old.y - PrevLog) > (Facing > 0.8 ? 0.085 : 0.035) || abs(Old.z - Facing) > 0.42) { continue; }
             float W = (X ? F.x : 1-F.x) * (Y ? F.y : 1-F.y);
-            Sum += W * PreviousSurface.SampleLevel(GlobalPointClampedSampler, Tap, 0);
+            float4 Prior = PreviousSurface.SampleLevel(GlobalPointClampedSampler, Tap, 0);
+#if FAR_IMPORTANCE
+            W *= 1 - KeepEdge * smoothstep(0.12, 0.38, FarSurfaceGap(Surface,Prior));
+#endif
+            Sum += W * Prior;
             SumShadow += W * Old.w;
             Total += W;
         }
@@ -111,6 +170,16 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : 
     Color = Source.SampleLevel(GlobalPointClampedSampler, UV, 0);
     State = 0;
     OutDirect = 0;
+    float2 Importance = 0;
+#if FAR_IMPORTANCE
+    Importance = FarStructureTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rg;
+    if (FarStructureMode == 2)
+    {
+        float3 Diagnostic = Importance.x * float3(0.02,0.8,1.0) + Importance.y * float3(1.0,0.19,0.01);
+        Color = float4(Diagnostic * View.PreExposure, 1);
+        return;
+    }
+#endif
     if (Color.a < 0) { return; }
     float Key = Selection.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
     uint Owner = uint(Key);
@@ -138,6 +207,16 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : 
                 float4 Delta = Color - V;
                 W *= 1 - (1 - saturate(N.z)) * smoothstep(0.22, 0.65, abs(Delta.a));
                 W *= exp2(-0.32 * float(X*X + Y*Y) - 1.4 * dot(Delta.rgb, Delta.rgb) - 5 * Delta.a * Delta.a);
+#if FAR_IMPORTANCE
+                // A tiny frame or slat should not dominate the neighboring
+                // plane. Retain depth/normal rejection and a nonzero center.
+                float2 Other = FarStructureTexture.SampleLevel(GlobalPointClampedSampler, Tap, 0).rg;
+                W *= 1 - 0.55 * Other.y;
+                W *= 1 - min(Importance.x, Other.x) * smoothstep(0.08, 0.30, FarSurfaceGap(Color,V));
+                // Spread the support of a small return without making a
+                // single outer tap dominate the next frame's reconstruction.
+                W *= 1 + 0.15 * Importance.y * min(float(X*X + Y*Y), 4.0);
+#endif
                 Sum += W * V;
                 LightSum += W * FarLight(Tap, Graded);
                 Weight += W;
@@ -146,7 +225,7 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : 
         Color = lerp(Color, Sum / Weight, saturate(Filter.x));
         OutDirect = lerp(OutDirect, LightSum / Weight, saturate(Filter.x));
     }
-    ReprojectSurface(UV, Owner, N.z, Color, OutDirect.a);
+    ReprojectSurface(UV, Owner, N.z, Importance.x * 0.15, Color, OutDirect.a);
     State = float4(Owner, log2(max(Depth, 1)), N.z, OutDirect.a);
 }
 #endif
