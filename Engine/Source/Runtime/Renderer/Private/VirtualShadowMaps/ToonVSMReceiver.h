@@ -11,6 +11,17 @@ void UpdateToonStructureLevel(UWorld& World);
 void ReleaseToonStructureLevel(const FSceneInterface* Scene);
 bool IsToonEnvironmentDetailEnabled(const FViewInfo& View);
 
+// The same representation is used in mesh space and in the scene snapshot.
+// Along and Up are half axes. Normal includes the scale of the depth tolerance.
+struct FToonWindowPlane
+{
+    FVector Center, Along, Up, Normal;
+    int32 Panes;
+    // Local depth of a matched balcony and its upper bound on the window.
+    FVector2f Balcony = FVector2f::ZeroVector;
+};
+TConstArrayView<FToonWindowPlane> GetToonWindowPlanes(const FViewInfo& View);
+
 BEGIN_SHADER_PARAMETER_STRUCT(FToonVSMReceiverParameters, )
     SHADER_PARAMETER(uint32, ToonVSMRowCount)
     SHADER_PARAMETER(uint32, ToonVSMMode)

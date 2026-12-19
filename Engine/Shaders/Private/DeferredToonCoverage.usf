@@ -65,6 +65,8 @@ float2 BarStyleWeights(int2 Pixel)
     return Eligible;
 }
 
+#include "DeferredToonWindowGroups.ush"
+
 #if COMPUTESHADER
 StructuredBuffer<uint2> BarRuns;
 RWStructuredBuffer<float4> OutBarSamples;
@@ -512,6 +514,11 @@ void BarCoveragePS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPos
     if (EnvironmentMode != 0 && !Painted)
     {
         ResolveEnvironmentDetail(Pixel, OutColor, Ink, OutGuide);
+    }
+    BRANCH
+    if (WindowTilesX != 0)
+    {
+        ResolveToonWindow(Pixel, SvPosition.xy - View.ViewRectMin.xy, OutColor.rgb, Ink, OutGuide);
     }
 #if EXPORT_BAR_INK
     OutInk = Ink;

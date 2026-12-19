@@ -34,6 +34,7 @@ namespace ToonVSMReceiver
     {
         bool bEnvironmentDetail = false;
         TArray<FRow> Rows;
+        TArray<FToonWindowPlane> Windows;
         FVector Origin = FVector::ZeroVector;
         TArray<FVector4f> Grid;
 
@@ -133,6 +134,7 @@ namespace ToonVSMReceiver
     {
         bool bEnvironmentDetail = false;
         TMap<FString, TArray<FLocalRow>> Profiles;
+        TMap<FString, TArray<FToonWindowPlane>> Windows;
         TArray<FBinding> Bindings;
         FName Package;
         int32 Actors = -1;
@@ -155,6 +157,29 @@ namespace ToonVSMReceiver
         const FString Section = TEXT("Toon.Structure ") + UWorld::RemovePIEPrefix(Level.Package.ToString());
         Level.bEnvironmentDetail = false;
         GConfig->GetBool(*Section, TEXT("EnvironmentDetail"), Level.bEnvironmentDetail, GEngineIni);
+        Level.Windows.Reset();
+        if (Level.bEnvironmentDetail) { GConfig->GetArray(*Section, TEXT("Window"), Lines, GEngineIni); }
+        for (const FString& Line : Lines)
+        {
+            TArray<FString> F;
+            Line.ParseIntoArrayWS(F);
+            double V[6]{};
+            bool Valid = F.Num() == 8 && (F[1] == TEXT("+X") || F[1] == TEXT("-X") || F[1] == TEXT("+Y") || F[1] == TEXT("-Y"));
+            for (int32 I = 0; Valid && I < 6; ++I)
+            {
+                Valid = F[I+2].IsNumeric() && LexTryParseString(V[I], *F[I+2]) && FMath::IsFinite(V[I]) && FMath::Abs(V[I]) <= 1.e6;
+            }
+            if (!Valid || V[3] <= 0 || V[4] <= 0 || V[5] < 2 || V[5] > 256 || V[5] != int32(V[5]))
+            {
+                UE_LOG(LogToonVSMReceiver, Warning, TEXT("Skipping invalid window group %s"), *Line);
+                continue;
+            }
+            const bool X = F[1][1] == 'X';
+            Level.Windows.FindOrAdd(F[0]).Add(FToonWindowPlane{
+                FVector(V[0], V[1], V[2]), (X ? FVector::YAxisVector : FVector::XAxisVector) * V[3],
+                FVector::ZAxisVector * V[4], (X ? FVector::XAxisVector : FVector::YAxisVector) * (F[1][0] == '-' ? -1. : 1.), int32(V[5])});
+        }
+        Lines.Reset();
         GConfig->GetArray(*Section, TEXT("Row"), Lines, GEngineIni);
         for (const FString& Line : Lines)
         {
@@ -199,7 +224,7 @@ namespace ToonVSMReceiver
             {
                 UStaticMesh* Mesh = Component->GetStaticMesh();
                 if (Mesh && !Component->IsA<UInstancedStaticMeshComponent>() && !Component->IsA<USplineMeshComponent>()
-                    && Level.Profiles.Contains(Mesh->GetPathName()))
+                    && (Level.Profiles.Contains(Mesh->GetPathName()) || Level.Windows.Contains(Mesh->GetPathName())))
                 {
                     Level.Bindings.Add(FBinding{Component, Mesh, Component->GetComponentTransform(), Visible(*Component, World.IsGameWorld())});
                 }
@@ -212,13 +237,28 @@ namespace ToonVSMReceiver
         FSnapshot Result;
         Result.bEnvironmentDetail = Level.bEnvironmentDetail;
         int32 Rods = 0;
+        TMultiMap<const AActor*, int32> ActorRows;
+        TArray<const AActor*> WindowOwners;
         for (const FBinding& Binding : Level.Bindings)
         {
             if (!Binding.bVisible) { continue; }
             const FTransform& Transform = Binding.Transform;
             const FVector Scale = Transform.GetScale3D();
             if (Scale.GetAbs().GetMin() < 1.e-4 || Transform.ContainsNaN()) { continue; }
-            for (const FLocalRow& Local : Level.Profiles.FindChecked(Binding.Mesh->GetPathName()))
+            const FString Path = Binding.Mesh->GetPathName();
+            if (const auto* Groups = Level.Windows.Find(Path))
+            {
+                for (const FToonWindowPlane& G : *Groups)
+                {
+                    Result.Windows.Add(FToonWindowPlane{Transform.TransformPosition(G.Center),
+                        Transform.TransformVector(G.Along), Transform.TransformVector(G.Up),
+                        Transform.TransformVector(G.Normal), G.Panes});
+                    WindowOwners.Add(Binding.Component->GetOwner());
+                }
+            }
+            const auto* Profile = Level.Profiles.Find(Path);
+            if (!Profile) { continue; }
+            for (const FLocalRow& Local : *Profile)
             {
                 if (Result.Rows.Num() >= TOON_VSM_MAX_ROWS)
                 {
@@ -239,9 +279,37 @@ namespace ToonVSMReceiver
                 Row.PhysicalSection = FVector2f(Local.PhysicalSection.X * FMath::Abs(U), Local.PhysicalSection.Y * FMath::Abs(V));
                 Row.Spacing = float(Local.Step * FMath::Abs(U));
                 Rods += Row.Count;
+                if (!Level.Windows.IsEmpty()) { ActorRows.Add(Binding.Component->GetOwner(), Result.Rows.Num() - 1); }
+            }
+        }
+        // Match only a parallel run spanning this opening on the same actor.
+        // This permits the lip and handrail to join the distant facade without
+        // broadly relaxing the z test for wires, trees or unrelated balconies.
+        for (int32 I = 0; I < Result.Windows.Num(); ++I)
+        {
+            auto& G = Result.Windows[I];
+            if (!WindowOwners[I]) { continue; }
+            for (auto It = ActorRows.CreateConstKeyIterator(WindowOwners[I]); It; ++It)
+            {
+                const FRow& Row = Result.Rows[It.Value()];
+                const FVector Run = Row.Rotation.GetAxisX();
+                const double HalfRun = 0.5 * (Row.Count - 1) * Row.Spacing;
+                const FVector Delta = Row.Center + HalfRun * Run - G.Center;
+                const double Front = FVector::DotProduct(Delta, G.Normal) / G.Normal.SizeSquared();
+                const double Height = G.Up.Size();
+                const double Z = FVector::DotProduct(Delta, G.Up) / Height;
+                if (Front < 30 || Front > 160 || FMath::Abs(FVector::DotProduct(Run, G.Along.GetSafeNormal())) < 0.995
+                    || FMath::Abs(FVector::DotProduct(Row.Rotation.GetAxisZ(), G.Up)) < 0.995 * Height
+                    || FMath::Abs(FVector::DotProduct(Delta, G.Along.GetSafeNormal())) + 0.9 * G.Along.Size() > HalfRun
+                    || FMath::Abs(Z - Row.HalfSize.Z + Height) > 0.3 * Height || Z >= 0.) { continue; }
+                if (G.Balcony.X == 0.f || Front < G.Balcony.X)
+                {
+                    G.Balcony = FVector2f(float(Front), float((Z + Row.HalfSize.Z) / Height));
+                }
             }
         }
         Result.BuildGrid();
+        UE_LOG(LogToonVSMReceiver, Verbose, TEXT("Toon window groups: %d"), Result.Windows.Num());
         UE_LOG(LogToonVSMReceiver, Verbose, TEXT("Level structures: %d components, %d rows, %d rods, environment detail %d"),
             Level.Bindings.Num(), Result.Rows.Num(), Rods, int32(Result.bEnvironmentDetail));
         return Result;
@@ -364,7 +432,7 @@ void UpdateToonStructureLevel(UWorld& World)
     if (!bScan && !bChanged) { return; }
     if (bScan)
     {
-        if (Level.Profiles.IsEmpty())
+        if (Level.Profiles.IsEmpty() && Level.Windows.IsEmpty())
         {
             Level.Bindings.Reset();
             Level.Actors = World.GetActorCount();
@@ -402,6 +470,15 @@ bool IsToonEnvironmentDetailEnabled(const FViewInfo& View)
     if (Scene == OwnerScene && !Manual.Rows.IsEmpty() && Owner.IsValid(true, true)) { return false; }
     const FSnapshot* Snapshot = RenderLevels.Find(Scene);
     return Snapshot && Snapshot->bEnvironmentDetail;
+}
+
+TConstArrayView<FToonWindowPlane> GetToonWindowPlanes(const FViewInfo& View)
+{
+    if (IsToonEnvironmentDetailEnabled(View))
+    {
+        return ToonVSMReceiver::RenderLevels.FindChecked(View.Family->Scene).Windows;
+    }
+    return {};
 }
 
 const FToonStructureView* FindToonStructureView(FRDGBuilder& GraphBuilder, const FViewInfo& View)

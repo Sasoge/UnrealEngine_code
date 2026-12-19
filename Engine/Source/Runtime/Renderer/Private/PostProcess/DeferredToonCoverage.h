@@ -6,6 +6,7 @@ class FViewInfo;
 struct FDeferredToonOutlineInk;
 struct FToonStructureView;
 class FSceneTextureUniformParameters;
+class FDeferredToonVolumeSceneProxy;
 
 FVector2f GetToonEnvironmentSettings();
 uint32 GetToonFarStructureMode(const FViewInfo& View);
@@ -28,4 +29,5 @@ void ProjectToonCoverage(const FViewInfo& View, FToonStructureView& Entry,
 
 FScreenPassTextureSlice AddToonCoveragePass(FRDGBuilder& GraphBuilder, const FViewInfo& View,
     FScreenPassTextureSlice Scene, TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures,
-    FRDGTextureRef Features, FRDGTextureRef Regions, FDeferredToonOutlineInk* Ink);
+    FRDGTextureRef Features, FRDGTextureRef Regions, FDeferredToonOutlineInk* Ink,
+    const FScreenPassTextureSlice& BeforeInk, TConstArrayView<FDeferredToonVolumeSceneProxy*> WindowStyles);

@@ -1175,6 +1175,7 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
     }
     const FScreenPassTextureSlice StrokePreview = bOtherDebug ? Current : DrawDeferredToonStrokePreview(GraphBuilder, View, Current, OutlineFeatures, OutlineLayers, OutlineTexture);
     if (StrokePreview.TextureSRV != Current.TextureSRV) { return StrokePreview; }
+    const FScreenPassTextureSlice BeforeInk = Current;
     if (bOutlineNeeded)
     {
         uint32 OutlineLayout = FarMode ? HashCombineFast(RegionPlan.LayoutHash, FarMode) : RegionPlan.LayoutHash;
@@ -1185,7 +1186,8 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
     if (!bOtherDebug && !OutlineDebug && FarPreview == 0)
     {
         Current = AddToonCoveragePass(GraphBuilder, View, Current, Inputs.SceneTextures,
-            bWriteFeatures ? OutlineFeatures : nullptr, RegionSelection, Inputs.OutlineInk);
+            bWriteFeatures ? OutlineFeatures : nullptr, RegionSelection, Inputs.OutlineInk, BeforeInk,
+            FarImage.Importance ? MakeConstArrayView(Volumes) : TConstArrayView<FDeferredToonVolumeSceneProxy*>());
     }
 	return Current;
 }

@@ -1,5 +1,6 @@
 #include "PostProcess/DeferredToonCoverage.h"
 #include "PostProcess/DeferredToonOutline.h"
+#include "DeferredToonVolumeSceneProxy.h"
 #include "ToonCoverageDefinitions.h"
 #include "VirtualShadowMaps/ToonStructureLighting.h"
 #include "DataDrivenShaderPlatformInfo.h"
@@ -20,6 +21,10 @@ namespace
         TEXT("Strength of environment detail and far surface treatment (0-1)."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonFarStructure(TEXT("r.Toon.Structure.Far"), 1,
         TEXT("Surface mode in opted-in levels. 0: original, 1: structure-aware fill and ink, 2: preview, 3: fill only."), ECVF_RenderThreadSafe);
+    TAutoConsoleVariable<int32> CVarToonFarWindows(TEXT("r.Toon.Structure.FarWindows"), 1,
+        TEXT("Far 1 only. 0: no pane grouping, 1: group distant windows, 2: preview accepted groups."), ECVF_RenderThreadSafe);
+    TAutoConsoleVariable<float> CVarToonWindowPixels(TEXT("r.Toon.Structure.WindowPixels"), 16.f,
+        TEXT("Projected pane size in render pixels at the midpoint of the grouping transition."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonBarCoverage(TEXT("r.Toon.Structure.Coverage"), 1,
         TEXT("0: disable, 1: reconstruct subpixel bars, 2: preview accepted coverage."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<float> CVarToonBarWidth(TEXT("r.Toon.Structure.CoveragePixels"), 1.25f,
@@ -200,6 +205,91 @@ void ProjectToonCoverage(const FViewInfo& View, FToonStructureView& Entry,
 
 namespace
 {
+    struct FWindowProjection
+    {
+        TArray<FVector4f> Planes;
+        TArray<uint32> Indices;
+        int32 TilesX = 0;
+    };
+
+    // Bin only front-facing windows with small panes. The same homogeneous
+    // plane drives the source samples and analytic coverage under camera motion.
+    bool ProjectToonWindows(const FViewInfo& View, float Threshold, FWindowProjection& Out)
+    {
+        const auto Windows = GetToonWindowPlanes(View);
+        // 14 bits for the scene index, 10 for fade. Keep the index stable
+        // when other windows leave the frustum or change projected size.
+        if (Windows.IsEmpty() || Windows.Num() > 16384) { return false; }
+        const FIntPoint Size = View.ViewRect.Size();
+        const FIntPoint Grid = FIntPoint::DivideAndRoundUp(Size, CoverageTileSize);
+        if (Grid.X <= 0 || Grid.Y <= 0 || int64(Grid.X) * Grid.Y > MaxCoverageReferences) { return false; }
+        const auto& Matrices = View.ViewMatrices;
+        const auto& VP = Matrices.GetTranslatedViewProjectionMatrix();
+        auto Homogeneous = [&](FVector4 V)
+        {
+            return FVector((V.W + V.X) * (0.5 * Size.X), (V.W - V.Y) * (0.5 * Size.Y), V.W);
+        };
+        TArray<TArray<uint32, TInlineAllocator<2>>> Bins;
+        Bins.SetNum(Grid.X * Grid.Y);
+        int32 Links = 0;
+        for (int32 WindowId = 0; WindowId < Windows.Num(); ++WindowId)
+        {
+            const FToonWindowPlane& G = Windows[WindowId];
+            const FVector ToView = Matrices.GetViewOrigin() - G.Center;
+            const double DepthScale = G.Normal.Size();
+            const double Distance = FVector::DotProduct(ToView, G.Normal) / DepthScale;
+            if (Distance <= 0.15 * ToView.Size()) { continue; }
+            const FVector O = Homogeneous(VP.TransformPosition(G.Center + Matrices.GetPreViewTranslation()));
+            const FVector U = Homogeneous(VP.TransformVector(G.Along));
+            const FVector V = Homogeneous(VP.TransformVector(G.Up));
+            if (O.Z <= FMath::Abs(U.Z) + FMath::Abs(V.Z) + 1.) { continue; }
+            const FVector2D A(U.X - U.Z * O.X / O.Z, U.Y - U.Z * O.Y / O.Z);
+            const FVector2D B(V.X - V.Z * O.X / O.Z, V.Y - V.Z * O.Y / O.Z);
+            const double Pane = 2. * FMath::Sqrt(FMath::Abs(A.X*B.Y - A.Y*B.X) / G.Panes) / O.Z;
+            const double Blend = (1. - FMath::SmoothStep(0.6 * Threshold, 1.4 * Threshold, Pane))
+                * FMath::SmoothStep(1.0, 3.0, Pane) * FMath::SmoothStep(0.15, 0.40, Distance / ToView.Size());
+            if (Blend <= 0.) { continue; }
+            FVector2D Lo(Size.X, Size.Y), Hi(0., 0.);
+            for (const FVector& Q : {O-U-V, O-U+V, O+U-V, O+U+V})
+            {
+                Lo.X = FMath::Min(Lo.X, Q.X/Q.Z - 4.);
+                Lo.Y = FMath::Min(Lo.Y, Q.Y/Q.Z - 4.);
+                Hi.X = FMath::Max(Hi.X, Q.X/Q.Z + 4.);
+                Hi.Y = FMath::Max(Hi.Y, Q.Y/Q.Z + 4.);
+            }
+            if (Lo.X >= Size.X || Lo.Y >= Size.Y || Hi.X <= 0. || Hi.Y <= 0.) { continue; }
+            const uint32 Index = Out.Planes.Num() / 4;
+            Out.Planes.Emplace(FVector3f(O), float(WindowId * 1024 + FMath::RoundToInt(Blend * 1023.)));
+            Out.Planes.Emplace(FVector3f(U), float(Distance));
+            Out.Planes.Emplace(FVector3f(V), float(DepthScale));
+            // Convert the ray hit from the glass plane to the true balcony
+            // height before deciding if that nearer surface belongs to it.
+            Out.Planes.Emplace(G.Balcony.X, G.Balcony.Y,
+                float(FVector::DotProduct(ToView, G.Up) / G.Up.SizeSquared()), 0.f);
+            const int32 EndX = int32(FMath::Min(Hi.X, double(Size.X-1))) / CoverageTileSize;
+            const int32 EndY = int32(FMath::Min(Hi.Y, double(Size.Y-1))) / CoverageTileSize;
+            for (int32 Y = int32(FMath::Max(Lo.Y, 0.)) / CoverageTileSize; Y <= EndY; ++Y)
+            {
+                for (int32 X = int32(FMath::Max(Lo.X, 0.)) / CoverageTileSize; X <= EndX; ++X)
+                {
+                    if (++Links > MaxCoverageReferences) { return false; }
+                    Bins[Y*Grid.X + X].Add(Index);
+                }
+            }
+        }
+        if (!Links) { return false; }
+        Out.TilesX = Grid.X;
+        Out.Indices.Reserve(Bins.Num() + 1 + Links);
+        Out.Indices.SetNumUninitialized(Bins.Num() + 1);
+        for (int32 I = 0; I < Bins.Num(); ++I)
+        {
+            Out.Indices[I] = Out.Indices.Num();
+            if (!Bins[I].IsEmpty()) { Out.Indices.Append(Bins[I].GetData(), Bins[I].Num()); }
+        }
+        Out.Indices[Bins.Num()] = Out.Indices.Num();
+        return true;
+    }
+
     BEGIN_SHADER_PARAMETER_STRUCT(FBarCoverageInputs, )
         SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
         SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneTextureUniformParameters, SceneTextures)
@@ -209,6 +299,7 @@ namespace
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, BarInk)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, BarFeatures)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, BarRegions)
+        SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, WindowPlanes)
         SHADER_PARAMETER(uint32, HasBarFeatures)
         SHADER_PARAMETER(uint32, HasBarRegions)
     END_SHADER_PARAMETER_STRUCT()
@@ -230,6 +321,22 @@ namespace
         END_SHADER_PARAMETER_STRUCT()
     };
     IMPLEMENT_GLOBAL_SHADER(FToonBarSamplesCS, "/Engine/Private/DeferredToonCoverage.usf", "BarSamplesCS", SF_Compute);
+
+    class FToonWindowSamplesCS : public FGlobalShader
+    {
+        DECLARE_GLOBAL_SHADER(FToonWindowSamplesCS);
+        SHADER_USE_PARAMETER_STRUCT(FToonWindowSamplesCS, FGlobalShader);
+        static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& P)
+        {
+            return FToonBarSamplesCS::ShouldCompilePermutation(P);
+        }
+        BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+            SHADER_PARAMETER_STRUCT_INCLUDE(FBarCoverageInputs, Inputs)
+            SHADER_PARAMETER_RDG_TEXTURE(Texture2D, WindowScene)
+            SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<float4>, OutWindowSamples)
+        END_SHADER_PARAMETER_STRUCT()
+    };
+    IMPLEMENT_GLOBAL_SHADER(FToonWindowSamplesCS, "/Engine/Private/DeferredToonCoverage.usf", "WindowSamplesCS", SF_Compute);
 
     class FToonBarCoveragePS : public FGlobalShader
     {
@@ -254,6 +361,11 @@ namespace
             SHADER_PARAMETER(uint32, EnvironmentMode)
             SHADER_PARAMETER(FVector2f, EnvironmentSettings)
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, EnvironmentMetadata)
+            SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, WindowTiles)
+            SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, WindowSamples)
+            SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, WindowStyles)
+            SHADER_PARAMETER(uint32, WindowTilesX)
+            SHADER_PARAMETER(uint32, WindowMode)
             RENDER_TARGET_BINDING_SLOTS()
         END_SHADER_PARAMETER_STRUCT()
     };
@@ -262,7 +374,8 @@ namespace
 
 FScreenPassTextureSlice AddToonCoveragePass(FRDGBuilder& GraphBuilder, const FViewInfo& View,
     FScreenPassTextureSlice Scene, TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures,
-    FRDGTextureRef Features, FRDGTextureRef Regions, FDeferredToonOutlineInk* Ink)
+    FRDGTextureRef Features, FRDGTextureRef Regions, FDeferredToonOutlineInk* Ink,
+    const FScreenPassTextureSlice& BeforeInk, TConstArrayView<FDeferredToonVolumeSceneProxy*> WindowStyles)
 {
     const FToonStructureView* Entry = FindToonStructureView(GraphBuilder, View);
     bool bBars = Entry && Entry->Coverage.Mode && Entry->Lighting.bSupported;
@@ -313,6 +426,7 @@ FScreenPassTextureSlice AddToonCoveragePass(FRDGBuilder& GraphBuilder, const FVi
     Common.BarRegions = Regions ? Regions : Black;
     Common.HasBarFeatures = Features != nullptr;
     Common.HasBarRegions = Regions != nullptr;
+    Common.WindowPlanes = EmptySRV;
     const bool bRows = !Data.Patches.IsEmpty();
     const bool bWriteGuide = Ink && (Data.Mode == 1 || EnvironmentMode == 1) && EnvironmentMode != 2;
     if (bWriteGuide)
@@ -327,6 +441,47 @@ FScreenPassTextureSlice AddToonCoveragePass(FRDGBuilder& GraphBuilder, const FVi
         }
     }
     auto* PS = GraphBuilder.AllocParameters<FToonBarCoveragePS::FParameters>();
+    PS->WindowMode = 0;
+    PS->WindowTilesX = 0;
+    PS->WindowSamples = EmptySRV;
+    PS->WindowStyles = EmptySRV;
+    PS->WindowTiles = GraphBuilder.CreateSRV(GSystemTextures.GetDefaultStructuredBuffer(GraphBuilder, sizeof(uint32)));
+    const int32 WindowMode = FMath::Clamp(CVarToonFarWindows.GetValueOnRenderThread(), 0, 2);
+    const float WindowPixels = FMath::Clamp(CVarToonWindowPixels.GetValueOnRenderThread(), 4.f, 48.f);
+    FWindowProjection Windows;
+    if (WindowMode && Regions && EnvironmentMode == 1 && !WindowStyles.IsEmpty()
+        && ProjectToonWindows(View, WindowPixels, Windows))
+    {
+        TArray<FVector4f> Styles;
+        const float RenderScale = float(View.ViewRect.Width()) / FMath::Max(View.UnscaledViewRect.Width(), 1);
+        for (const auto* Volume : WindowStyles)
+        {
+            const bool Supported = Volume && (Volume->OutputMode == 3 || Volume->OutputMode == 4);
+            const bool Draw = Supported && Volume->bEnableOutline && Volume->bOutlineDiffuseBands;
+            const auto Color = Draw ? Volume->OutlineColor : FLinearColor::Black;
+            Styles.Emplace(Color.R, Color.G, Color.B, Draw ? Volume->OutlineOpacity : 0.f);
+            Styles.Emplace(Draw ? Volume->OutlineWidth * RenderScale : 0.f, Supported ? 1.f : 0.f, 0.f, 0.f);
+        }
+        Common.WindowPlanes = GraphBuilder.CreateSRV(CreateStructuredBuffer(GraphBuilder, TEXT("Toon.WindowPlanes"), MakeConstArrayView(Windows.Planes)));
+        const int32 Count = Windows.Planes.Num() / 4;
+        auto* Colors = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(FVector4f), Count), TEXT("Toon.WindowColors"));
+        auto* CS = GraphBuilder.AllocParameters<FToonWindowSamplesCS::FParameters>();
+        Common.BarSegments = EmptySRV;
+        CS->Inputs = Common;
+        CS->WindowScene = FScreenPassTexture::CopyFromSlice(GraphBuilder, BeforeInk).Texture;
+        CS->OutWindowSamples = GraphBuilder.CreateUAV(Colors);
+        TShaderMapRef<FToonWindowSamplesCS> WindowShader(View.ShaderMap);
+        FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("Toon Window Samples %d", Count), WindowShader, CS, FIntVector(Count, 1, 1));
+        PS->WindowSamples = GraphBuilder.CreateSRV(Colors);
+        PS->WindowStyles = GraphBuilder.CreateSRV(CreateStructuredBuffer(GraphBuilder, TEXT("Toon.WindowStyles"), MakeConstArrayView(Styles)));
+        PS->WindowTiles = GraphBuilder.CreateSRV(CreateStructuredBuffer(GraphBuilder, TEXT("Toon.WindowTiles"), MakeConstArrayView(Windows.Indices)));
+        PS->WindowTilesX = Windows.TilesX;
+        PS->WindowMode = WindowMode;
+    }
+    if (Ink && WindowMode && !WindowStyles.IsEmpty())
+    {
+        Ink->SettingsHash = HashCombineFast(Ink->SettingsHash, HashCombineFast(uint32(WindowMode), GetTypeHash(WindowPixels)));
+    }
     FRDGBufferRef Samples = nullptr;
     if (bBars)
     {

@@ -1,0 +1,173 @@
+// Plane in homogeneous ViewRect pixels. O.w packs a 14-bit scene index and
+// a 10-bit fade. U.w is eye-plane distance and V.w scales local depth in cm.
+StructuredBuffer<float4> WindowPlanes;
+
+float WindowCross(float2 A, float2 B)
+{
+    return A.x * B.y - A.y * B.x;
+}
+
+// Solve the projection at the actual pixel center, including for CS taps
+// rounded to the nearest texel. Distances are perpendicular to each side.
+bool WindowHit(float2 P, float4 O, float4 U, float4 V, out float Depth, out float Edge, out float Height)
+{
+    float2 A = U.xy - P * U.z, B = V.xy - P * V.z;
+    float2 Q = P * O.z - O.xy;
+    float Det = WindowCross(A,B);
+    Depth = 0;
+    Edge = 0;
+    Height = 0;
+    if (abs(Det) < 1.e-5) return false;
+    float2 Local = float2(WindowCross(Q,B),WindowCross(A,Q)) / Det;
+    Height = Local.y;
+    Depth = O.z + Local.x * U.z + Local.y * V.z;
+    if (Depth < 1) return false;
+    float2 HalfSpan = abs(Det) / max(float2(length(B),length(A)) * Depth, 1.e-5);
+    float2 Sides = (1 - abs(Local)) * HalfSpan;
+    Edge = min(Sides.x, Sides.y);
+    return min(HalfSpan.x, HalfSpan.y) >= 1.5;
+}
+
+#if COMPUTESHADER
+Texture2D WindowScene;
+RWStructuredBuffer<float4> OutWindowSamples;
+groupshared float4 PaneColor[32];
+groupshared uint2 PaneOwners[32];
+
+// Sample the current uninked, graded facade in window coordinates. A closed
+// blind, colored light or shadow can change the representative color. Reject
+// foreground, other tiers, and groups straddling different shading profiles.
+[numthreads(32,1,1)]
+void WindowSamplesCS(uint3 Group : SV_GroupID, uint Lane : SV_GroupIndex)
+{
+    uint Id = Group.x;
+    float4 O = WindowPlanes[4*Id], U = WindowPlanes[4*Id+1], V = WindowPlanes[4*Id+2];
+    float4 Sample = 0;
+    uint2 Owners = uint2(0xffffffffu,0);
+    // Four strata per lane keep one jittered rail from changing a full strip.
+    [loop] for (uint Part = 0; Part < 4; ++Part)
+    {
+        float2 Grid = 2 * float2(Lane % 8, Lane / 8) + float2(Part & 1, Part >> 1);
+        float2 UV = ((Grid + 0.5) / float2(16,8) * 2 - 1) * 0.84;
+        float3 H = O.xyz + UV.x * U.xyz + UV.y * V.xyz;
+        float2 P = floor(H.xy / H.z) + 0.5;
+        int2 Pixel = int2(floor(P)) + int2(View.ViewRectMin.xy);
+        float Z, Edge, Height;
+        if (!BarInside(Pixel) || !WindowHit(P,O,U,V,Z,Edge,Height) || Edge <= 0) continue;
+        float2 Region = BarRegions.Load(int3(Pixel,0)).rg;
+        uint Owner = uint(Region.x);
+        float DeviceZ = BarDeviceZ(Pixel);
+        if (Owner && Region.y != 0 && ToonTierWeights(Region.x).z > 0 && DeviceZ > 0)
+        {
+            float Offset = U.w * (1 - ConvertFromDeviceZ(DeviceZ) / Z) / V.w;
+            float W = 1 - smoothstep(6.0, 18.0, abs(Offset));
+            if (W > 0)
+            {
+                Sample += float4(sqrt(max(WindowScene.Load(int3(Pixel,0)).rgb,0)),1) * W;
+                Owners = uint2(min(Owners.x, Owner), max(Owners.y, Owner));
+            }
+        }
+    }
+    PaneColor[Lane] = Sample;
+    PaneOwners[Lane] = Owners;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for (uint Step = 16; Step > 0; Step >>= 1u)
+    {
+        if (Lane < Step)
+        {
+            PaneColor[Lane] += PaneColor[Lane+Step];
+            PaneOwners[Lane] = uint2(min(PaneOwners[Lane].x, PaneOwners[Lane+Step].x),
+                                     max(PaneOwners[Lane].y, PaneOwners[Lane+Step].y));
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (Lane == 0)
+    {
+        float4 Sum = PaneColor[0];
+        float Support = PaneOwners[0].x == PaneOwners[0].y ? smoothstep(8, 40, Sum.a) : 0;
+        // The integer part names the region. Keep a guard interval before
+        // the next owner, including at full confidence.
+        OutWindowSamples[Id] = float4(Square(Sum.rgb / max(Sum.a,1.e-5)), PaneOwners[0].y + 0.5 * Support);
+    }
+}
+#endif
+
+#if PIXELSHADER
+StructuredBuffer<uint> WindowTiles;
+StructuredBuffer<float4> WindowSamples;
+StructuredBuffer<float4> WindowStyles;
+uint WindowTilesX;
+uint WindowMode;
+
+void ResolveToonWindow(int2 Pixel, float2 P, inout float3 Color, inout float4 Ink, inout uint Guide)
+{
+    uint2 Tile = uint2(P) / TOON_BAR_TILE_SIZE;
+    uint Index = Tile.y * WindowTilesX + Tile.x;
+    uint Begin = WindowTiles[Index], End = WindowTiles[Index+1];
+    if (Begin == End) return;
+    float2 Region = BarRegions.Load(int3(Pixel,0)).rg;
+    uint Owner = uint(Region.x);
+    float Tier = ToonTierWeights(Region.x).z * saturate(abs(Region.y));
+    if (!Owner || Tier <= 0) return;
+    float2 Style = WindowStyles[2*(Owner-1)+1].xy;
+    if (Style.y <= 0) return;
+    float DeviceZ = BarDeviceZ(Pixel);
+    if (DeviceZ <= 0) return;
+    float Depth = ConvertFromDeviceZ(DeviceZ);
+    float Best = 0, Rim = 0;
+    float3 Fill = 0;
+    uint WindowGuide = 0;
+    LOOP
+    for (uint Slot = Begin; Slot < End; ++Slot)
+    {
+        uint Id = WindowTiles[Slot];
+        float4 O = WindowPlanes[4*Id], U = WindowPlanes[4*Id+1], V = WindowPlanes[4*Id+2];
+        float Z, Edge, Height;
+        if (!WindowHit(P,O,U,V,Z,Edge,Height) || Edge < -3.5) continue;
+        float Offset = U.w * (1 - Depth/Z) / V.w;
+        // Admit the matched balcony's thin front shell at its actual height.
+        // Reject the space between it and the glass, and all nearer objects.
+        float Visible = 1 - smoothstep(19, 27, abs(Offset));
+        float3 Balcony = WindowPlanes[4*Id+3].xyz;
+        if (Balcony.x > 0 && Visible < 1)
+        {
+            float LocalZ = lerp(Balcony.z, Height, Depth/Z);
+            float Front = 1 - smoothstep(13, 17, abs(Offset - Balcony.x));
+            if (LocalZ >= -1.3 && LocalZ <= Balcony.y + 0.12) Visible = max(Visible, Front);
+        }
+        if (Visible <= 0) continue;
+        float4 Source = WindowSamples[Id];
+        if (uint(Source.a) != Owner) continue;
+        float Support = 2 * frac(Source.a);
+        float Fade = float(uint(O.w) & 1023u) / 1023;
+        // Match the existing two-sided far outline's approximate integrated
+        // coverage, including its core gain. The window rim bypasses that pass.
+        float Core = saturate(0.74 * Style.x);
+        float Width = 1.48 * Core * 2.35 / (1 + 1.35 * Core);
+        float Distance = Edge + 0.45;
+        float Coverage = saturate(Distance + 0.5 * Width + 0.5);
+        float Blend = Tier * Visible * Support * Fade * Coverage;
+        if (Blend <= Best) continue;
+        Best = Blend;
+        Rim = min(Width, saturate(0.5 * Width + 0.5 - abs(Distance))) / max(Coverage, 1.e-5);
+        Fill = Source.rgb;
+        // 0x4000..0x7fff is separate from registered rows and untagged detail.
+        WindowGuide = Z < 65000 ? ((0x4000u | (uint(O.w) >> 10u)) << 16u) | f32tof16(Z) : 0;
+    }
+    if (Best <= 0) return;
+    float4 Pen = WindowStyles[2*(Owner-1)];
+    float Alpha = saturate(Pen.a * Rim);
+    if (WindowMode == 2)
+    {
+        Fill = float3(0.02, 0.98, 0.53) * View.PreExposure;
+        Alpha = 0;
+    }
+#if EXPORT_BAR_INK
+    Ink = lerp(Ink, float4(Pen.rgb * Alpha, Alpha), Best);
+#else
+    Fill = lerp(Fill, Pen.rgb * View.PreExposure, Alpha);
+#endif
+    Color = lerp(Color, Fill, Best);
+    if (Best > 0.15) Guide = WindowMode == 1 ? WindowGuide : 0;
+}
+#endif

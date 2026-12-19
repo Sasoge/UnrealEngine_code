@@ -7,6 +7,7 @@ instead. Use check_environment_detail.py for these sequences.
 With -ToonFarStructureTest, isolate the far filter in the street view. Use
 check_far_structure.py to compare the two AA methods and the depth control.
 Add -ToonFarTiming for an interleaved GPUTime CSV before taking screenshots.
+With -ToonWindowTest, hold Far 1 fixed and isolate the window pass instead.
 """
 from pathlib import Path
 import struct
@@ -27,7 +28,8 @@ busy = False
 
 
 def run():
-    far_test = '-toonfarstructuretest' in u.SystemLibrary.get_command_line().lower().split()
+    window_test = '-toonwindowtest' in u.SystemLibrary.get_command_line().lower().split()
+    far_test = window_test or '-toonfarstructuretest' in u.SystemLibrary.get_command_line().lower().split()
     width, height = (1280, 800) if far_test else (1270, 1066)
     while True:
         worlds = u.EditorLevelLibrary.get_pie_worlds(False)
@@ -97,6 +99,11 @@ def run():
                 raise RuntimeError(f'Unexpected capture size {size} for {path}')
 
     if far_test:
+        setting = 'r.Toon.Structure.FarWindows' if window_test else 'r.Toon.Structure.Far'
+        cmd('r.Toon.Structure.Far 1')
+        cmd('r.Toon.Structure.FarWindows 0')
+        cmd('r.Toon.Structure.WindowPixels 16')
+
         def street(i=0):
             cam.set_actor_location_and_rotation(
                 u.Vector(21.319152 - 2.47567*i, -5425.82333 - .34793*i, 1043.4447),
@@ -118,14 +125,14 @@ def run():
             yield from wait(30)
             for i, mode in enumerate([0, 1, 1, 0, 1, 0, 0, 1] * 5):
                 u.log(f'FAR_PAIR {i} {mode}')
-                cmd(f'r.Toon.Structure.Far {mode}')
+                cmd(f'{setting} {mode}')
                 yield from wait(50)
             yield from wait(95)
         for aa, label in ((4, 'tsr'), (2, 'taa')):
             cmd(f'r.AntiAliasingMethod {aa}')
-            for mode in ((0, 1, 3) if aa == 4 else (0, 1)):
+            for mode in ((0, 1, 3) if aa == 4 and not window_test else (0, 1)):
                 street()
-                cmd(f'r.Toon.Structure.Far {mode}')
+                cmd(f'{setting} {mode}')
                 yield from record(label + str(mode), 32)
                 yield from record(label + 'pan' + str(mode), 40, True, street)
         cmd('r.AntiAliasingMethod 4')
@@ -136,10 +143,24 @@ def run():
                 ('street', -50.754, -8270.4, 108.3, 3.4, 0, 37)]:
             cam.set_actor_location_and_rotation(u.Vector(x, y, z), u.Rotator(pitch=pitch, yaw=yaw, roll=0), False, True)
             cam.camera_component.set_editor_property('field_of_view', fov)
-            for mode in (0, 1, 3, 2):
-                cmd(f'r.Toon.Structure.Far {mode}')
+            for mode in ((0, 1, 2) if window_test else (0, 1, 3, 2)):
+                cmd(f'{setting} {mode}')
                 yield from record(label + str(mode), 1)
         street()
+        if window_test:
+            # Preview paints accepted pixels green. It must never reach the
+            # other tiers, old far path, or the parent-off configuration.
+            for label, tier, far, env in [('near', 0, 1, 1), ('mid', 1, 1, 1), ('silhouette', 3, 1, 1),
+                                          ('original', -1, 0, 1), ('off', -1, 1, 0), ('force', 2, 1, 1)]:
+                cmd(f'r.Toon.DeferredVolumes.RegionForceTier {tier}')
+                cmd(f'r.Toon.Structure.Far {far}')
+                cmd(f'r.Toon.Structure.Environment {env}')
+                yield from record(label, 1)
+            cmd('r.Toon.DeferredVolumes.RegionForceTier -1')
+            cmd('r.Toon.Structure.FarWindows 1')
+            cmd('Toon.Test.ViewportSize 0 0')
+            u.log('LOD_CAPTURE_PASS')
+            return
         cmd('r.AntiAliasingMethod 0')
         cmd('r.ScreenPercentage 100')
         for label, debug, tier in [('ink', 122, -1), ('depth', 121, -1), ('near', 122, 0)]:
