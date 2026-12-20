@@ -12,3 +12,6 @@
 #define TOON_ROW_OVERLAP_WIDTH 5.5f
 #define TOON_ROW_OVERLAP_PITCH_SCALE 2.3f
 #define TOON_ROW_OVERLAP_DENSITY 0.62f
+// Only a row whose rods cover more than a full pitch gets the wider bound.
+#define TOON_ROW_STACK_DENSITY 1.25f
+#define TOON_ROW_STACK_WIDTH 9.0f

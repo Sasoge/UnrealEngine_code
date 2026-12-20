@@ -4,6 +4,7 @@ This exercises the configured CameraActor3, registered row profiles and normal P
 Use check_row_lod.py for the default test or check_window_groups.py for
 window and far color tests on the reported output directory after PIE exits.
 With -ToonOverlapTest, isolate grazing-angle rows and run check_row_overlap.py.
+Use -ToonStackTest for nearly edge-on rows at 1402x1170 and the same checker.
 Optional -ToonFarTiming uses the same interleaved windows for this test.
 With -ToonEnvironmentTest, hold RowLOD fixed and compare environment detail
 instead. Use check_environment_detail.py for these sequences.
@@ -58,11 +59,14 @@ def run():
     flags = u.SystemLibrary.get_command_line().lower().split()
     comparison = far_comparison(flags)
     overlap_test = '-toonoverlaptest' in flags
+    stack_test = '-toonstacktest' in flags
     window_test = comparison not in (None, 'Far')
     sketch_test = window_test and comparison != 'FarWindows'
     width, height = (1280, 800) if comparison else (1270, 1066)
     if overlap_test:
         width, height = 852, 702
+    if stack_test:
+        width, height = 1402, 1170
     while True:
         worlds = u.EditorLevelLibrary.get_pie_worlds(False)
         if worlds:
@@ -143,7 +147,36 @@ def run():
             yield from wait(50)
         yield from wait(95)
 
-    if overlap_test:
+    if stack_test:
+        cam.camera_component.set_editor_property('field_of_view', 113)
+        # A camera fitted to the recording and the last saved editor pose.
+        def side(y=-3598.56):
+            cam.set_actor_location_and_rotation(u.Vector(2315, y, 1100),
+                                               u.Rotator(pitch=5.358, yaw=7.197, roll=0), False, True)
+
+        side()
+        cmd('r.Toon.Structure.RowLOD 1')
+        cmd('r.Toon.Structure.CoveragePixels 1.25')
+        cmd('r.ScreenPercentage 100')
+        setting = 'r.Toon.Structure.RowOverlap'
+        if '-toonfartiming' in flags:
+            yield from timing(setting)
+        cmd(f'{setting} 1')
+        for name in ('clip', 'save'):
+            if name == 'save':
+                cam.set_actor_location_and_rotation(u.Vector(2268.855033, -3597.132886, 1455.794424),
+                                                   u.Rotator(pitch=8.800102, yaw=4.800035, roll=0), False, True)
+            for scale in (100, 67):
+                cmd(f'r.ScreenPercentage {scale}')
+                cmd('r.Toon.Structure.RowLOD 1')
+                yield from record(f'{name}{scale}', 32)
+                cmd('r.Toon.Structure.RowLOD 2')
+                yield from record(f'{name}{scale}D', 1)
+        cmd('r.ScreenPercentage 100')
+        for offset in (10, 18, 24, 36, 44, 48, 54, 68, 92, 140):
+            side(-3567.5 - offset)
+            yield from record(f'side{offset}', 1)
+    elif overlap_test:
         setting = 'r.Toon.Structure.RowOverlap'
         cam.camera_component.set_editor_property('field_of_view', 103.57)
 

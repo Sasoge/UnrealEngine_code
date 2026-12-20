@@ -142,6 +142,7 @@ void ProjectToonCoverage(const FViewInfo& View, FToonStructureView& Entry,
         bool bPatch = P.RowMode && First.W >= 3 && FMath::Min(Start.W, Last.W) >
             FMath::Abs(EndOffset.W) + FMath::Abs(DU.W) + FMath::Abs(DV.W) + 1.;
         bool bOverlap = false;
+        double OverlapWidth = TOON_ROW_OVERLAP_WIDTH;
         FVector2D PatchLo(Size.X, Size.Y), PatchHi(0., 0.);
         const FVector Origin = ScreenH(Start), Along = ScreenH(Step), Up = ScreenH(EndOffset * 2.);
         if (bPatch)
@@ -152,10 +153,10 @@ void ProjectToonCoverage(const FViewInfo& View, FToonStructureView& Entry,
             for (const FVector4& C : {Start - EndOffset, Start + EndOffset, Last - EndOffset, Last + EndOffset})
             {
                 const FVector2D Q = Project(C);
-                PatchLo.X = FMath::Min(PatchLo.X, Q.X - 3.);
-                PatchLo.Y = FMath::Min(PatchLo.Y, Q.Y - 3.);
-                PatchHi.X = FMath::Max(PatchHi.X, Q.X + 3.);
-                PatchHi.Y = FMath::Max(PatchHi.Y, Q.Y + 3.);
+                PatchLo.X = FMath::Min(PatchLo.X, Q.X);
+                PatchLo.Y = FMath::Min(PatchLo.Y, Q.Y);
+                PatchHi.X = FMath::Max(PatchHi.X, Q.X);
+                PatchHi.Y = FMath::Max(PatchHi.Y, Q.Y);
                 const FVector2D Y = (FVector2D(Up.X, Up.Y) - Q * Up.Z) / C.W;
                 const FVector2D X = (FVector2D(Along.X, Along.Y) - Q * Along.Z) / C.W;
                 const FVector2D N = FVector2D(Y.Y, -Y.X).GetSafeNormal();
@@ -173,7 +174,17 @@ void ProjectToonCoverage(const FViewInfo& View, FToonStructureView& Entry,
                     MaxDensity = FMath::Max(MaxDensity, Width / FMath::Max(Pitch, 0.01));
                 }
             }
-            bOverlap = MaxDensity > TOON_ROW_OVERLAP_DENSITY && MinSection < TOON_ROW_OVERLAP_WIDTH
+            double Padding = 3.0;
+            if (MaxDensity > TOON_ROW_STACK_DENSITY)
+            {
+                // ProjectRow fades the limit per pixel. Keep enough border for
+                // half the widest section plus the filter at the row ends.
+                OverlapWidth = TOON_ROW_STACK_WIDTH;
+                Padding = 0.5 * OverlapWidth + 0.65;
+            }
+            PatchLo -= FVector2D(Padding, Padding);
+            PatchHi += FVector2D(Padding, Padding);
+            bOverlap = MaxDensity > TOON_ROW_OVERLAP_DENSITY && MinSection < OverlapWidth
                 && MinPitch < TOON_ROW_OVERLAP_PITCH_SCALE * P.RowThresholds.X;
             const bool bSubpixel = MinWidth < P.MaxWidth && (MinPitch < 1.4 * P.RowThresholds.X || MinHeight < 1.4 * P.RowThresholds.Y);
             bPatch = PatchHi.X >= 0 && PatchHi.Y >= 0 && PatchLo.X < Size.X && PatchLo.Y < Size.Y
@@ -205,7 +216,7 @@ void ProjectToonCoverage(const FViewInfo& View, FToonStructureView& Entry,
             const bool bRowSampleOnly = Width >= P.MaxWidth;
             // Wider rods supply lighting to the patch only. Never enlarge the
             // individual rod bins or mix these samples into the single-rod mean.
-            if (bRowSampleOnly && (!bOverlap || Width >= TOON_ROW_OVERLAP_WIDTH)) { continue; }
+            if (bRowSampleOnly && (!bOverlap || Width >= OverlapWidth)) { continue; }
             const uint32 Id = P.Segments.Num() / TOON_BAR_SEGMENT_STRIDE;
             P.Segments.Emplace(B.X, B.Y, E.X, E.Y);
             P.Segments.Emplace(1. / C0.W, 1. / C1.W, R0, R1);

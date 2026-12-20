@@ -111,7 +111,9 @@ void BarSamplesCS(uint3 Group : SV_GroupID, uint Lane : SV_GroupIndex)
             if (DeviceZ <= 0) continue;
             float Expected = rcp(lerp(ZR.x, ZR.y, T));
             float Dz = ConvertFromDeviceZ(DeviceZ) - Expected;
-            if (Dz < -DepthTolerance || (!HasPatch && Dz > DepthTolerance)) continue;
+            // At grazing angles the ray through a rear rod's axis can land
+            // on a closer rod of this row. Verify its row before rejecting it.
+            if ((!RowOnly && Dz < -DepthTolerance) || (!HasPatch && Dz > DepthTolerance)) continue;
             if (!BarHit(Pixel, DeviceZ, Row))
             {
                 // Estimate the negative space independently of the rod color.
@@ -296,10 +298,14 @@ FRowShape ProjectRow(uint Id, float2 P)
     // Only extend grouping where the gaps themselves are unresolvable.
     float PitchLimit = RowThresholds.x * TOON_ROW_OVERLAP_PITCH_SCALE;
     float Packing = W / max(Pitch, 0.01);
+    // When the sections overlap, their full width no longer measures the
+    // visible sliver. Keep the pitch and gap gates even at very high packing.
+    float Stacked = smoothstep(TOON_ROW_STACK_DENSITY, 2.0, Packing);
+    float WidthLimit = lerp(TOON_ROW_OVERLAP_WIDTH, TOON_ROW_STACK_WIDTH, Stacked);
     float Crowded = RowOverlap * smoothstep(TOON_ROW_OVERLAP_DENSITY, 0.97, Packing)
         * (1.0 - smoothstep(0.1, 0.85, Pitch - W))
         * (1.0 - smoothstep(0.76 * PitchLimit, PitchLimit, Pitch))
-        * (1.0 - smoothstep(3.8, TOON_ROW_OVERLAP_WIDTH, W));
+        * (1.0 - smoothstep(lerp(3.8, 6.2, Stacked), WidthLimit, W));
     if (W >= BarMaxWidth && Crowded <= 0) return R;
     float Single = 1.0 - smoothstep(0.65,1.35, Height / RowThresholds.y);
     float Dense = 1.0 - smoothstep(0.65,1.35, Pitch / RowThresholds.x);
