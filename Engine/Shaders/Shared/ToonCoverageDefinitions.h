@@ -7,3 +7,8 @@
 #define TOON_BAR_PATCH_BIT 0x80000000u
 #define TOON_BAR_SEGMENT_STRIDE 3
 #define TOON_BAR_SAMPLE_STRIDE 6
+
+// Conservative CPU bounds and the matching PS fade limits, in render pixels.
+#define TOON_ROW_OVERLAP_WIDTH 5.5f
+#define TOON_ROW_OVERLAP_PITCH_SCALE 2.3f
+#define TOON_ROW_OVERLAP_DENSITY 0.62f

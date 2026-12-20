@@ -3,6 +3,8 @@ No saves. Ordinary PIE frames retain jitter and history, unlike HighResShot.
 This exercises the configured CameraActor3, registered row profiles and normal PIE jitter.
 Use check_row_lod.py for the default test or check_window_groups.py for
 window and far color tests on the reported output directory after PIE exits.
+With -ToonOverlapTest, isolate grazing-angle rows and run check_row_overlap.py.
+Optional -ToonFarTiming uses the same interleaved windows for this test.
 With -ToonEnvironmentTest, hold RowLOD fixed and compare environment detail
 instead. Use check_environment_detail.py for these sequences.
 With -ToonFarStructureTest, isolate the far filter in the street view. Use
@@ -55,9 +57,12 @@ def far_comparison(flags):
 def run():
     flags = u.SystemLibrary.get_command_line().lower().split()
     comparison = far_comparison(flags)
+    overlap_test = '-toonoverlaptest' in flags
     window_test = comparison not in (None, 'Far')
     sketch_test = window_test and comparison != 'FarWindows'
     width, height = (1280, 800) if comparison else (1270, 1066)
+    if overlap_test:
+        width, height = 852, 702
     while True:
         worlds = u.EditorLevelLibrary.get_pie_worlds(False)
         if worlds:
@@ -125,7 +130,50 @@ def run():
             if size != (width, height):
                 raise RuntimeError(f'Unexpected capture size {size} for {path}')
 
-    if comparison:
+    def timing(setting):
+        cmd('r.VSync 0')
+        cmd('t.MaxFPS 0')
+        yield from wait(300)
+        cmd(f'CSVProfile STARTFILE={out.name}_csv')
+        cmd('CSVProfile FRAMES=2060')
+        yield from wait(30)
+        for i, mode in enumerate([0, 1, 1, 0, 1, 0, 0, 1] * 5):
+            u.log(f'FAR_PAIR {i} {mode}')
+            cmd(f'{setting} {mode}')
+            yield from wait(50)
+        yield from wait(95)
+
+    if overlap_test:
+        setting = 'r.Toon.Structure.RowOverlap'
+        cam.camera_component.set_editor_property('field_of_view', 103.57)
+
+        def grazing(i=0):
+            cam.set_actor_location_and_rotation(u.Vector(2810, -3710.15, 691.8),
+                                               u.Rotator(pitch=-1.22, yaw=6.4544 + 0.05*i, roll=0), False, True)
+
+        grazing()
+        cmd('r.Toon.Structure.RowLOD 1')
+        cmd('r.Toon.Structure.CoveragePixels 1.25')
+        cmd('r.ScreenPercentage 100')
+        if '-toonfartiming' in flags:
+            yield from timing(setting)
+        for aa, scale, label in [(4, 100, 'tsr100'), (4, 67, 'tsr67'), (2, 100, 'taa100')]:
+            cmd(f'r.AntiAliasingMethod {aa}')
+            cmd(f'r.ScreenPercentage {scale}')
+            for mode in (0, 1):
+                grazing()
+                cmd(f'{setting} {mode}')
+                yield from record(f'{label}_{mode}', 32)
+                if aa == 4:
+                    yield from record(f'{label}_pan{mode}', 40, True, grazing)
+        cmd('r.AntiAliasingMethod 4')
+        cmd('r.Toon.Structure.RowLOD 2')
+        for mode in (0, 1):
+            cmd(f'{setting} {mode}')
+            yield from record(f'debug{mode}', 1)
+        cam.set_actor_location_and_rotation(u.Vector(3620, -4180, 775), u.Rotator(pitch=0, yaw=90, roll=0), False, True)
+        yield from record('front', 1)
+    elif comparison:
         setting = 'r.Toon.Structure.' + comparison
         cmd('r.Toon.Structure.Far 1')
         enabled = window_test
@@ -159,17 +207,7 @@ def run():
             u.log('WINDOW_SKETCH_SUN ' + str(lights[0].get_forward_vector()))
         if '-toonfartiming' in flags:
             street()
-            cmd('r.VSync 0')
-            cmd('t.MaxFPS 0')
-            yield from wait(300)
-            cmd(f'CSVProfile STARTFILE={out.name}_csv')
-            cmd('CSVProfile FRAMES=2060')
-            yield from wait(30)
-            for i, mode in enumerate([0, 1, 1, 0, 1, 0, 0, 1] * 5):
-                u.log(f'FAR_PAIR {i} {mode}')
-                cmd(f'{setting} {mode}')
-                yield from wait(50)
-            yield from wait(95)
+            yield from timing(setting)
         for aa, label in ((4, 'tsr'), (2, 'taa')):
             cmd(f'r.AntiAliasingMethod {aa}')
             for mode in ((0, 1, 3) if aa == 4 and not window_test else (0, 1)):

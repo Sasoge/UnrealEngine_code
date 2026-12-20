@@ -39,6 +39,8 @@ namespace
         TEXT("Render pixel width at which analytic coverage fades out."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonRowLOD(TEXT("r.Toon.Structure.RowLOD"), 1,
         TEXT("0: previous individual rods, 1: group dense rows and collapse tiny rows, 2: visualize the transition."), ECVF_RenderThreadSafe);
+    TAutoConsoleVariable<float> CVarToonRowOverlap(TEXT("r.Toon.Structure.RowOverlap"), 1.f,
+        TEXT("Group foreshortened rods when their projected gaps disappear (0-1). 0 keeps only the original subpixel rows."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<float> CVarToonRowPitch(TEXT("r.Toon.Structure.RowPitchPixels"), 2.f,
         TEXT("Render-pixel spacing at the center of the transition to a continuous railing."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<float> CVarToonRowHeight(TEXT("r.Toon.Structure.RowHeightPixels"), 2.f,
@@ -87,6 +89,7 @@ void ProjectToonCoverage(const FViewInfo& View, FToonStructureView& Entry,
     P.MaxWidth = FMath::Clamp(CVarToonBarWidth.GetValueOnRenderThread(), 0.25f, 3.f);
     P.TilesX = Tiles.X;
     P.RowMode = uint32(FMath::Clamp(CVarToonRowLOD.GetValueOnRenderThread(), 0, 2));
+    P.RowOverlap = P.RowMode ? FMath::Clamp(CVarToonRowOverlap.GetValueOnRenderThread(), 0.f, 1.f) : 0.f;
     P.RowThresholds = FVector2f(FMath::Clamp(CVarToonRowPitch.GetValueOnRenderThread(), 1.f, 6.f),
         FMath::Clamp(CVarToonRowHeight.GetValueOnRenderThread(), 1.f, 8.f));
     TArray<TArray<uint32, TInlineAllocator<2>>> Bins;
@@ -138,11 +141,14 @@ void ProjectToonCoverage(const FViewInfo& View, FToonStructureView& Entry,
         const FVector4 Last = Start + Step * double(First.W - 1);
         bool bPatch = P.RowMode && First.W >= 3 && FMath::Min(Start.W, Last.W) >
             FMath::Abs(EndOffset.W) + FMath::Abs(DU.W) + FMath::Abs(DV.W) + 1.;
+        bool bOverlap = false;
         FVector2D PatchLo(Size.X, Size.Y), PatchHi(0., 0.);
         const FVector Origin = ScreenH(Start), Along = ScreenH(Step), Up = ScreenH(EndOffset * 2.);
         if (bPatch)
         {
             double MinPitch = DBL_MAX, MinHeight = DBL_MAX, MinWidth = DBL_MAX;
+            double MinSection = DBL_MAX, MaxDensity = 0.;
+            const FVector Side = ScreenH(DV);
             for (const FVector4& C : {Start - EndOffset, Start + EndOffset, Last - EndOffset, Last + EndOffset})
             {
                 const FVector2D Q = Project(C);
@@ -153,12 +159,26 @@ void ProjectToonCoverage(const FViewInfo& View, FToonStructureView& Entry,
                 const FVector2D Y = (FVector2D(Up.X, Up.Y) - Q * Up.Z) / C.W;
                 const FVector2D X = (FVector2D(Along.X, Along.Y) - Q * Along.Z) / C.W;
                 const FVector2D N = FVector2D(Y.Y, -Y.X).GetSafeNormal();
+                const double Pitch = FMath::Abs(FVector2D::DotProduct(X, N));
                 MinHeight = FMath::Min(MinHeight, Y.Size());
-                MinPitch = FMath::Min(MinPitch, FMath::Abs(FVector2D::DotProduct(X, N)));
+                MinPitch = FMath::Min(MinPitch, Pitch);
                 MinWidth = FMath::Min(MinWidth, 2. * ProjectedRadius(C, Q, N));
+                if (P.RowOverlap > 0)
+                {
+                    // Same differential as ProjectRow. At grazing incidence the cross
+                    // section can span an entire step even for multi-pixel rods.
+                    const FVector2D Across = (FVector2D(Side.X, Side.Y) - Q * Side.Z) / C.W;
+                    const double Width = 2. * (Pitch * Section[Row].X / Axis.Size() + FMath::Abs(FVector2D::DotProduct(Across, N)));
+                    MinSection = FMath::Min(MinSection, Width);
+                    MaxDensity = FMath::Max(MaxDensity, Width / FMath::Max(Pitch, 0.01));
+                }
             }
+            bOverlap = MaxDensity > TOON_ROW_OVERLAP_DENSITY && MinSection < TOON_ROW_OVERLAP_WIDTH
+                && MinPitch < TOON_ROW_OVERLAP_PITCH_SCALE * P.RowThresholds.X;
+            const bool bSubpixel = MinWidth < P.MaxWidth && (MinPitch < 1.4 * P.RowThresholds.X || MinHeight < 1.4 * P.RowThresholds.Y);
             bPatch = PatchHi.X >= 0 && PatchHi.Y >= 0 && PatchLo.X < Size.X && PatchLo.Y < Size.Y
-                && MinWidth < P.MaxWidth && (MinPitch < 1.4 * P.RowThresholds.X || MinHeight < 1.4 * P.RowThresholds.Y);
+                && (bSubpixel || bOverlap);
+            bOverlap = bOverlap && bPatch;
         }
         // Zero means no row history. Only patch candidates need a rescan key.
         float HistoryKey = 0.f;
@@ -181,13 +201,17 @@ void ProjectToonCoverage(const FViewInfo& View, FToonStructureView& Entry,
             if (!bIndividual && !bPatch) { continue; }
             const FVector2D N = FVector2D(B.Y-E.Y, E.X-B.X).GetSafeNormal();
             const double R0 = ProjectedRadius(C0, B, N), R1 = ProjectedRadius(C1, E, N);
-            if (2 * FMath::Min(R0, R1) >= P.MaxWidth) { continue; }
+            const double Width = 2 * FMath::Min(R0, R1);
+            const bool bRowSampleOnly = Width >= P.MaxWidth;
+            // Wider rods supply lighting to the patch only. Never enlarge the
+            // individual rod bins or mix these samples into the single-rod mean.
+            if (bRowSampleOnly && (!bOverlap || Width >= TOON_ROW_OVERLAP_WIDTH)) { continue; }
             const uint32 Id = P.Segments.Num() / TOON_BAR_SEGMENT_STRIDE;
             P.Segments.Emplace(B.X, B.Y, E.X, E.Y);
             P.Segments.Emplace(1. / C0.W, 1. / C1.W, R0, R1);
             // Keep the fourth lane for the patch history key. The old visible-run index is unused.
-            P.Segments.Emplace(float(Row), 0.f, U.W + V.W, HistoryKey);
-            if (bIndividual && !Bin(Lo, Hi, Id)) { return; }
+            P.Segments.Emplace(float(Row), float(bRowSampleOnly), U.W + V.W, HistoryKey);
+            if (bIndividual && !bRowSampleOnly && !Bin(Lo, Hi, Id)) { return; }
         }
         const uint32 End = P.Segments.Num() / TOON_BAR_SEGMENT_STRIDE;
         if (End > Begin)
@@ -368,6 +392,7 @@ namespace
             SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, RowPatches)
             SHADER_PARAMETER(FVector2f, RowThresholds)
             SHADER_PARAMETER(uint32, RowMode)
+            SHADER_PARAMETER(float, RowOverlap)
             SHADER_PARAMETER(uint32, BarTilesX)
             SHADER_PARAMETER(uint32, BarMode)
             SHADER_PARAMETER(float, BarMaxWidth)
@@ -451,6 +476,7 @@ FScreenPassTextureSlice AddToonCoveragePass(FRDGBuilder& GraphBuilder, const FVi
         Ink->SettingsHash = HashCombineFast(Ink->SettingsHash, GetTypeHash(bInk));
         Ink->SettingsHash = HashCombineFast(Ink->SettingsHash, GetTypeHash(Data.RowThresholds));
         Ink->SettingsHash = HashCombineFast(Ink->SettingsHash, Data.RowMode);
+        Ink->SettingsHash = HashCombineFast(Ink->SettingsHash, GetTypeHash(Data.RowOverlap));
         if (EnvironmentMode)
         {
             Ink->SettingsHash = HashCombineFast(Ink->SettingsHash, GetTypeHash(EnvironmentSettings));
@@ -544,6 +570,7 @@ FScreenPassTextureSlice AddToonCoveragePass(FRDGBuilder& GraphBuilder, const FVi
         MakeConstArrayView(Data.Patches)) : EmptyBuffer);
     PS->RowThresholds = Data.RowThresholds;
     PS->RowMode = Data.RowMode;
+    PS->RowOverlap = Data.RowOverlap;
     PS->BarTilesX = Data.TilesX;
     PS->BarMode = Data.Mode;
     PS->BarMaxWidth = Data.MaxWidth;

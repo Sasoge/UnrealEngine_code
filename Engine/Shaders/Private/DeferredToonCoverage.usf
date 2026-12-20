@@ -85,7 +85,7 @@ groupshared float4 BarInks[32];
 void BarSamplesCS(uint3 Group : SV_GroupID, uint Lane : SV_GroupIndex)
 {
     uint2 Run = BarRuns[Group.x];
-    // A run contains segments from just one row, with identical metadata.
+    // Row ID, depth tolerance and history key are shared. The Y flag is per rod.
     float4 Info = BarSegments[Run.x * TOON_BAR_SEGMENT_STRIDE + 2u];
     uint Row = uint(Info.x);
     float DepthTolerance = Info.z + 1.0;
@@ -99,6 +99,7 @@ void BarSamplesCS(uint3 Group : SV_GroupID, uint Lane : SV_GroupIndex)
     {
         float4 Segment = BarSegments[Id * TOON_BAR_SEGMENT_STRIDE];
         float4 ZR = BarSegments[Id * TOON_BAR_SEGMENT_STRIDE + 1u];
+        bool RowOnly = BarSegments[Id * TOON_BAR_SEGMENT_STRIDE + 2u].y != 0;
         float2 Delta = Segment.zw - Segment.xy;
         LOOP
         for (uint I = 0; I < 9u; ++I)
@@ -127,6 +128,7 @@ void BarSamplesCS(uint3 Group : SV_GroupID, uint Lane : SV_GroupIndex)
             float4 Color = float4(BarScene.Load(int3(Pixel,0)).rgb, 1.0);
             float4 Payload = BarInk.Load(int3(Pixel,0));
             float2 Style = BarStyleWeights(Pixel);
+            if (RowOnly) Style.x = 0;
             Sum += Color * Style.x;
             Ink += Payload * Style.x;
             if (HasPatch)
@@ -215,6 +217,7 @@ StructuredBuffer<float4> BarSamples;
 StructuredBuffer<float4> RowPatches;
 float2 RowThresholds;
 uint RowMode;
+float RowOverlap;
 uint BarTilesX;
 uint BarMode;
 float BarMaxWidth;
@@ -238,12 +241,27 @@ struct FRowShape
 {
     float Depth;
     float Blend;
+    float Overlap;
+    float Seam;
     float Single;
     float Fill;
     float Rim;
     float2 Normal;
     uint Row;
 };
+
+// Keep separators anchored to the same rod intervals through perspective,
+// camera motion and projection jitter. Fade between nested sets of strokes
+// before their period falls below two samples.
+float RowSeam(float U, float Pitch)
+{
+    float3 Period = float3(1, 2, 4);
+    float3 D = abs(frac((U + 0.5) / Period + 0.5) - 0.5) * Period * Pitch;
+    float Every = BarOverlap(D.x, 0.56, 1.15);
+    float Pairs = BarOverlap(D.y, 0.56, 1.15);
+    float Quads = BarOverlap(D.z, 0.56, 1.15) * smoothstep(2.0, 3.6, Pitch * 4.0);
+    return lerp(lerp(Quads, Pairs, smoothstep(2.0, 3.6, Pitch * 2.0)), Every, smoothstep(2.0, 3.6, Pitch));
+}
 
 // Solve (origin + u * step + v * up).xy / w = pixel, where u is in
 // rod intervals and v spans [-0.5, 0.5]. Measure distances perpendicular
@@ -273,20 +291,32 @@ FRowShape ProjectRow(uint Id, float2 P)
     float Lateral = min(u, O.w - 1.0 - u) * Pitch + Radius;
     float Height = length(B) / Z;
     float Across = abs(v) * H;
-    if (Lateral < -0.65 || Across > H * 0.5 + 1.25 || W >= BarMaxWidth) return R;
+    if (Lateral < -0.65 || Across > H * 0.5 + 1.25) return R;
+    // A grazing view compresses the pitch much faster than the rod width.
+    // Only extend grouping where the gaps themselves are unresolvable.
+    float PitchLimit = RowThresholds.x * TOON_ROW_OVERLAP_PITCH_SCALE;
+    float Packing = W / max(Pitch, 0.01);
+    float Crowded = RowOverlap * smoothstep(TOON_ROW_OVERLAP_DENSITY, 0.97, Packing)
+        * (1.0 - smoothstep(0.1, 0.85, Pitch - W))
+        * (1.0 - smoothstep(0.76 * PitchLimit, PitchLimit, Pitch))
+        * (1.0 - smoothstep(3.8, TOON_ROW_OVERLAP_WIDTH, W));
+    if (W >= BarMaxWidth && Crowded <= 0) return R;
     float Single = 1.0 - smoothstep(0.65,1.35, Height / RowThresholds.y);
     float Dense = 1.0 - smoothstep(0.65,1.35, Pitch / RowThresholds.x);
     float Fade = smoothstep(0.4, 2.0, Extent) * smoothstep(0.25, 0.8, Height);
-    R.Blend = max(Dense,Single) * Fade * (1.0 - smoothstep(0.6 * BarMaxWidth, BarMaxWidth, W));
-    if (R.Blend <= 0) return R;
+    float Legacy = max(Dense,Single) * (1.0 - smoothstep(0.6 * BarMaxWidth, BarMaxWidth, W));
+    if (max(Legacy, Crowded) <= 0) return R;
 
     float Ends = smoothstep(-0.65,0.65,Lateral);
     // Limit replacement of the backdrop and the ink guide to the actual strip.
     // The handrail and the slab remain independent foreground surfaces.
-    R.Blend *= Ends * smoothstep(-0.8, 0.65, max(H * 0.5, 0.95 * Single) - Across);
+    float Mask = Fade * Ends * smoothstep(-0.8, 0.65, max(H * 0.5, 0.95 * Single) - Across);
+    R.Blend = Legacy * Mask;
+    R.Overlap = Crowded * Mask * (1.0 - Single);
+    R.Seam = R.Overlap > R.Blend ? RowSeam(u, Pitch) : 0;
     float Edge = BarOverlap(abs(Across - H * 0.5 + 0.25), 0.38, 1.05);
     float Center = BarOverlap(Across, 0.58, 1.0);
-    float Density = clamp(W / max(Pitch,0.01), 0.18, 0.82);
+    float Density = clamp(Packing, 0.18, 0.82);
     float Inside = BarOverlap(Across, H * 0.5, 0.85);
     R.Fill = lerp(lerp(Inside * Density, 1.0, Edge), Center, Single);
     R.Rim = lerp(Edge, Center, Single);
@@ -316,6 +346,8 @@ void ResolveRegisteredBars(int2 Pixel, float2 P, inout float4 OutColor, inout fl
     float2 Normal = 0;
     float Tolerance = 0;
     float GroupBlend = 0;
+    float Overlap = 0;
+    float Seam = 0;
     float Rim = 0;
     float Single = 0;
     uint RowKey = 0;
@@ -328,7 +360,7 @@ void ResolveRegisteredBars(int2 Pixel, float2 P, inout float4 OutColor, inout fl
         if ((Id & TOON_BAR_PATCH_BIT) != 0)
         {
             FRowShape Shape = ProjectRow(Id & ~TOON_BAR_PATCH_BIT, P);
-            if (Shape.Blend <= 0) continue;
+            if (max(Shape.Blend, Shape.Overlap) <= 0) continue;
             uint Row = Shape.Row;
             uint RowBase = BarSampleBase(Row);
             float Support = BarSamples[RowBase + RowColorSlot].a;
@@ -342,14 +374,21 @@ void ResolveRegisteredBars(int2 Pixel, float2 P, inout float4 OutColor, inout fl
             if (!Same && Z >= BestZ) continue;
             bool OnSurface = BarHit(Pixel, DeviceZ, Row);
             if (OnSurface ? BarStyleWeights(Pixel).y <= 0 : Depth <= Z + Bias) continue;
+            // Wider rows may simplify a confirmed rod, never fill a visible
+            // window, wall or sky through a gap. Keep legacy gap handling.
+            float Extra = OnSurface ? max(0, Shape.Overlap - Shape.Blend) : 0;
+            float Strength = Shape.Blend + Extra;
+            if (Strength <= 0) continue;
 
             // Crossfade contributions including their strength, so losing the last
             // individual rod does not switch on a full-strength patch in the gaps.
-            float GroupWeight = Shape.Blend * Support;
+            float GroupWeight = Strength * Support;
             float RodWeight = Same ? Influence * (1.0 - GroupWeight) : 0.0;
             Influence = GroupWeight + RodWeight;
             GroupBlend = GroupWeight / max(Influence,1.e-6);
             Coverage = lerp(Same ? Coverage : 0, Shape.Fill, GroupBlend);
+            Overlap = Extra / Strength * GroupBlend;
+            Seam = Shape.Seam;
             Rim = Shape.Rim;
             Single = Shape.Single;
             BestZ = Z;
@@ -392,6 +431,7 @@ void ResolveRegisteredBars(int2 Pixel, float2 P, inout float4 OutColor, inout fl
         BestZ = Z;
         Influence = Support * (1.0 - smoothstep(0.6 * BarMaxWidth, BarMaxWidth, 2 * Radius));
         GroupBlend = 0;
+        Overlap = 0;
         Rim = 0;
         Single = 0;
         RowKey = NextKey;
@@ -406,14 +446,16 @@ void ResolveRegisteredBars(int2 Pixel, float2 P, inout float4 OutColor, inout fl
     float4 RowBackground = 0;
     if (GroupBlend > 0) RowBackground = BarSamples[Base + RowGapSlot];
     float3 Background = OutColor.rgb;
-    BRANCH
-    if (Hit || Coverage > 0)
+    if (Hit)
     {
-        if (Hit)
-        {
-            float2 Style = BarStyleWeights(Pixel);
-            Influence *= GroupBlend > 0 ? Style.y : Style.x;
-        }
+        float2 Style = BarStyleWeights(Pixel);
+        Influence *= GroupBlend > 0 ? Style.y : Style.x;
+    }
+    // A fully covered overlap uses the row color directly, even if none of
+    // its neighbours can see the wall. Avoid six irrelevant depth probes.
+    BRANCH
+    if (Overlap < 1.0 && (Hit || Coverage > 0))
+    {
         float3 Sum = Hit ? 0 : sqrt(max(Background,0)) * 2.0;
         float Weight = Hit ? 0 : 2;
         // Do not cross a foreground occluder when recovering the missing backdrop.
@@ -435,8 +477,9 @@ void ResolveRegisteredBars(int2 Pixel, float2 P, inout float4 OutColor, inout fl
             }
         }
         if (Weight > 0) Background = Square(Sum / Weight);
-        else if (RowBackground.a <= 0) return;
-        else Background = RowBackground.rgb * View.PreExposure;
+        else if (RowBackground.a > 0) Background = RowBackground.rgb * View.PreExposure;
+        else if (Overlap <= 0) return;
+        else Background = BarSamples[Base + RowColorSlot].rgb * View.PreExposure;
     }
     float3 Body = BarSamples[Base + RodColorSlot].rgb;
 #if EXPORT_BAR_INK
@@ -456,8 +499,14 @@ void ResolveRegisteredBars(int2 Pixel, float2 P, inout float4 OutColor, inout fl
         float3 Contour = min(GroupColor, Background) * lerp(0.38, 0.12, Single);
         float3 Paint = lerp(Wash, Contour, max(Single, saturate(1.6 * Rim)));
         Body = lerp(Body, Paint, GroupBlend);
+        // At full overlap there is no background to reconstruct. Replace the
+        // unstable per-face contrast by filtered, structure-locked seams.
+        Body = lerp(Body, GroupColor * (0.88 - 0.64 * Seam), Overlap);
+        Coverage = lerp(Coverage, 1.0, Overlap);
 #if EXPORT_BAR_INK
-        Ink = lerp(Ink, BarSamples[Base + RowInkSlot] * lerp(0.4,1.0,Rim), GroupBlend);
+        float4 Pen = BarSamples[Base + RowInkSlot];
+        Ink = lerp(Ink, Pen * lerp(0.4,1.0,Rim), GroupBlend);
+        Ink = lerp(Ink, Pen * (Seam * 1.65 / max(1.0, Pen.a * 1.65)), Overlap);
 #endif
     }
     Painted = true;
@@ -470,6 +519,7 @@ void ResolveRegisteredBars(int2 Pixel, float2 P, inout float4 OutColor, inout fl
     if (RowMode == 2u && BarMode != 2u)
     {
         float3 Stage = lerp(float3(0.04,0.85,0.85), lerp(float3(1,0.3,0.04),float3(0.95,0.03,0.64),Single),GroupBlend);
+        Stage = lerp(Stage, float3(0.15, 0.85, 0.09), Overlap);
         OutColor.rgb = lerp(OutColor.rgb, Stage * View.PreExposure, saturate(Influence * 1.5));
 #if EXPORT_BAR_INK
         OutInk = 0;
