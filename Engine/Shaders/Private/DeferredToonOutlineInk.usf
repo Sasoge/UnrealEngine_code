@@ -12,6 +12,7 @@ Texture2D<uint> BarGuide;
 Texture2D<uint> PreviousBarGuide;
 Texture2D PreviousBarColor;
 float BarHistoryWeight;
+uint StabilizeWindowInk;
 
 // Reproject at the analytic rod depth, even when the GBuffer actually sampled
 // the wall behind it. The display image has no jitter. The two guides do.
@@ -44,6 +45,13 @@ float3 StabilizeBar(float2 ViewUV, float3 Current)
     float Motion = length((ViewUV - PrevUV) * Scene_ViewportSize);
     float Delta = max3(abs(Past.r-Current.r),abs(Past.g-Current.g),abs(Past.b-Current.b));
     float Weight = BarHistoryWeight * (1.0 - smoothstep(0.1, 2.0, Motion)) * (1.0 - smoothstep(0.12, 0.4, Delta));
+    if (StabilizeWindowInk && (Guide >> 30u) == 1u)
+    {
+        // Do not reject an ink transition solely because it has high contrast.
+        // Only hold matching window IDs at rest. Avoid dragging edges in a pan.
+        float Still = 1 - smoothstep(0.03, 0.42, Motion);
+        Weight = max(Weight, BarHistoryWeight * Still * (1 - smoothstep(0.55, 0.90, Delta)));
+    }
     if (Environment)
     {
         Weight *= 0.82 * (1.0 - smoothstep(0.1, 1.0, Motion)) * (1.0 - smoothstep(0.08, 0.22, Delta));

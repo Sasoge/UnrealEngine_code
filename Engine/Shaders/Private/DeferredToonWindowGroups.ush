@@ -27,9 +27,19 @@ bool WindowHit(float2 P, float4 O, float4 U, float4 V, out float Depth, out floa
     return min(HalfSpan.x, HalfSpan.y) >= 1.5;
 }
 
+uint WindowStability;
+// Planes are unjittered from stage 2. Only scene loads and the TSR input
+// use the jittered raster grid. Never sample depth at an unjittered location.
+float2 WindowJitter()
+{
+    return WindowStability >= 2 ? View.TemporalAAJitter.xy * float2(0.5,-0.5) * View.ViewSizeAndInvSize.xy : 0;
+}
+
 Texture2D WindowScene;
 #if COMPUTESHADER
 RWStructuredBuffer<float4> OutWindowSamples;
+StructuredBuffer<float4> PreviousWindows;
+uint HasPreviousWindows;
 groupshared float4 PaneColor[32];
 groupshared uint2 PaneOwners[32];
 
@@ -40,7 +50,9 @@ groupshared uint2 PaneOwners[32];
 void WindowSamplesCS(uint3 Group : SV_GroupID, uint Lane : SV_GroupIndex)
 {
     uint Id = Group.x;
-    float4 O = WindowPlanes[4*Id], U = WindowPlanes[4*Id+1], V = WindowPlanes[4*Id+2];
+    uint Plane = TOON_WINDOW_PLANE_STRIDE * Id;
+    float4 O = WindowPlanes[Plane], U = WindowPlanes[Plane+1], V = WindowPlanes[Plane+2];
+    float2 Jitter = WindowJitter();
     float4 Sample = 0;
     uint2 Owners = uint2(0xffffffffu,0);
     // Four strata per lane keep one jittered rail from changing a full strip.
@@ -49,8 +61,9 @@ void WindowSamplesCS(uint3 Group : SV_GroupID, uint Lane : SV_GroupIndex)
         float2 Grid = 2 * float2(Lane % 8, Lane / 8) + float2(Part & 1, Part >> 1);
         float2 UV = ((Grid + 0.5) / float2(16,8) * 2 - 1) * 0.84;
         float3 H = O.xyz + UV.x * U.xyz + UV.y * V.xyz;
-        float2 P = floor(H.xy / H.z) + 0.5;
-        int2 Pixel = int2(floor(P)) + int2(View.ViewRectMin.xy);
+        float2 Raster = floor(H.xy / H.z + Jitter);
+        float2 P = Raster + 0.5 - Jitter;
+        int2 Pixel = int2(Raster) + int2(View.ViewRectMin.xy);
         float Z, Edge;
         float2 Local, HalfSpan;
         if (!BarInside(Pixel) || !WindowHit(P,O,U,V,Z,Edge,Local,HalfSpan) || Edge <= 0) continue;
@@ -87,17 +100,50 @@ void WindowSamplesCS(uint3 Group : SV_GroupID, uint Lane : SV_GroupIndex)
         float Support = PaneOwners[0].x == PaneOwners[0].y ? smoothstep(8, 40, Sum.a) : 0;
         // The integer part names the region. Keep a guard interval before
         // the next owner, including at full confidence.
-        OutWindowSamples[Id] = float4(Square(Sum.rgb / max(Sum.a,1.e-5)), PaneOwners[0].y + 0.5 * Support);
+        float3 Body = Square(Sum.rgb / max(Sum.a,1.e-5));
+        uint Owner = PaneOwners[0].y;
+        if (!WindowStability)
+        {
+            OutWindowSamples[Id] = float4(Body, Owner + 0.5 * Support);
+            return;
+        }
+
+        // Stable scene slot, not the compact visible index. Store unexposed
+        // color and sample confidence separately from current visibility.
+        uint Base = 2 * (uint(O.w) >> 10u);
+        float Key = WindowPlanes[Plane+4].y;
+        float Age = 0;
+        Body *= View.OneOverPreExposure;
+        BRANCH
+        if (HasPreviousWindows && PaneOwners[0].x == Owner && Owner != 0)
+        {
+            float4 Old = PreviousWindows[Base];
+            float4 State = PreviousWindows[Base+1];
+            float Confidence = 2 * frac(Old.a);
+            if (State.x == Key && uint(Old.a) == Owner && Confidence > 0 && State.y < 4)
+            {
+                // A few missed taps may borrow color. Never carry a conflicting
+                // style or a fully occluded pane. Let new lighting through.
+                float Change = length(Old.rgb - Body) / max(0.02, length(Old.rgb) + length(Body));
+                float Keep = lerp(0.95, 0.84, Support) * (1 - Support * smoothstep(0.08,0.32,Change));
+                Body = lerp(Body, Old.rgb, Keep * saturate(2 * Confidence));
+                Age = Support > 0.10 ? 0 : State.y + 1;
+                Support = max(Support, Confidence * lerp(0.97,0.45,saturate(Age * 0.25)));
+            }
+        }
+        OutWindowSamples[Base] = float4(Body, Owner + 0.5 * Support);
+        OutWindowSamples[Base+1] = float4(Key, Age, 0, 0);
     }
 }
 #endif
 
 #if PIXELSHADER
 StructuredBuffer<uint> WindowTiles;
-StructuredBuffer<float4> WindowSamples;
-StructuredBuffer<float4> WindowStyles;
 uint WindowTilesX;
 uint WindowMode;
+
+StructuredBuffer<float4> WindowSamples;
+StructuredBuffer<float4> WindowStyles;
 float WindowGlassInk;
 float FarColorInk;
 
@@ -259,6 +305,17 @@ float WindowInkCoverage(FToonWindowBrush Brush, float Coverage, float Sparse, fl
     return max(Rim, Brush.GlassInk);
 }
 
+float WindowFillCoverage(FToonWindowBrush Brush)
+{
+    return saturate(Brush.Distance + 0.5 * Brush.Width + 0.5);
+}
+
+float WindowBaseWidth(float Width)
+{
+    float Core = saturate(0.74 * Width);
+    return 1.48 * Core * 2.35 / (1 + 1.35 * Core);
+}
+
 void ResolveToonWindow(int2 Pixel, float2 P, inout float3 Color, inout float4 Ink, inout uint Guide)
 {
     uint2 Tile = uint2(P) / TOON_BAR_TILE_SIZE;
@@ -276,16 +333,17 @@ void ResolveToonWindow(int2 Pixel, float2 P, inout float3 Color, inout float4 In
     float Depth = ConvertFromDeviceZ(DeviceZ);
     // Match the existing two-sided far outline's approximate integrated
     // coverage, including its core gain. The window rim bypasses that pass.
-    float Core = saturate(0.74 * Style.x);
-    float BaseWidth = 1.48 * Core * 2.35 / (1 + 1.35 * Core);
+    float BaseWidth = WindowBaseWidth(Style.x);
+    P -= WindowJitter();
     float Best = 0, Rim = 0, Lift = 0;
     float3 Fill = 0;
-    uint WindowGuide = 0;
+    uint WindowGuide = 0, LiftGuide = 0;
     LOOP
     for (uint Slot = Begin; Slot < End; ++Slot)
     {
         uint Id = WindowTiles[Slot];
-        float4 O = WindowPlanes[4*Id], U = WindowPlanes[4*Id+1], V = WindowPlanes[4*Id+2];
+        uint Plane = TOON_WINDOW_PLANE_STRIDE * Id;
+        float4 O = WindowPlanes[Plane], U = WindowPlanes[Plane+1], V = WindowPlanes[Plane+2];
         float Z, Edge;
         float2 Local, HalfSpan;
         if (!WindowHit(P,O,U,V,Z,Edge,Local,HalfSpan) || Edge < -3.5) continue;
@@ -293,38 +351,75 @@ void ResolveToonWindow(int2 Pixel, float2 P, inout float3 Color, inout float4 In
         // Admit the matched balcony's thin front shell at its actual height.
         // Reject the space between it and the glass, and all nearer objects.
         float Visible = 1 - smoothstep(19, 27, abs(Offset));
-        float4 Balcony = WindowPlanes[4*Id+3];
+        float4 Balcony = WindowPlanes[Plane+3];
         if (Balcony.x > 0 && Visible < 1)
         {
             float LocalZ = lerp(Balcony.z, Local.y, Depth/Z);
             float Front = 1 - smoothstep(13, 17, abs(Offset - Balcony.x));
             if (LocalZ >= -1.3 && LocalZ <= Balcony.y + 0.12) Visible = max(Visible, Front);
+            // A registered rod can extend beyond the nominal band on a sloped
+            // ray. Check the actual hit, never infer visibility from a gap fill.
+            if (WindowStability >= 3 && Visible < 1 && abs(Offset - Balcony.x) < 22 && ToonVSMRowCount > 0)
+            {
+                uint Row = uint(WindowPlanes[Plane+4].x);
+                if (Row != 0 && BarHit(Pixel, DeviceZ, Row - 1)) Visible = 1;
+            }
         }
         if (Visible <= 0) continue;
-        float4 Source = WindowSamples[Id];
+        uint SceneId = uint(O.w) >> 10u;
+        float4 Source = WindowSamples[WindowStability ? 2 * SceneId : Id];
+        if (WindowStability) Source.rgb *= View.PreExposure;
         if (uint(Source.a) != Owner) continue;
         float Support = 2 * frac(Source.a);
         float Fade = float(uint(O.w) & 1023u) / 1023;
-        FToonWindowBrush Brush = EvaluateWindowBrush(uint(Balcony.w), Local, HalfSpan, Edge, BaseWidth, Style.z);
-        // Keep the glass footprint independent of line sparsity. The original
-        // far mask straddles the pane, so remove its exterior half as well.
-        float Sparse = Style.w * Brush.Strength;
         float Weight = Tier * Visible * Support * Fade;
-        Lift = max(Lift, Sparse * Weight * smoothstep(-2.25, -0.75, Edge));
-        float Coverage = saturate(Brush.Distance + 0.5 * Brush.Width + 0.5);
-        float Blend = Weight * Coverage;
+        if (Weight <= 0) continue;
+        float Mix = 0, AreaInk = 0, LiftMask = 0;
+        float3 Pane = 0;
+        // Use identical quadrature points for the glass, the rim and the ink
+        // removed from the wall. Keep the original sampling in the control.
+        const uint Taps = WindowStability >= 2 ? 4 : 1;
+        float2 X = U.xy - P * U.z, Y = V.xy - P * V.z;
+        float Scale = Z / WindowCross(X,Y);
+        LOOP
+        for (uint i = 0; i < Taps; ++i)
+        {
+            float2 D = Taps == 1 ? 0 : (float2(i & 1, i >> 1) - 0.5) * 0.56;
+            float2 L = Local + Scale * float2(WindowCross(D,Y), WindowCross(X,D));
+            float2 Sides = (1 - abs(L)) * HalfSpan;
+            float TapEdge = min(Sides.x, Sides.y);
+            FToonWindowBrush Brush = EvaluateWindowBrush(uint(Balcony.w), L, HalfSpan, TapEdge, BaseWidth, Style.z);
+            float Sparse = Style.w * Brush.Strength;
+            float Coverage = WindowFillCoverage(Brush);
+            float LiftEdge = Taps == 1 ? TapEdge : Brush.Distance;
+            LiftMask += Sparse * smoothstep(-2.25, -0.75, LiftEdge);
+            Mix += Coverage;
+            AreaInk += WindowInkCoverage(Brush, Coverage, Sparse, BaseWidth) * Coverage;
+            Pane += Brush.Tint * Coverage;
+        }
+        // 0x4000..0x7fff is separate from registered rows and untagged detail.
+        uint Key = Z < 65000 ? ((0x4000u | SceneId) << 16u) | f32tof16(Z) : 0;
+        float Removal = Weight * LiftMask / Taps;
+        if (Removal > Lift)
+        {
+            Lift = Removal;
+            LiftGuide = Key;
+        }
+        float Blend = Weight * Mix / Taps;
         if (Blend <= Best) continue;
         Best = Blend;
-        Rim = WindowInkCoverage(Brush, Coverage, Sparse, BaseWidth);
-        Fill = Source.rgb * Brush.Tint;
-        // 0x4000..0x7fff is separate from registered rows and untagged detail.
-        WindowGuide = Z < 65000 ? ((0x4000u | (uint(O.w) >> 10u)) << 16u) | f32tof16(Z) : 0;
+        Rim = AreaInk / Mix;
+        Fill = Source.rgb * (Pane / Mix);
+        WindowGuide = Key;
     }
     float4 Pen = WindowStyles[2*(Owner-1)];
     if (WindowMode == 1 && Style.x > 0 && Pen.a > 0 && Lift > 0 && Best < 1)
     {
 #if EXPORT_BAR_INK
         Ink *= 1 - Lift;
+        // Keep a fading rim in the same history across jitter phases, but
+        // never steal the guide of a foreground rod or an environment detail.
+        if (WindowStability >= 4 && Guide == 0 && Lift > 0.5 && Best <= 0.15) Guide = LiftGuide;
 #else
         Color = lerp(Color, WindowScene.Load(int3(Pixel,0)).rgb, Lift);
 #endif

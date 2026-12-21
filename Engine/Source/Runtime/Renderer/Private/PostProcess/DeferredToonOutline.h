@@ -11,6 +11,7 @@ struct FToonBarHistory
     TRefCountPtr<IPooledRenderTarget> Color;
     TRefCountPtr<IPooledRenderTarget> Guide;
     TRefCountPtr<FRDGPooledBuffer> Rows;
+    TRefCountPtr<FRDGPooledBuffer> Windows;
     FIntRect DisplayRect;
     FIntRect GuideRect;
     uint32 Frame;
@@ -25,6 +26,8 @@ struct FDeferredToonOutlineInk
     bool bPreviewCoverage = false;
     FRDGTextureRef BarGuide = nullptr;
     FRDGBufferRef RowSamples = nullptr;
+    FRDGBufferRef WindowSamples = nullptr;
+    bool bStabilizeWindowInk = false;
     bool bGuideOnly = false;
 };
 

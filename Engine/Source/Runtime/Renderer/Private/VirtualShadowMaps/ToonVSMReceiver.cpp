@@ -312,6 +312,7 @@ namespace ToonVSMReceiver
                 if (G.Balcony.X == 0.f || Front < G.Balcony.X)
                 {
                     G.Balcony = FVector2f(float(Front), float((Z + Row.HalfSize.Z) / Height));
+                    G.BalconyRow = It.Value() + 1;
                 }
             }
         }

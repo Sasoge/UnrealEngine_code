@@ -20,6 +20,8 @@ With -ToonWindowGlassTest, keep the selective rim and compare just the ink
 inside the glass. Other far tests keep that ink off for reproducibility.
 With -ToonFarColorTest, leave glass ink on and vary FarColorInk. Repeat
 without grouped windows to test the color detector on its own.
+Use -ToonWindowStabilityTest for the elevated street view and run
+check_window_stability.py. Optional -ToonFarTiming compares modes 0 and 4.
 """
 from pathlib import Path
 import struct
@@ -60,6 +62,7 @@ def run():
     comparison = far_comparison(flags)
     overlap_test = '-toonoverlaptest' in flags
     stack_test = '-toonstacktest' in flags
+    stability_test = '-toonwindowstabilitytest' in flags
     window_test = comparison not in (None, 'Far')
     sketch_test = window_test and comparison != 'FarWindows'
     width, height = (1280, 800) if comparison else (1270, 1066)
@@ -67,6 +70,8 @@ def run():
         width, height = 852, 702
     if stack_test:
         width, height = 1402, 1170
+    if stability_test:
+        width, height = 970, 694
     while True:
         worlds = u.EditorLevelLibrary.get_pie_worlds(False)
         if worlds:
@@ -134,7 +139,7 @@ def run():
             if size != (width, height):
                 raise RuntimeError(f'Unexpected capture size {size} for {path}')
 
-    def timing(setting):
+    def timing(setting, on=1):
         cmd('r.VSync 0')
         cmd('t.MaxFPS 0')
         yield from wait(300)
@@ -142,12 +147,56 @@ def run():
         cmd('CSVProfile FRAMES=2060')
         yield from wait(30)
         for i, mode in enumerate([0, 1, 1, 0, 1, 0, 0, 1] * 5):
-            u.log(f'FAR_PAIR {i} {mode}')
-            cmd(f'{setting} {mode}')
+            u.log(f'FAR_PAIR {i} {mode * on}')
+            cmd(f'{setting} {mode * on}')
             yield from wait(50)
         yield from wait(95)
 
-    if stack_test:
+    if stability_test:
+        setting = 'r.Toon.Structure.WindowStability'
+        cam.camera_component.set_editor_property('field_of_view', 100.745)
+
+        def elevated(i=0):
+            cam.set_actor_location_and_rotation(u.Vector(3538 + .3015*i, -3457 + 2.985*i, 2085),
+                                               u.Rotator(pitch=-3.764, yaw=-5.768, roll=0), False, True)
+
+        elevated()
+        for name, value in [('Far', 1), ('FarWindows', 1), ('WindowPixels', 16), ('WindowSketch', 1),
+                            ('WindowInkSparsity', 1), ('WindowGlassInk', 1), ('FarColorInk', 1)]:
+            cmd(f'r.Toon.Structure.{name} {value}')
+        cmd('r.ScreenPercentage 100')
+        if '-toonfartiming' in flags:
+            yield from timing(setting, 4)
+        for scale, aa in [(100, 4), (67, 4), (100, 2)]:
+            cmd(f'r.ScreenPercentage {scale}')
+            cmd(f'r.AntiAliasingMethod {aa}')
+            for mode in range(5) if (scale, aa) == (100, 4) else (0, 4):
+                elevated()
+                cmd(f'{setting} {mode}')
+                yield from record(f'w{scale}_{aa}_{mode}', 32)
+                if mode in (0, 4):
+                    yield from record(f'p{scale}_{aa}_{mode}', 40, True, elevated)
+
+        # Cover the lower blue strip with an opaque cube in the PIE world only.
+        # Reuse an off-camera actor so that no editor actor or asset is created.
+        elevated()
+        cmd('r.AntiAliasingMethod 4')
+        tile = next(a for a in actors(world, u.StaticMeshActor) if a.get_actor_label() == 'SM_FloorTile_5M_31')
+        mesh = tile.static_mesh_component
+        mesh.set_mobility(u.ComponentMobility.MOVABLE)
+        mesh.set_cast_shadow(False)
+        mesh.set_static_mesh(u.load_asset('/Engine/BasicShapes/Cube.Cube'))
+        tile.set_actor_scale3d(u.Vector(.4, 1.18, .65))
+        tile.set_actor_location_and_rotation(u.Vector(4754, -3255, 1818), u.Rotator(), False, True)
+        for mode in (0, 4):
+            cmd(f'{setting} {mode}')
+            tile.set_actor_hidden_in_game(False)
+            yield from record(f'cover{mode}', 8)
+            tile.set_actor_hidden_in_game(True)
+            # Preserve history during the reveal. Do not call record (camera cut).
+            for i in range(16):
+                yield from shot(out / f'reveal{mode}-{i:03}.png')
+    elif stack_test:
         cam.camera_component.set_editor_property('field_of_view', 113)
         # A camera fitted to the recording and the last saved editor pose.
         def side(y=-3598.56):

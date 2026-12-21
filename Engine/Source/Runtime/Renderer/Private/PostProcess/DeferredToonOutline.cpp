@@ -86,6 +86,7 @@ public:
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D<uint>, PreviousBarGuide)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, PreviousBarColor)
         SHADER_PARAMETER(float, BarHistoryWeight)
+        SHADER_PARAMETER(uint32, StabilizeWindowInk)
         RENDER_TARGET_BINDING_SLOTS()
     END_SHADER_PARAMETER_STRUCT()
     static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
@@ -127,6 +128,7 @@ FScreenPassTexture AddDeferredToonOutlineInkPass(FRDGBuilder& GraphBuilder, cons
     }
     P->BarHistoryWeight = Prev ? Weight : 0.f;
     const auto Zero = GSystemTextures.GetZeroUIntDummy(GraphBuilder);
+    P->StabilizeWindowInk = Ink.bStabilizeWindowInk;
     P->BarGuide = Prev ? Ink.BarGuide : Zero;
     P->PreviousBarGuide = Prev ? GraphBuilder.RegisterExternalTexture(Prev->Guide) : Zero;
     P->PreviousBarColor = Prev ? GraphBuilder.RegisterExternalTexture(Prev->Color) : GSystemTextures.GetBlackDummy(GraphBuilder);
@@ -145,6 +147,10 @@ FScreenPassTexture AddDeferredToonOutlineInkPass(FRDGBuilder& GraphBuilder, cons
         if (Ink.RowSamples)
         {
             GraphBuilder.QueueBufferExtraction(Ink.RowSamples, &Next->Rows);
+        }
+        if (Ink.WindowSamples)
+        {
+            GraphBuilder.QueueBufferExtraction(Ink.WindowSamples, &Next->Windows);
         }
         GraphBuilder.QueueTextureExtraction(Ink.BarGuide, &Next->Guide);
         GraphBuilder.QueueTextureExtraction(Output.Texture, &Next->Color);
