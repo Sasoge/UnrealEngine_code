@@ -22,6 +22,8 @@ With -ToonFarColorTest, leave glass ink on and vary FarColorInk. Repeat
 without grouped windows to test the color detector on its own.
 Use -ToonWindowStabilityTest for the elevated street view and run
 check_window_stability.py. Optional -ToonFarTiming compares modes 0 and 4.
+For paired balcony sides use -ToonWindowReturnsTest and check_window_returns.py.
+Optional -ToonFarTiming compares WindowStability 4 and 5 in that view.
 """
 from pathlib import Path
 import struct
@@ -63,6 +65,7 @@ def run():
     overlap_test = '-toonoverlaptest' in flags
     stack_test = '-toonstacktest' in flags
     stability_test = '-toonwindowstabilitytest' in flags
+    returns_test = '-toonwindowreturnstest' in flags
     window_test = comparison not in (None, 'Far')
     sketch_test = window_test and comparison != 'FarWindows'
     width, height = (1280, 800) if comparison else (1270, 1066)
@@ -72,6 +75,8 @@ def run():
         width, height = 1402, 1170
     if stability_test:
         width, height = 970, 694
+    if returns_test:
+        width, height = 1400, 900
     while True:
         worlds = u.EditorLevelLibrary.get_pie_worlds(False)
         if worlds:
@@ -139,7 +144,7 @@ def run():
             if size != (width, height):
                 raise RuntimeError(f'Unexpected capture size {size} for {path}')
 
-    def timing(setting, on=1):
+    def timing(setting, on=1, off=0):
         cmd('r.VSync 0')
         cmd('t.MaxFPS 0')
         yield from wait(300)
@@ -147,12 +152,60 @@ def run():
         cmd('CSVProfile FRAMES=2060')
         yield from wait(30)
         for i, mode in enumerate([0, 1, 1, 0, 1, 0, 0, 1] * 5):
-            u.log(f'FAR_PAIR {i} {mode * on}')
-            cmd(f'{setting} {mode * on}')
+            value = on if mode else off
+            u.log(f'FAR_PAIR {i} {value}')
+            cmd(f'{setting} {value}')
             yield from wait(50)
         yield from wait(95)
 
-    if stability_test:
+    if returns_test:
+        setting = 'r.Toon.Structure.WindowStability'
+
+        def facade(i=0, x=8690, y=1500, z=1275, yaw=-91.25, pitch=-3.9):
+            cam.set_actor_location_and_rotation(u.Vector(x + 3*i, y, z),
+                                                u.Rotator(pitch=pitch, yaw=yaw, roll=0), False, True)
+
+        cam.camera_component.set_editor_property('field_of_view', 68)
+        facade()
+        cmd('r.TSR.History.ScreenPercentage 100')
+        cmd('r.ScreenPercentage 62')
+        cmd('r.Toon.Structure.Far 1')
+        cmd('r.Toon.Structure.FarWindows 1')
+        if '-toonfartiming' in flags:
+            yield from timing(setting, 5, 4)
+        for mode in (4, 5):
+            cmd(f'{setting} {mode}')
+            facade()
+            yield from record(f'front{mode}', 24)
+            yield from record(f'pan{mode}', 32, True, facade)
+            facade()
+            cmd('r.Toon.Structure.FarWindows 2')
+            yield from record(f'mask{mode}', 1)
+            cmd('r.Toon.Structure.FarWindows 1')
+            facade(x=6290, z=1610, yaw=-70)
+            yield from record(f'angle{mode}', 6)
+            facade(x=8090, y=-4000, z=1200, yaw=-106, pitch=-8)
+            yield from record(f'near{mode}', 6)
+        facade()
+        cmd('r.AntiAliasingMethod 2')
+        cmd('r.ScreenPercentage 100')
+        for mode in (4, 5):
+            cmd(f'{setting} {mode}')
+            yield from record(f'taa{mode}', 8)
+        cmd('r.AntiAliasingMethod 4')
+        cmd('r.ScreenPercentage 62')
+        # A foreground occluder covering one return, in the disposable PIE world only.
+        tile = next(a for a in actors(world, u.StaticMeshActor) if a.get_actor_label() == 'SM_FloorTile_5M_31')
+        mesh = tile.static_mesh_component
+        mesh.set_mobility(u.ComponentMobility.MOVABLE)
+        mesh.set_cast_shadow(False)
+        mesh.set_static_mesh(u.load_asset('/Engine/BasicShapes/Cube.Cube'))
+        tile.set_actor_scale3d(u.Vector(1, .4, 1.6))
+        tile.set_actor_location_and_rotation(u.Vector(8185, -1550, 1355), u.Rotator(), False, True)
+        for mode in (4, 5):
+            cmd(f'{setting} {mode}')
+            yield from record(f'cover{mode}', 6)
+    elif stability_test:
         setting = 'r.Toon.Structure.WindowStability'
         cam.camera_component.set_editor_property('field_of_view', 100.745)
 

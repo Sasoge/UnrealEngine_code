@@ -25,8 +25,8 @@ namespace
         TEXT("Far 1 only. Ink on color steps and lifted window edges. 0: previous selective ink, 1: full contours."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonFarWindows(TEXT("r.Toon.Structure.FarWindows"), 1,
         TEXT("Far 1 only. 0: no pane grouping, 1: group distant windows, 2: preview accepted groups."), ECVF_RenderThreadSafe);
-    TAutoConsoleVariable<int32> CVarToonWindowStability(TEXT("r.Toon.Structure.WindowStability"), 4,
-        TEXT("Cumulative far window stages. 0: original, 1: pane history, 2: shared subpixel coverage, 3: matched balcony, 4: stabilize resting TSR ink."), ECVF_RenderThreadSafe);
+    TAutoConsoleVariable<int32> CVarToonWindowStability(TEXT("r.Toon.Structure.WindowStability"), 5,
+        TEXT("Cumulative far window stages. 0: original, 1: pane history, 2: shared subpixel coverage, 3: matched balcony, 4: stabilize resting TSR ink, 5: merge paired balcony returns."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<float> CVarToonWindowPixels(TEXT("r.Toon.Structure.WindowPixels"), 16.f,
         TEXT("Projected pane size in render pixels at the midpoint of the grouping transition."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<float> CVarToonWindowSketch(TEXT("r.Toon.Structure.WindowSketch"), 1.f,
@@ -310,6 +310,27 @@ namespace
                 Hi.X = FMath::Max(Hi.X, Q.X/Q.Z + 4.);
                 Hi.Y = FMath::Max(Hi.Y, Q.Y/Q.Z + 4.);
             }
+            // Bin the full U-shaped rail, including parallax at its front edge.
+            // Do not enlarge the glass itself or rely on a fixed screen-space pad.
+            const FVector FrontOffset = Homogeneous(VP.TransformVector(G.Normal * G.Balcony.X));
+            const bool bReturns = Stability >= 5 && G.ReturnRows.X && G.ReturnRows.Y
+                && Distance > 4. * G.Balcony.X * DepthScale
+                && O.Z + FMath::Min(0., FrontOffset.Z) > 1.5 * (FMath::Abs(U.Z) + FMath::Abs(V.Z)) + 1.;
+            if (bReturns)
+            {
+                for (const float X : {G.ReturnX.X, G.ReturnX.Y})
+                for (const float Y : {G.ReturnBottom, G.Balcony.Y})
+                {
+                    const FVector Corner = O + U * X + V * Y;
+                    for (const FVector& Q : {Corner, Corner + FrontOffset})
+                    {
+                        Lo.X = FMath::Min(Lo.X, Q.X/Q.Z - 3.);
+                        Lo.Y = FMath::Min(Lo.Y, Q.Y/Q.Z - 3.);
+                        Hi.X = FMath::Max(Hi.X, Q.X/Q.Z + 3.);
+                        Hi.Y = FMath::Max(Hi.Y, Q.Y/Q.Z + 3.);
+                    }
+                }
+            }
             if (Lo.X >= Size.X || Lo.Y >= Size.Y || Hi.X <= 0. || Hi.Y <= 0.) { continue; }
             const uint32 Index = Out.Planes.Num() / TOON_WINDOW_PLANE_STRIDE;
             Out.Planes.Emplace(FVector3f(O), float(WindowId * 1024 + FMath::RoundToInt(Blend * 1023.)));
@@ -320,9 +341,13 @@ namespace
             Out.Planes.Emplace(G.Balcony.X, G.Balcony.Y,
                 float(FVector::DotProduct(ToView, G.Up) / G.Up.SizeSquared()), float(G.SketchSeed));
             // A rebuilt scene can reuse an index. Key by placement as well as sketch identity.
-            const uint32 Key = HashCombineFast(G.SketchSeed, HashCombineFast(GetTypeHash(G.Center),
+            uint32 Key = HashCombineFast(G.SketchSeed, HashCombineFast(GetTypeHash(G.Center),
                 HashCombineFast(GetTypeHash(G.Along), GetTypeHash(G.Up))));
-            Out.Planes.Emplace(float(G.BalconyRow), float((Key & 0x00ffffffu) + 1u), 0.f, 0.f);
+            if (bReturns) { Key = HashCombineFast(Key, GetTypeHash(G.ReturnX)); }
+            Out.Planes.Emplace(float(G.BalconyRow), float((Key & 0x00ffffffu) + 1u),
+                bReturns ? float(G.ReturnRows.X) : 0.f, bReturns ? float(G.ReturnRows.Y) : 0.f);
+            Out.Planes.Emplace(G.ReturnX.X, G.ReturnX.Y,
+                float(FVector::DotProduct(ToView, G.Along) / G.Along.SizeSquared()), G.ReturnBottom);
             const int32 EndX = int32(FMath::Min(Hi.X, double(Size.X-1))) / CoverageTileSize;
             const int32 EndY = int32(FMath::Min(Hi.Y, double(Size.Y-1))) / CoverageTileSize;
             for (int32 Y = int32(FMath::Max(Lo.Y, 0.)) / CoverageTileSize; Y <= EndY; ++Y)
@@ -519,7 +544,7 @@ FScreenPassTextureSlice AddToonCoveragePass(FRDGBuilder& GraphBuilder, const FVi
     const float WindowPixels = FMath::Clamp(CVarToonWindowPixels.GetValueOnRenderThread(), 4.f, 48.f);
     const float WindowSketch = FMath::Clamp(CVarToonWindowSketch.GetValueOnRenderThread(), 0.f, 1.f);
     const float WindowInkSparsity = FMath::Clamp(CVarToonWindowInkSparsity.GetValueOnRenderThread(), 0.f, 1.f);
-    const uint32 Stability = FMath::Clamp(CVarToonWindowStability.GetValueOnRenderThread(), 0, 4);
+    const uint32 Stability = FMath::Clamp(CVarToonWindowStability.GetValueOnRenderThread(), 0, 5);
     if (Ink && WindowMode && !WindowStyles.IsEmpty())
     {
         Ink->SettingsHash = HashCombineFast(Ink->SettingsHash, HashCombineFast(uint32(WindowMode), GetTypeHash(WindowPixels)));
@@ -552,7 +577,7 @@ FScreenPassTextureSlice AddToonCoveragePass(FRDGBuilder& GraphBuilder, const FVi
         Common.WindowPlanes = GraphBuilder.CreateSRV(CreateStructuredBuffer(GraphBuilder, TEXT("Toon.WindowPlanes"), MakeConstArrayView(Windows.Planes)));
         const int32 Count = Windows.Planes.Num() / TOON_WINDOW_PLANE_STRIDE;
         Common.WindowStability = Stability;
-        const uint32 Slots = Stability ? Windows.SceneCount * 2 : uint32(Count);
+        const uint32 Slots = Stability ? Windows.SceneCount * (Stability >= 5 ? TOON_WINDOW_SAMPLE_STRIDE : 2u) : uint32(Count);
         auto* Colors = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(FVector4f), Slots), TEXT("Toon.WindowColors"));
         auto* CS = GraphBuilder.AllocParameters<FToonWindowSamplesCS::FParameters>();
         Common.BarSegments = EmptySRV;

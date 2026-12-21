@@ -21,6 +21,10 @@ struct FToonWindowPlane
     FVector2f Balcony = FVector2f::ZeroVector;
     uint32 SketchSeed = 0;
     uint32 BalconyRow = 0; // One-based registered row, zero for an unmatched opening.
+    // Paired returns, ordered by signed position along the window, including mirrored components.
+    FIntPoint ReturnRows = FIntPoint::ZeroValue;
+    FVector2f ReturnX = FVector2f::ZeroVector;
+    float ReturnBottom = 0;
 };
 TConstArrayView<FToonWindowPlane> GetToonWindowPlanes(const FViewInfo& View);
 

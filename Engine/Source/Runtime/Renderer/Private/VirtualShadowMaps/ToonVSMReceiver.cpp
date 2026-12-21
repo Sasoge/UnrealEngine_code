@@ -239,6 +239,7 @@ namespace ToonVSMReceiver
         Result.bEnvironmentDetail = Level.bEnvironmentDetail;
         int32 Rods = 0;
         TMultiMap<const AActor*, int32> ActorRows;
+        TArray<const UStaticMeshComponent*> RowComponents;
         TArray<const AActor*> WindowOwners;
         for (const FBinding& Binding : Level.Bindings)
         {
@@ -286,7 +287,11 @@ namespace ToonVSMReceiver
                 Row.PhysicalSection = FVector2f(Local.PhysicalSection.X * FMath::Abs(U), Local.PhysicalSection.Y * FMath::Abs(V));
                 Row.Spacing = float(Local.Step * FMath::Abs(U));
                 Rods += Row.Count;
-                if (!Level.Windows.IsEmpty()) { ActorRows.Add(Binding.Component->GetOwner(), Result.Rows.Num() - 1); }
+                if (!Level.Windows.IsEmpty())
+                {
+                    ActorRows.Add(Binding.Component->GetOwner(), Result.Rows.Num() - 1);
+                    RowComponents.Add(Binding.Component.Get());
+                }
             }
         }
         // Match only a parallel run spanning this opening on the same actor.
@@ -315,6 +320,37 @@ namespace ToonVSMReceiver
                     G.BalconyRow = It.Value() + 1;
                 }
             }
+            if (!G.BalconyRow) { continue; }
+            // Bind returns to the SAME railing component as the selected front.
+            // An actor can own several stacked balconies, or unrelated fences.
+            const int32 FrontIndex = int32(G.BalconyRow) - 1;
+            const FRow& FrontRow = Result.Rows[FrontIndex];
+            const FVector FrontEnds[] = {FrontRow.Center, FrontRow.Center +
+                FrontRow.Rotation.GetAxisX() * ((FrontRow.Count - 1) * FrontRow.Spacing)};
+            const FVector Vertical = G.Up.GetSafeNormal();
+            for (auto It = ActorRows.CreateConstKeyIterator(WindowOwners[I]); It; ++It)
+            {
+                const int32 J = It.Value();
+                if (J == FrontIndex || RowComponents[J] != RowComponents[FrontIndex]) { continue; }
+                const FRow& Side = Result.Rows[J];
+                const FVector Run = Side.Rotation.GetAxisX();
+                if (Side.Count < 2 || FMath::Abs(Run.Dot(G.Normal.GetSafeNormal())) < 0.995
+                    || FMath::Abs(Side.Rotation.GetAxisZ().Dot(Vertical)) < 0.995
+                    || FMath::Abs(Side.HalfSize.Z - FrontRow.HalfSize.Z) > 0.1f * FrontRow.HalfSize.Z) { continue; }
+                const FVector Last = Side.Center + Run * ((Side.Count - 1) * Side.Spacing);
+                const FVector Tip = Run.Dot(G.Normal) > 0 ? Last : Side.Center;
+                const FVector Back = Run.Dot(G.Normal) > 0 ? Side.Center : Last;
+                const double X = (Tip - G.Center).Dot(G.Along) / G.Along.SizeSquared();
+                const double BackDepth = (Back - G.Center).Dot(G.Normal) / G.Normal.SizeSquared();
+                const double Reach = 1.65 * FMath::Max(Side.Spacing, FrontRow.Spacing);
+                if (FMath::Abs(X) <= 1. || FMath::Abs(X) > 1.5 || BackDepth < -5. || BackDepth > 0.5 * G.Balcony.X
+                    || FMath::Abs((Tip - FrontRow.Center).Dot(Vertical)) > 0.1 * FrontRow.HalfSize.Z
+                    || FMath::Min(FVector::Distance(Tip, FrontEnds[0]), FVector::Distance(Tip, FrontEnds[1])) > Reach) { continue; }
+                const int32 Which = X > 0 ? 1 : 0;
+                G.ReturnRows[Which] = J + 1;
+                G.ReturnX[Which] = float(X);
+            }
+            G.ReturnBottom = G.Balcony.Y - 2.f * FrontRow.HalfSize.Z / float(G.Up.Size());
         }
         Result.BuildGrid();
         UE_LOG(LogToonVSMReceiver, Verbose, TEXT("Toon window groups: %d"), Result.Windows.Num());

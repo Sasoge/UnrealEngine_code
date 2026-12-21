@@ -28,6 +28,10 @@ bool WindowHit(float2 P, float4 O, float4 U, float4 V, out float Depth, out floa
 }
 
 uint WindowStability;
+uint WindowSampleBase(uint SceneId)
+{
+    return SceneId * (WindowStability >= 5 ? TOON_WINDOW_SAMPLE_STRIDE : 2u);
+}
 // Planes are unjittered from stage 2. Only scene loads and the TSR input
 // use the jittered raster grid. Never sample depth at an unjittered location.
 float2 WindowJitter()
@@ -42,6 +46,29 @@ StructuredBuffer<float4> PreviousWindows;
 uint HasPreviousWindows;
 groupshared float4 PaneColor[32];
 groupshared uint2 PaneOwners[32];
+groupshared float4 ReturnWall[32];
+
+// Sample the uninked jamb ABOVE each rail. The two ends of one balcony
+// can have completely different lighting. Keep the glass average separate.
+float4 SampleReturnWall(uint Lane, float4 O, float4 U, float4 V, float4 Sides, float Top, uint Owner)
+{
+    float X = Lane < 16 ? Sides.x : Sides.y;
+    float2 UV = float2(lerp(sign(X), X, 0.48 + 0.19 * float(Lane & 3)),
+                       lerp(Top, 1.0, 0.18 + 0.16 * float((Lane >> 2) & 3)));
+    float3 H = O.xyz + UV.x * U.xyz + UV.y * V.xyz;
+    float2 Raster = floor(H.xy / H.z + WindowJitter());
+    int2 Pixel = int2(Raster) + int2(View.ViewRectMin.xy);
+    float Z, Edge;
+    float2 Local, Span;
+    if (!BarInside(Pixel) || !WindowHit(Raster + 0.5 - WindowJitter(), O,U,V,Z,Edge,Local,Span)
+        || (abs(Local.x) - 1) * Span.x < 0.85 || Local.y <= Top) return 0;
+    float2 Region = BarRegions.Load(int3(Pixel,0)).rg;
+    float DeviceZ = BarDeviceZ(Pixel);
+    if (DeviceZ <= 0 || uint(Region.x) != Owner || Region.y == 0 || ToonTierWeights(Region.x).z <= 0) return 0;
+    float Offset = U.w * (1 - ConvertFromDeviceZ(DeviceZ) / Z) / V.w;
+    if (abs(Offset) > 27) return 0;
+    return float4(sqrt(max(0,WindowScene.Load(int3(Pixel,0)).rgb)),1);
+}
 
 // Sample the current uninked, graded facade in window coordinates. A closed
 // blind, colored light or shadow can change the representative color. Reject
@@ -94,6 +121,19 @@ void WindowSamplesCS(uint3 Group : SV_GroupID, uint Lane : SV_GroupIndex)
         }
         GroupMemoryBarrierWithGroupSync();
     }
+    float4 Match = WindowPlanes[Plane+4];
+    bool HasReturns = WindowStability >= 5 && Match.z > 0 && Match.w > 0;
+    BRANCH
+    if (HasReturns)
+    {
+        ReturnWall[Lane] = SampleReturnWall(Lane,O,U,V,WindowPlanes[Plane+5],WindowPlanes[Plane+3].y,PaneOwners[0].y);
+        GroupMemoryBarrierWithGroupSync();
+        [unroll] for (uint Step = 8; Step > 0; Step >>= 1u)
+        {
+            if ((Lane & 15) < Step) ReturnWall[Lane] += ReturnWall[Lane + Step];
+            GroupMemoryBarrierWithGroupSync();
+        }
+    }
     if (Lane == 0)
     {
         float4 Sum = PaneColor[0];
@@ -110,8 +150,8 @@ void WindowSamplesCS(uint3 Group : SV_GroupID, uint Lane : SV_GroupIndex)
 
         // Stable scene slot, not the compact visible index. Store unexposed
         // color and sample confidence separately from current visibility.
-        uint Base = 2 * (uint(O.w) >> 10u);
-        float Key = WindowPlanes[Plane+4].y;
+        uint Base = WindowSampleBase(uint(O.w) >> 10u);
+        float Key = Match.y;
         float Age = 0;
         Body *= View.OneOverPreExposure;
         BRANCH
@@ -133,6 +173,24 @@ void WindowSamplesCS(uint3 Group : SV_GroupID, uint Lane : SV_GroupIndex)
         }
         OutWindowSamples[Base] = float4(Body, Owner + 0.5 * Support);
         OutWindowSamples[Base+1] = float4(Key, Age, 0, 0);
+        if (HasReturns && Support > 0)
+        {
+            [unroll] for (uint Side = 0; Side < 2; ++Side)
+            {
+                float4 Wall = ReturnWall[16 * Side];
+                float3 RGB = Square(Wall.rgb / max(Wall.a,1)) * View.OneOverPreExposure;
+                float Valid = smoothstep(0, 4, Wall.a);
+                BRANCH
+                if (HasPreviousWindows && Valid > 0)
+                {
+                    float4 Old = PreviousWindows[Base+2+Side];
+                    float Change = length(Old.rgb - RGB) / max(0.02, length(Old.rgb) + length(RGB));
+                    if (PreviousWindows[Base+1].x == Key && uint(PreviousWindows[Base].a) == Owner)
+                        RGB = lerp(RGB, Old.rgb, 0.85 * Old.a * (1 - smoothstep(0.08, 0.32, Change)));
+                }
+                OutWindowSamples[Base+2+Side] = float4(RGB, Valid);
+            }
+        }
     }
 }
 #endif
@@ -346,12 +404,60 @@ void ResolveToonWindow(int2 Pixel, float2 P, inout float3 Color, inout float4 In
         float4 O = WindowPlanes[Plane], U = WindowPlanes[Plane+1], V = WindowPlanes[Plane+2];
         float Z, Edge;
         float2 Local, HalfSpan;
-        if (!WindowHit(P,O,U,V,Z,Edge,Local,HalfSpan) || Edge < -3.5) continue;
+        if (!WindowHit(P,O,U,V,Z,Edge,Local,HalfSpan)) continue;
+        float4 Match = WindowPlanes[Plane+4];
+        bool HasReturns = WindowStability >= 5 && Match.z > 0 && Match.w > 0;
+        if (Edge < -3.5 && !HasReturns) continue;
         float Offset = U.w * (1 - Depth/Z) / V.w;
         // Admit the matched balcony's thin front shell at its actual height.
         // Reject the space between it and the glass, and all nearer objects.
         float Visible = 1 - smoothstep(19, 27, abs(Offset));
         float4 Balcony = WindowPlanes[Plane+3];
+        float ReturnMask = 0;
+        uint Side = Local.x > 0 ? 1 : 0;
+        BRANCH
+        if (HasReturns)
+        {
+            // Project the front and rear corners back onto the window plane.
+            // Only extend the mask, never stretch the brush or move the rim.
+            float4 S = WindowPlanes[Plane+5];
+            float2 Eye = float2(S.z, Balcony.z);
+            float Ratio = Balcony.x * V.w / U.w;
+            float2 Lo = float2(S.x,S.w), Hi = float2(S.y,Balcony.y);
+            float2 MinUV = min(Lo, (Lo - Ratio * Eye) / (1 - Ratio));
+            float2 MaxUV = max(Hi, (Hi - Ratio * Eye) / (1 - Ratio));
+            float2 Margin = min(Local - MinUV, MaxUV - Local) * HalfSpan;
+            float SideEdge = (abs(Local.x) - 1) * HalfSpan.x;
+            ReturnMask = smoothstep(-2.0, -0.6, Margin.x) * smoothstep(-2.7, -1.15, Margin.y)
+                       * smoothstep(-2.0, -0.5, SideEdge);
+            // At an oblique angle the far rail can project onto the building
+            // silhouette. Keep its original exterior ink next to open depth.
+            BRANCH
+            if (ReturnMask > 0 && Margin.x < 2.5)
+            {
+                float2 Across = U.xy - P * U.z;
+                int2 Next = Pixel + int2(round(sign(Local.x) * normalize(Across)));
+                if (BarInside(Next))
+                {
+                    float OtherZ = BarDeviceZ(Next);
+                    if (OtherZ <= 0 || ConvertFromDeviceZ(OtherZ) > Z + 0.04 * Z) ReturnMask = 0;
+                }
+            }
+            // The side runs through the gap in depth between the window and
+            // front. Admit confirmed rods and the narrow rim at their ends.
+            if (Offset > 19 && Offset < Balcony.x + 13 && min(Margin.x,Margin.y) > -2)
+            {
+                float2 Hit = lerp(Eye, Local, Depth/Z);
+                float SideDist = abs(Hit.x - S[Side]) * HalfSpan.x;
+                if (Hit.y >= S.w - 0.10 && Hit.y <= Balcony.y + 0.12 && SideDist < 1.35)
+                {
+                    bool End = Hit.y <= S.w + 0.08 || Hit.y >= Balcony.y - 0.08;
+                    if ((End && SideDist < 0.8) || (ToonVSMRowCount && BarHit(Pixel, DeviceZ, uint(Match[2+Side])-1u)))
+                        Visible = 1;
+                }
+            }
+            if (Edge < -3.5 && ReturnMask <= 0) continue;
+        }
         if (Balcony.x > 0 && Visible < 1)
         {
             float LocalZ = lerp(Balcony.z, Local.y, Depth/Z);
@@ -361,13 +467,14 @@ void ResolveToonWindow(int2 Pixel, float2 P, inout float3 Color, inout float4 In
             // ray. Check the actual hit, never infer visibility from a gap fill.
             if (WindowStability >= 3 && Visible < 1 && abs(Offset - Balcony.x) < 22 && ToonVSMRowCount > 0)
             {
-                uint Row = uint(WindowPlanes[Plane+4].x);
+                uint Row = uint(Match.x);
                 if (Row != 0 && BarHit(Pixel, DeviceZ, Row - 1)) Visible = 1;
             }
         }
         if (Visible <= 0) continue;
         uint SceneId = uint(O.w) >> 10u;
-        float4 Source = WindowSamples[WindowStability ? 2 * SceneId : Id];
+        uint SampleId = WindowStability ? WindowSampleBase(SceneId) : Id;
+        float4 Source = WindowSamples[SampleId];
         if (WindowStability) Source.rgb *= View.PreExposure;
         if (uint(Source.a) != Owner) continue;
         float Support = 2 * frac(Source.a);
@@ -382,7 +489,7 @@ void ResolveToonWindow(int2 Pixel, float2 P, inout float3 Color, inout float4 In
         float2 X = U.xy - P * U.z, Y = V.xy - P * V.z;
         float Scale = Z / WindowCross(X,Y);
         LOOP
-        for (uint i = 0; i < Taps; ++i)
+        for (uint i = 0; i < (Edge < -3.5 ? 0 : Taps); ++i)
         {
             float2 D = Taps == 1 ? 0 : (float2(i & 1, i >> 1) - 0.5) * 0.56;
             float2 L = Local + Scale * float2(WindowCross(D,Y), WindowCross(X,D));
@@ -405,11 +512,16 @@ void ResolveToonWindow(int2 Pixel, float2 P, inout float3 Color, inout float4 In
             Lift = Removal;
             LiftGuide = Key;
         }
-        float Blend = Weight * Mix / Taps;
+        float4 Wall = 0;
+        BRANCH
+        if (ReturnMask > 0) Wall = WindowSamples[SampleId+2+Side];
+        float WallMix = ReturnMask * Wall.a * max(0, Taps - Mix);
+        float Total = Mix + WallMix;
+        float Blend = Weight * Total / Taps;
         if (Blend <= Best) continue;
         Best = Blend;
-        Rim = AreaInk / Mix;
-        Fill = Source.rgb * (Pane / Mix);
+        Rim = AreaInk / Total;
+        Fill = (Source.rgb * Pane + Wall.rgb * View.PreExposure * WallMix) / Total;
         WindowGuide = Key;
     }
     float4 Pen = WindowStyles[2*(Owner-1)];
