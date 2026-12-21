@@ -1,4 +1,4 @@
-"""Region shading early rejection parity and GPU timing, unsaved ordinary PIE.
+"""Region shading parity across region lookup methods and GPU timing, unsaved ordinary PIE.
 
 Run SM5 and SM6; -regionshadetsr adds motion (use -regionshadecontrol for
 phase-matched reference), -regionshadeperf repeats 1/4/8/16 style cases.
@@ -13,7 +13,7 @@ flags = unreal.SystemLibrary.get_command_line().lower()
 
 
 def shading_setup(styles, mode, case='grid', tsr=False):
-    tile_setup(64, 1, case if case in ('overlap', 'camera', 'scaled', 'ortho') else 'grid', tsr)
+    tile_setup(64, 0 if '-regionshadecontrol' in flags else mode, case if case in ('overlap', 'camera', 'scaled', 'ortho') else 'grid', tsr)
     # Letterbox at a nonzero viewport origin to cover edge/helper-lane clamping.
     cam.camera_component.set_editor_property('constrain_aspect_ratio', tsr)
     if tsr: cam.camera_component.set_editor_property('aspect_ratio', 1.5)
@@ -45,7 +45,6 @@ def shading_setup(styles, mode, case='grid', tsr=False):
             c.set_enabled(i < 4)
     if case == 'unbatched': cmd('r.Toon.DeferredVolumes.BatchVolumes 0')
     if case.startswith('debug'): debug(int(case[5:]))
-    cmd('r.Toon.DeferredVolumes.RegionShadeCull ' + str(0 if '-regionshadecontrol' in flags else mode))
 
 
 cases = [(1,'grid'), (4,'grid'), (8,'grid'), (16,'grid')]
@@ -54,18 +53,18 @@ cases += [(4,c) for c in ('overlap','camera','scaled','ortho','mixed','unbatched
 phases=[]
 for styles, case in cases:
     for mode in (0,1):
-        phases.append((f'{case}-s{styles}-cull{mode}',1,lambda s=styles,m=mode,c=case:shading_setup(s,m,c),False))
+        phases.append((f'{case}-s{styles}-tiles{mode}',1,lambda s=styles,m=mode,c=case:shading_setup(s,m,c),False))
 if '-regionshadeperf' in flags:
     phases=[]
     for repeat in range(3):
         for styles in (1,4,8,16):
             for mode in (0,1):
-                phases.append((f'perf{repeat}-s{styles}-cull{mode}',1,lambda s=styles,m=mode:shading_setup(s,m),False))
+                phases.append((f'perf{repeat}-s{styles}-tiles{mode}',1,lambda s=styles,m=mode:shading_setup(s,m),False))
 if '-regionshadetsr' in flags:
     phases=[]
     for mode in (0,1):
-        phases.append((f'tsr-cull{mode}',1,lambda m=mode:shading_setup(8,m,tsr=True),False))
-        phases.append((f'tsr-moving-cull{mode}',8,lambda:None,True))
+        phases.append((f'tsr-tiles{mode}',1,lambda m=mode:shading_setup(8,m,tsr=True),False))
+        phases.append((f'tsr-moving-tiles{mode}',8,lambda:None,True))
 
 # No temporal effects in the static parity matrix; avoid 160 warmup ticks per
 # case. Temporal/performance runs retain the original 160 tick warmup.

@@ -21,15 +21,24 @@ if not out.is_absolute():
 phases = {}
 current = None
 pattern = re.compile(r'LogDeferredToonHistory: Verbose: (AO|Reflection) region=(\d) previous=(\d) valid=(\d) representative=(.+)')
+
+
+def frame_number(line):
+    match = re.search(r'\[\s*(\d+)\]Log(?:Python|DeferredToonHistory):', line)
+    if not match:
+        raise ValueError(f'Missing Unreal frame number: {line}')
+    return int(match[1])
+
+
 for line in log.splitlines():
     if 'REGION_HISTORY_PHASE: ' in line:
         current = line.split('REGION_HISTORY_PHASE: ', 1)[1].strip()
-        phases[current] = {'expected': None, 'records': []}
+        phases[current] = {'expected': None, 'records': [], 'start': frame_number(line)}
     if current and 'REGION_HISTORY_EXPECT: ' in line:
         phases[current]['expected'] = json.loads(line.split('REGION_HISTORY_EXPECT: ', 1)[1])
     m = pattern.search(line)
     if current and m:
-        phases[current]['records'].append(dict(kind=m[1], region=int(m[2]), previous=int(m[3]), valid=int(m[4]), representative=m[5]))
+        phases[current]['records'].append(dict(frame=frame_number(line), kind=m[1], region=int(m[2]), previous=int(m[3]), valid=int(m[4]), representative=m[5]))
     if 'REGION_HISTORY_PASS:' in line: current = None
 
 results = {}
@@ -45,10 +54,12 @@ for name, phase in phases.items():
         pairs = [(r['previous'], r['valid']) for r in rows]
         result[kind] = dict(count=len(rows), first=pairs[:4], last=pairs[-3:], invalid=sum(not r['valid'] for r in rows))
         # Render-thread work already queued at the phase boundary can finish
-        # after the marker. Disabled phases require the final 8 script draws
-        # to be absent; no more than two in-flight records are allowed here.
+        # after the marker. PIE may draw twice in the same engine frame.
+        # Reject any new work past the first two frames of the 12-frame phase.
+        # UE log prefixes wrap at frame 1000.
         if mode == 'absent':
-            if len(rows) > 2: errors.append((name, kind, 'history still scheduled while disabled'))
+            if any((r['frame'] - phase['start']) % 1000 >= 2 for r in rows):
+                errors.append((name, kind, 'history still scheduled while disabled'))
             continue
         if len(rows) < 6: errors.append((name, kind, 'too few real rendered frames')); continue
         if any(not r['valid'] for r in rows[-3:]): errors.append((name, kind, 'did not recover'))
@@ -59,5 +70,5 @@ for name, phase in phases.items():
 for name, result in results.items():
     print(name, ' / '.join(f"{k}: {v['count']} draws, {v['invalid']} resets, first={v['first'][:2]}" for k,v in result.items()))
 assert not errors, errors
-assert len(results) in (23, 25), len(results)
+assert len(results) in (20, 22), len(results)
 print(f'PASS: {len(results)} history transition phases; CPU acceptance/reset only')

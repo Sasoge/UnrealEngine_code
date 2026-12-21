@@ -1,4 +1,4 @@
-"""Compare RegionShadeCull 0/1; sum each frame's complete style shading draws.
+"""Compare full and tiled region lookup; sum each frame's complete style shading draws.
 
 Usage: python check_region_shading_images.py FOLDER --log LOG [--perf]
 TSR: --tsr --control FOLDER from identical -regionshadetsr -regionshadecontrol run.
@@ -19,10 +19,10 @@ p.add_argument('--perf', action='store_true')
 p.add_argument('--control', type=Path)
 a = p.parse_args()
 result = {'images': {}, 'shading_gpu_ms': {}}
-files = sorted(a.images.glob('*-cull0-*.png'))
+files = sorted(a.images.glob('*-tiles0-*.png'))
 assert len(files) == (9 if a.tsr else 12 if a.perf else 19), len(files)
 for f in files:
-    other = f.with_name(f.name.replace('-cull0-', '-cull1-'))
+    other = f.with_name(f.name.replace('-tiles0-', '-tiles1-'))
     x = np.array(Image.open(f).convert('RGB'), dtype=np.int16)
     y = np.array(Image.open(other).convert('RGB'), dtype=np.int16)
     assert x.shape == y.shape == (540,960,3)

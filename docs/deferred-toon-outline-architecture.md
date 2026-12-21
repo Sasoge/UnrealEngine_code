@@ -37,7 +37,7 @@
   → 使用重建后的覆盖率在最终输出叠加墨色
 ```
 
-上述为当前默认 TSR 路径。TAA、第三方上采样和无 AA 沿用 `1bc982c` 的提前合成；`r.Toon.DeferredVolumes.OutlineLateInk 0` 可在 TSR 下恢复旧路径对照。没有描边或描边预览时不创建新通道。
+TSR 使用上述路径，已移除切回旧合成时机的对照开关。TAA、第三方上采样和无 AA 沿用提前合成。没有描边或描边预览时不创建新通道。
 
 不重新渲染场景、不增加 Lumen 射线，也不修改 Surface Cache、Base Pass 或逐灯光 MRT。附加 MRT 仅位于现有盒体后处理 Pass。此实现不是对最终 SceneColor 做一次 Sobel；它区分几何深度边界与各层已分档的语义边界。
 

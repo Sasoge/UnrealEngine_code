@@ -1,4 +1,4 @@
-"""Ordinary PIE A/B for exact AO identities and reflection receiver early-outs.
+"""Ordinary PIE A/B for AO work rectangles and reflection receiver tiles.
 
 Static SkyLight/cubemap fixture isolates the optimization from Lumen sampling.
 Run SM5 and SM6. City Lumen/TSR timing is covered by profile_city_layers_editor
@@ -55,8 +55,8 @@ def configure_case(debug_id, mode, style, cull):
     p.set_editor_property('reflection_style', unreal.DeferredToonReflectionStyle.HARD_BANDS if style == 1 else unreal.DeferredToonReflectionStyle.TWO_TONE)
     p.notify_shading_changed()
     debug(debug_id)
-    cmd('r.Toon.DeferredVolumes.AOIdentityCull ' + str(0 if control else cull))
-    cmd('r.Toon.DeferredVolumes.ReflectionReceiverCull ' + str(0 if control else cull))
+    cmd('r.Toon.DeferredVolumes.AORegionCull ' + str(0 if control else cull))
+    cmd('r.Toon.DeferredVolumes.ReflectionReceiverTiles ' + str(0 if control else cull))
     pc.player_camera_manager.set_game_camera_cut_this_frame()
 
 def tick(dt):

@@ -27,16 +27,15 @@ bool WindowHit(float2 P, float4 O, float4 U, float4 V, out float Depth, out floa
     return min(HalfSpan.x, HalfSpan.y) >= 1.5;
 }
 
-uint WindowStability;
 uint WindowSampleBase(uint SceneId)
 {
-    return SceneId * (WindowStability >= 5 ? TOON_WINDOW_SAMPLE_STRIDE : 2u);
+    return SceneId * TOON_WINDOW_SAMPLE_STRIDE;
 }
 // Planes are unjittered from stage 2. Only scene loads and the TSR input
 // use the jittered raster grid. Never sample depth at an unjittered location.
 float2 WindowJitter()
 {
-    return WindowStability >= 2 ? View.TemporalAAJitter.xy * float2(0.5,-0.5) * View.ViewSizeAndInvSize.xy : 0;
+    return View.TemporalAAJitter.xy * float2(0.5,-0.5) * View.ViewSizeAndInvSize.xy;
 }
 
 Texture2D WindowScene;
@@ -122,7 +121,7 @@ void WindowSamplesCS(uint3 Group : SV_GroupID, uint Lane : SV_GroupIndex)
         GroupMemoryBarrierWithGroupSync();
     }
     float4 Match = WindowPlanes[Plane+4];
-    bool HasReturns = WindowStability >= 5 && Match.z > 0 && Match.w > 0;
+    bool HasReturns = Match.z > 0 && Match.w > 0;
     BRANCH
     if (HasReturns)
     {
@@ -142,11 +141,6 @@ void WindowSamplesCS(uint3 Group : SV_GroupID, uint Lane : SV_GroupIndex)
         // the next owner, including at full confidence.
         float3 Body = Square(Sum.rgb / max(Sum.a,1.e-5));
         uint Owner = PaneOwners[0].y;
-        if (!WindowStability)
-        {
-            OutWindowSamples[Id] = float4(Body, Owner + 0.5 * Support);
-            return;
-        }
 
         // Stable scene slot, not the compact visible index. Store unexposed
         // color and sample confidence separately from current visibility.
@@ -406,7 +400,7 @@ void ResolveToonWindow(int2 Pixel, float2 P, inout float3 Color, inout float4 In
         float2 Local, HalfSpan;
         if (!WindowHit(P,O,U,V,Z,Edge,Local,HalfSpan)) continue;
         float4 Match = WindowPlanes[Plane+4];
-        bool HasReturns = WindowStability >= 5 && Match.z > 0 && Match.w > 0;
+        bool HasReturns = Match.z > 0 && Match.w > 0;
         if (Edge < -3.5 && !HasReturns) continue;
         float Offset = U.w * (1 - Depth/Z) / V.w;
         // Admit the matched balcony's thin front shell at its actual height.
@@ -465,7 +459,7 @@ void ResolveToonWindow(int2 Pixel, float2 P, inout float3 Color, inout float4 In
             if (LocalZ >= -1.3 && LocalZ <= Balcony.y + 0.12) Visible = max(Visible, Front);
             // A registered rod can extend beyond the nominal band on a sloped
             // ray. Check the actual hit, never infer visibility from a gap fill.
-            if (WindowStability >= 3 && Visible < 1 && abs(Offset - Balcony.x) < 22 && ToonVSMRowCount > 0)
+            if (Visible < 1 && abs(Offset - Balcony.x) < 22 && ToonVSMRowCount > 0)
             {
                 uint Row = uint(Match.x);
                 if (Row != 0 && BarHit(Pixel, DeviceZ, Row - 1)) Visible = 1;
@@ -473,9 +467,9 @@ void ResolveToonWindow(int2 Pixel, float2 P, inout float3 Color, inout float4 In
         }
         if (Visible <= 0) continue;
         uint SceneId = uint(O.w) >> 10u;
-        uint SampleId = WindowStability ? WindowSampleBase(SceneId) : Id;
+        uint SampleId = WindowSampleBase(SceneId);
         float4 Source = WindowSamples[SampleId];
-        if (WindowStability) Source.rgb *= View.PreExposure;
+        Source.rgb *= View.PreExposure;
         if (uint(Source.a) != Owner) continue;
         float Support = 2 * frac(Source.a);
         float Fade = float(uint(O.w) & 1023u) / 1023;
@@ -484,22 +478,21 @@ void ResolveToonWindow(int2 Pixel, float2 P, inout float3 Color, inout float4 In
         float Mix = 0, AreaInk = 0, LiftMask = 0;
         float3 Pane = 0;
         // Use identical quadrature points for the glass, the rim and the ink
-        // removed from the wall. Keep the original sampling in the control.
-        const uint Taps = WindowStability >= 2 ? 4 : 1;
+        // removed from the wall.
+        const uint Taps = 4;
         float2 X = U.xy - P * U.z, Y = V.xy - P * V.z;
         float Scale = Z / WindowCross(X,Y);
         LOOP
         for (uint i = 0; i < (Edge < -3.5 ? 0 : Taps); ++i)
         {
-            float2 D = Taps == 1 ? 0 : (float2(i & 1, i >> 1) - 0.5) * 0.56;
+            float2 D = (float2(i & 1, i >> 1) - 0.5) * 0.56;
             float2 L = Local + Scale * float2(WindowCross(D,Y), WindowCross(X,D));
             float2 Sides = (1 - abs(L)) * HalfSpan;
             float TapEdge = min(Sides.x, Sides.y);
             FToonWindowBrush Brush = EvaluateWindowBrush(uint(Balcony.w), L, HalfSpan, TapEdge, BaseWidth, Style.z);
             float Sparse = Style.w * Brush.Strength;
             float Coverage = WindowFillCoverage(Brush);
-            float LiftEdge = Taps == 1 ? TapEdge : Brush.Distance;
-            LiftMask += Sparse * smoothstep(-2.25, -0.75, LiftEdge);
+            LiftMask += Sparse * smoothstep(-2.25, -0.75, Brush.Distance);
             Mix += Coverage;
             AreaInk += WindowInkCoverage(Brush, Coverage, Sparse, BaseWidth) * Coverage;
             Pane += Brush.Tint * Coverage;
@@ -531,7 +524,7 @@ void ResolveToonWindow(int2 Pixel, float2 P, inout float3 Color, inout float4 In
         Ink *= 1 - Lift;
         // Keep a fading rim in the same history across jitter phases, but
         // never steal the guide of a foreground rod or an environment detail.
-        if (WindowStability >= 4 && Guide == 0 && Lift > 0.5 && Best <= 0.15) Guide = LiftGuide;
+        if (Guide == 0 && Lift > 0.5 && Best <= 0.15) Guide = LiftGuide;
 #else
         Color = lerp(Color, WindowScene.Load(int3(Pixel,0)).rgb, Lift);
 #endif

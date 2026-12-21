@@ -28,7 +28,6 @@ Texture2D AOReprojectionTexture;
 // dark-frame count (0..8) plus 16 if the previous binary mask was dark. G is age.
 static const float PreviousDarkFlag = 16.0f;
 uint bAOHistoryValid;
-uint bAOIdentityCull;
 uint bAOCleanup;
 uint bAORectCull;
 float4 AOComputeRect;
@@ -198,7 +197,7 @@ float OpeningMask(float2 UV, float4 G, bool bErode)
     if (G.a == 0) { return 1; }
     float Mask = AOMaskTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
     float OriginalMask = bErode ? Mask : HardMask(UV);
-    [branch] if (bAOIdentityCull != 0u && OriginalMask == 1.0f) { return 1; }
+    [branch] if (OriginalMask == 1.0f) { return 1; }
     const float3 P = Position(UV);
     uint SupportCount = 1;
     [unroll] for (int Y = -1; Y <= 1; ++Y)

@@ -41,23 +41,28 @@ def inspect(folder):
     print('Mean jump count (>20/255), mean absolute difference, dark pixel count (<45)')
     for scale, aa in [(100, 4), (67, 4), (100, 2)]:
         for moving in (False, True):
-            modes = range(5) if (scale, aa, moving) == (100, 4, False) else (0, 4)
             stats = {}
-            for mode in modes:
+            for mode in (0, 1):
                 name = f'{"p" if moving else "w"}{scale}_{aa}_{mode}'
                 seq = frames(folder, name, 40 if moving else 32)
                 stats[mode] = {k: measure(seq, rect, moving) for k, rect in regions.items()
                                if not moving or k != 'near'}
                 print(name, *(f'{k} {v[0]:.2f}/{v[1]:.3f}/{v[2]:.0f}' for k, v in stats[mode].items()))
-            old, new = stats[0], stats[4]
+            old, new = stats[0], stats[1]
+            # FarWindows off exposes the physical panes. Their ink area and
+            # the lower strip differ by design. Check the grouped result
+            # against the pre-cleanup capture budgets for this fixed camera.
             if aa == 4:
-                for k in ('rear', 'strip', 'small'):
-                    if old[k][0] < 3 or new[k][0] >= .80 * old[k][0]:
-                        raise ValueError(f'{name}: check framing and jump count for {k}')
+                if old['small'][0] < 2 or new['small'][0] >= .8 * old['small'][0]:
+                    raise ValueError(f'{name}: check small-window framing and jump count')
+                if new['strip'][0] > 15 or new['rear'][0] > 155:
+                    raise ValueError(f'{name}: excessive temporal jumps')
             if new['rear'][1] > old['rear'][1] * 1.1 + .05:
                 raise ValueError(f'{name}: increased temporal variation')
             ink = new['rear'][2]
-            if not .85 * old['rear'][2] < ink < 1.15 * old['rear'][2]:
+            reference = {(100, 4): (3127, 2706), (67, 4): (1751, 1465),
+                         (100, 2): (453, 342)}[scale, aa][moving]
+            if not .85 * reference < ink < 1.15 * reference:
                 raise ValueError(f'{name}: large change in dark-pixel coverage')
             if not moving and abs(new['near'][1] - old['near'][1]) > .25:
                 raise ValueError(f'{name}: near-field control changed')
@@ -66,14 +71,14 @@ def inspect(folder):
     def center(name, count):
         return frames(folder, name, count)[:, 425:434, 610:636].astype(np.float32)
 
-    front = [center(f'cover{m}', 8).mean(axis=0) for m in (0, 4)]
+    front = [center(f'cover{m}', 8).mean(axis=0) for m in (0, 1)]
     front_diff = np.abs(front[0] - front[1]).mean()
     print('foreground MAE', front_diff)
     if front_diff > 2:
         raise ValueError('Window shading crossed the foreground blocker')
-    for m in (0, 4):
+    for m in (0, 1):
         expected = center(f'w100_4_{m}', 32).mean(axis=0)
-        blocked = np.abs(expected - front[m // 4]).mean()
+        blocked = np.abs(expected - front[m]).mean()
         errors = np.abs(center(f'reveal{m}', 16) - expected).mean(axis=(1, 2))
         print('cover MAE, reveal errors', m, blocked, np.round(errors, 2))
         if blocked < 15 or errors[-4:].mean() > .25 * blocked:
@@ -84,5 +89,5 @@ def inspect(folder):
 if __name__ == '__main__':
     inspect(Path(sys.argv[1]))
     if len(sys.argv) > 2:
-        print('Timing groups 0 / 1 correspond to WindowStability 0 / 4')
+        print('Timing groups 0 / 1 correspond to FarWindows off / on')
         timing(Path(sys.argv[2]))

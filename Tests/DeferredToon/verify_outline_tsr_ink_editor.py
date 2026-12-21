@@ -1,6 +1,5 @@
 """Main-TSR ink integration: width 1/2/3, internal lines, black cores, exposure,
 and local static/moving coverage. Ordinary PIE frames; no user assets saved.
-The legacy switch supplies the restored 1bc982c rendering baseline in the same build.
 """
 from pathlib import Path
 import time
@@ -17,11 +16,10 @@ def ink(enabled=True, w=2, silhouette=True, opacity=1):
         volume.set_additional_outline_sources(63 if city else 0)
         volume.set_stabilize_outlines(True)
 
-def setup(scale, late=1):
+def setup(scale):
     for c in ['r.AntiAliasingMethod 4', 'r.ScreenPercentage '+str(scale),
               'r.TemporalAA.Debug.OverrideTemporalIndex 0', 'ShowFlag.Tonemapper 1',
-              'ShowFlag.Bloom 1', 'gamma 2.2', 'r.EyeAdaptation.PreExposureOverride 1',
-              'r.Toon.DeferredVolumes.OutlineLateInk '+str(late)]: cmd(c)
+              'ShowFlag.Bloom 1', 'gamma 2.2', 'r.EyeAdaptation.PreExposureOverride 1']: cmd(c)
     ink(False); debug(0)
 
 # Startup gets a longer warm-up. Paired comparisons then all use an identical
@@ -43,18 +41,17 @@ phases += [
     ('exposure-four',1,lambda:cmd('r.EyeAdaptation.PreExposureOverride 4'),False),
     ('exposure-restored',1,lambda:cmd('r.EyeAdaptation.PreExposureOverride 1'),False),
 ]
-for late in (0,1):
-    for w in (1,2):
-        prefix=f'late{late}-w{w}'
-        phases += [
-            (prefix+'-static',24,lambda l=late,w=w:(setup(67,l),ink(w=w),debug(120),cmd('r.TemporalAA.Debug.OverrideTemporalIndex -1')),False),
-            (prefix+'-moving',24,lambda:None,True),
-            (prefix+'-stop',24,lambda:None,False),
-            (prefix+'-normal',1,lambda:debug(0),False),
-        ]
+for w in (1,2):
+    prefix=f'tsr-w{w}'
+    phases += [
+        (prefix+'-static',24,lambda w=w:(setup(67),ink(w=w),debug(120),cmd('r.TemporalAA.Debug.OverrideTemporalIndex -1')),False),
+        (prefix+'-moving',24,lambda:None,True),
+        (prefix+'-stop',24,lambda:None,False),
+        (prefix+'-normal',1,lambda:debug(0),False),
+    ]
 
 if '-outlinetemporalonly' in unreal.SystemLibrary.get_command_line().lower():
-    phases=[p for p in phases if p[0].startswith('late')]
+    phases=[p for p in phases if p[0].startswith('tsr-')]
 
 # The shared scheduler already restores pose at each phase and captures ordinary
 # frames. Remove its 40-frame warm-up on stop to catch immediate recovery/trails.
@@ -65,6 +62,6 @@ tick_source=source[source.index('def tick(dt):'):source.index('handle=unreal.reg
 tick_source=tick_source.replace("name in ('cut','settings-reset')", "name.endswith('-stop') or name in ('cut','settings-reset')")
 tick_source=tick_source.replace('>600:', '>1200:')
 tick_source=tick_source.replace("if frame==0:pose(0);action();unreal.log('OUTLINE_TEMPORAL_PHASE: '+name)",
-    "if frame==0:\n            pose(0);action();unreal.log('OUTLINE_TEMPORAL_PHASE: '+name)\n            if not name.startswith('late'): pc.player_camera_manager.set_game_camera_cut_this_frame()")
+    "if frame==0:\n            pose(0);action();unreal.log('OUTLINE_TEMPORAL_PHASE: '+name)\n            if not name.startswith('tsr-'): pc.player_camera_manager.set_game_camera_cut_this_frame()")
 exec(compile(tick_source,str(base),'exec'),globals())
 handle=unreal.register_slate_post_tick_callback(tick)

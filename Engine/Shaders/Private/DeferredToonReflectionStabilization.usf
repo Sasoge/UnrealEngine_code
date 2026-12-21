@@ -21,7 +21,6 @@ Texture2D ReflectionHistoryGeometryTexture;
 uint bReflectionHistoryValid;
 float ReflectionTemporalWeight;
 float ReflectionHysteresis;
-uint bReflectionAdaptiveBands;
 
 #define REFLECTION_STABILIZATION_PASS 1
 #include "DeferredToonReflectionStyle.ush"
@@ -98,7 +97,7 @@ void SelectReflectionHistoryTap(FReflectionHistoryTap Tap, float4 TapBands, floa
     if (Tap.Weight <= 0.0f) { return; }
     const float Band = float(DeferredToonReflectionBand(float(Tap.Metadata)));
     const float4 SameBand = 1.0f - step(0.5f, abs(TapBands - Band));
-    const float Vote = bReflectionAdaptiveBands != 0u ? dot(SameBand, TapWeights) + 0.0001f * Tap.Weight : Tap.Weight;
+    const float Vote = ReflectionStyle == 1u ? dot(SameBand, TapWeights) + 0.0001f * Tap.Weight : Tap.Weight;
     if (Vote > BestVote)
     {
         BestVote = Vote;
@@ -142,12 +141,12 @@ bool ReflectionPrevious(float2 UV, float DeviceZ, float3 Position, FGBufferData 
     const float2 Base = floor(Pixel), Fraction = frac(Pixel);
     // Near-black RGB has unreliable hue. Do not turn tiny dark-color changes
     // into a history rejection solely by dividing by an almost-zero sum.
-    const float ChromaFloor = bReflectionAdaptiveBands != 0u ? 0.02f : 1e-6f;
+    const float ChromaFloor = ReflectionStyle == 1u ? 0.02f : 1e-6f;
     const float3 Chroma = Color / max(Color.r + Color.g + Color.b, ChromaFloor);
     // With little receiver motion, an isolated one-band excursion should reach
     // the confirmation logic rather than rejecting history and jumping at once.
     // Moving views keep the old strict limit: receiver motion is not hit motion.
-    const float ValueTolerance = bReflectionAdaptiveBands != 0u ? lerp(1.25f, 0.6f, saturate(Motion / 2.0f)) : 0.6f;
+    const float ValueTolerance = ReflectionStyle == 1u ? lerp(1.25f, 0.6f, saturate(Motion / 2.0f)) : 0.6f;
     FReflectionHistoryTapContext Context;
     Context.ExpectedPosition = Expected;
     Context.WorldNormal = Surface.WorldNormal;
@@ -170,8 +169,8 @@ bool ReflectionPrevious(float2 UV, float DeviceZ, float3 Position, FGBufferData 
     const float Sum = Tap00.Weight * Tap00.Value + Tap10.Weight * Tap10.Value + Tap01.Weight * Tap01.Value + Tap11.Weight * Tap11.Value;
     Confidence = Tap00.Weight + Tap10.Weight + Tap01.Weight + Tap11.Weight;
     if (Confidence < 0.5f) { return false; }
-    // Vote for a BAND and carry counters from its strongest tap. Legacy mode
-    // still selects the single strongest tap. Strict > keeps ties deterministic.
+    // Vote for a BAND and carry counters from its strongest tap. TwoTone
+    // selects the single strongest tap. Strict > keeps ties deterministic.
     float BestVote = -1.0f;
     SelectReflectionHistoryTap(Tap00, TapBands, TapWeights, BestVote, OldBand, OldMetadata);
     SelectReflectionHistoryTap(Tap10, TapBands, TapWeights, BestVote, OldBand, OldMetadata);
@@ -269,7 +268,7 @@ void MainPS(
     uint PendingMetadata = 0u;
     if (Accepted)
     {
-        if (bReflectionAdaptiveBands != 0u)
+        if (ReflectionStyle == 1u)
         {
             ResolveAdaptiveReflectionBand(Current, OldValue, OldBand, OldMetadata, Confidence, Motion, Stable, Band, PendingMetadata);
         }

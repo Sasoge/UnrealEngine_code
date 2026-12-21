@@ -20,8 +20,6 @@ TAutoConsoleVariable<float> CVarToonBarHistory(TEXT("r.Toon.Structure.CoverageHi
     TEXT("History weight on verified subpixel rods in the late ink pass (0-0.9)."), ECVF_RenderThreadSafe);
 TAutoConsoleVariable<int32> CVarOutlineMaterialClusters(TEXT("r.Toon.DeferredVolumes.OutlineMaterialClusters"), 1,
     TEXT("Merge depth outlines between pixels marked by the Toon Outline Cluster material output. 0 disables merging."), ECVF_RenderThreadSafe);
-TAutoConsoleVariable<int32> CVarOutlineLateInk(TEXT("r.Toon.DeferredVolumes.OutlineLateInk"), 1,
-    TEXT("TSR: reconstruct outline coverage with the main history update and apply ink after post processing. 0 restores early composition for comparison."), ECVF_RenderThreadSafe);
 TAutoConsoleVariable<float> CVarOutlineHistoryWeight(TEXT("r.Toon.DeferredVolumes.OutlineTemporalWeight"), 0.65f,
     TEXT("Outline coverage history weight (0-0.85). Zero bypasses dedicated stabilization. History is geometrically validated and clamped to current edge support."), ECVF_RenderThreadSafe);
 class FDeferredToonOutlinePS : public FGlobalShader
@@ -97,7 +95,6 @@ public:
 IMPLEMENT_GLOBAL_SHADER(FDeferredToonOutlineInkPS, "/Engine/Private/DeferredToonOutlineInk.usf", "MainPS", SF_Pixel);
 }
 
-bool IsDeferredToonLateOutlineEnabled() { return CVarOutlineLateInk.GetValueOnRenderThread() != 0; }
 
 FScreenPassTexture AddDeferredToonOutlineInkPass(FRDGBuilder& GraphBuilder, const FViewInfo& View,
     FScreenPassTexture SceneColor, const FDeferredToonOutlineInk& Ink)

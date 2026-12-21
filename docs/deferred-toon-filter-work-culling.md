@@ -18,14 +18,14 @@
 
 原来 `DeferredToon Reflection Stabilization` 对全视图有效反射进行 5×5 滤波、GBuffer 读取和历史重投影，最后合成才通过 `ToonReflection` 网格/贴花遮罩排除反射。被排除的像素也支付了完整滤波成本。
 
-新增 `r.Toon.DeferredVolumes.ReflectionReceiverCull`，默认 1，设为 0 可恢复全像素计算作为对照。
+接收标记有效且仅处理标记表面时自动跳过无贡献像素。
 
 - 只在正常风格化合成、启用“仅保留 ToonReflection 组件的反射”、且接收标记数据可用时启用。
 - 使用已有的 `DeferredToonReflectionReceiverAt`，同时读取网格标签和贴花覆盖；任何大于 0 的贴花透明度都保留完整处理，不能把半透明边缘粗暴截断。
 - 保留接收区域周围一圈输入像素，供下一帧四点双线性历史采样使用。其余无接收需求的像素在读取 GBuffer/邻域之前退出。
 - 跳过处仍写入无效历史 `alpha=-1` 和零几何数据，不能把新出现的接收区域接到陈旧分档上；新显露像素使用当前帧计算。
 - 接收标记不可用或像素标记未知时保留原有回退，不错误剔除。
-- 全屏反射诊断 83/84/85 保持原来的完整计算。覆盖策略加入 `ProviderFlags` 兼容性，切换诊断/正常输出或对照开关时重置反射历史。
+- 全屏反射诊断 83/84/85 保持原来的完整计算。覆盖策略加入 `ProviderFlags` 兼容性，切换诊断与正常输出导致覆盖策略改变时重置反射历史。
 
 没有减少反射滤波核、分档数量、历史权重或原生 Lumen 质量，没有改 Surface Cache/GI 输入，也没有新建 RT。当前仍绘制全屏目标并写必要的无效标记，只跳过昂贵部分。
 
@@ -33,21 +33,23 @@
 
 ## AO：利用二值清理的恒等结果
 
-新增 `r.Toon.DeferredVolumes.AOIdentityCull`，默认 1，设为 0 恢复逐像素完整邻域计算。
+AO 清理自动跳过结果已知的邻域。
 
 只改变 AO Stage 3/4 的执行工作量：
 
 1. Stage 3 对暗集合做腐蚀，运算为邻域 `max`；中心已是 1 时，邻域和支持不足回退都只能得到 1，立即输出白色。
 2. Stage 4 恢复有支持的核心后，还会与原始二值遮罩做 `max`，防止暗区扩大；原始遮罩是 1 时，最终结果必为 1，立即输出白色。
 
-这不是调高阈值、缩小 AO 或减少采样质量。需要计算的像素保持原来的 3×3 邻域、表面一致性门限和孤立点清理。连续滤波、时域累计、暗部确认及历史格式没有变化；输出恒等，所以这个开关无需清除 AO 历史。
+这不是调高阈值、缩小 AO 或减少采样质量。需要计算的像素保持原来的 3×3 邻域、表面一致性门限和孤立点清理。连续滤波、时域累计、暗部确认及历史格式没有变化；输出恒等，无需额外清除 AO 历史。
 
 ## 验证工具
 
-- `profile_city_layers_editor.py`：城市场景各层消融；加 `-filterperf` 切换为 reference / AO 剔除 / 反射剔除 / 全开三轮配对。
+现在验证 `AORegionCull` 和 `ReflectionReceiverTiles`。下方历史性能数据来自移除逐像素对照开关之前的版本。
+
+- `profile_city_layers_editor.py`：城市场景各层消融；加 `-filterperf` 切换为 全范围 / AO 工作矩形 / 反射接收分块 / 全开三轮配对。
 - `analyze_city_layers.py LOG`：按每次 ViewFamily 分开解析 Graphics/Compute，检查全部轮次和负对照，输出各层耗时；AO 总数已包含 Stage 3/4，不能与清理子项再相加。
 - `verify_filter_cull_editor.py`：普通 PIE、临时材质和几何、静态 SkyLight Cubemap、无 AA；SM5/SM6 验证 AO、带/不带标签的网格、贴花零/部分/全覆盖及孔洞、HardBands、TwoTone 和全屏诊断。
-- 同一验证脚本增加 `-filtercontrol`，两相位都关闭优化。`check_filter_cull_images.py DIR --control CONTROL_DIR` 将开关两种路径分别与控制组相同序列位置逐像素比较，不放宽颜色容差。另检查 AO 黑白都非空、贴花覆盖存在部分透明，以及有反射/无反射负对照确实不同。
+- 同一验证脚本增加 `-filtercontrol`，两相位都关闭 AO 工作矩形和反射接收分块。`check_filter_cull_images.py DIR --control CONTROL_DIR` 将开关两种路径分别与控制组相同序列位置逐像素比较，不放宽颜色容差。另检查 AO 黑白都非空、贴花覆盖存在部分透明，以及有反射/无反射负对照确实不同。
 
 此前直接比较不同相位的 HardBands 贴花截图出现 14 个像素差异（最大 4/255）。全程旧路径控制组同样出现这些差异；相同序列位置比较为 0，不能把序列差异当剔除误差，也不能通过放宽阈值掩盖问题。
 

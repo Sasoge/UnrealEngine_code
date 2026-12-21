@@ -69,7 +69,7 @@ def run():
     for c in ['Toon.Test.ViewportSize 1280 720', 'r.AntiAliasingMethod 4', 'r.ScreenPercentage 67',
               'ShowFlag.MotionBlur 0', 't.IdleWhenNotForeground 0']:
         cmd(c)
-    for c in ['FarImageMode 2', 'RegionForceTier -1', 'DebugView 0', 'RegionDetailDebug 0']:
+    for c in ['RegionForceTier -1', 'DebugView 0', 'RegionDetailDebug 0']:
         cv(c)
     yield from wait(180)
     yield from shot('warmup', 0)

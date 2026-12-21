@@ -42,26 +42,22 @@ def check(folder, temporal_only=False):
         paths=sorted(folder.glob(name+'-*.png'))
         assert len(paths)==24,(name,len(paths))
         return np.stack([np.asarray(Image.open(p).convert('RGB'),dtype=np.float32).max(2)/255 for p in paths])
-    static={}
-    for late in (0,1):
-        for w in (1,2):
-            tag=f'late{late}-w{w}'
-            a=frames(tag+'-static')
-            support=a.max(0)>.025
-            assert support.sum()>300,('empty temporal fixture',tag)
-            delta=abs(np.diff(a,axis=0))[:,support]
-            static[late,w]=float(delta.mean())
-            stop=frames(tag+'-stop')
-            settled=stop[-8:].max(0)>.025
-            settled=np.asarray(Image.fromarray(settled).filter(ImageFilter.MaxFilter(3)))
-            trails=float((stop[8:,~settled]>.1).mean())
-            assert trails<.002,('persistent trails',tag,trails)
-            moving=frames(tag+'-moving')
-            assert all((f>.025).sum()>300 for f in moving),('moving mask disappeared',tag)
-            report[tag]={'static_active_delta':float(delta.mean()),'static_active_p95':float(np.quantile(delta,.95)),
-                         'active_pixels':int(support.sum()),'stop_trail_fraction':trails}
     for w in (1,2):
-        assert static[1,w] <= static[0,w]*1.25+.005, ('static regression relative to restored baseline',w,static)
+        tag=f'tsr-w{w}'
+        a=frames(tag+'-static')
+        support=a.max(0)>.025
+        assert support.sum()>300,('empty temporal fixture',tag)
+        delta=abs(np.diff(a,axis=0))[:,support]
+        assert delta.mean()<.05, ('excessive static coverage change',tag,float(delta.mean()))
+        stop=frames(tag+'-stop')
+        settled=stop[-8:].max(0)>.025
+        settled=np.asarray(Image.fromarray(settled).filter(ImageFilter.MaxFilter(3)))
+        trails=float((stop[8:,~settled]>.1).mean())
+        assert trails<.002,('persistent trails',tag,trails)
+        moving=frames(tag+'-moving')
+        assert all((f>.025).sum()>300 for f in moving),('moving mask disappeared',tag)
+        report[tag]={'static_active_delta':float(delta.mean()),'static_active_p95':float(np.quantile(delta,.95)),
+                     'active_pixels':int(support.sum()),'stop_trail_fraction':trails}
     (folder/'metrics.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
     print(json.dumps(report,indent=2))
     print('PASS: local temporal regression' if temporal_only else

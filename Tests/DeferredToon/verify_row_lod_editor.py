@@ -21,9 +21,9 @@ inside the glass. Other far tests keep that ink off for reproducibility.
 With -ToonFarColorTest, leave glass ink on and vary FarColorInk. Repeat
 without grouped windows to test the color detector on its own.
 Use -ToonWindowStabilityTest for the elevated street view and run
-check_window_stability.py. Optional -ToonFarTiming compares modes 0 and 4.
+check_window_stability.py.
 For paired balcony sides use -ToonWindowReturnsTest and check_window_returns.py.
-Optional -ToonFarTiming compares WindowStability 4 and 5 in that view.
+Both compare grouped windows off/on. Optional -ToonFarTiming times that switch.
 """
 from pathlib import Path
 import struct
@@ -144,7 +144,7 @@ def run():
             if size != (width, height):
                 raise RuntimeError(f'Unexpected capture size {size} for {path}')
 
-    def timing(setting, on=1, off=0):
+    def timing(setting):
         cmd('r.VSync 0')
         cmd('t.MaxFPS 0')
         yield from wait(300)
@@ -152,14 +152,13 @@ def run():
         cmd('CSVProfile FRAMES=2060')
         yield from wait(30)
         for i, mode in enumerate([0, 1, 1, 0, 1, 0, 0, 1] * 5):
-            value = on if mode else off
-            u.log(f'FAR_PAIR {i} {value}')
-            cmd(f'{setting} {value}')
+            u.log(f'FAR_PAIR {i} {mode}')
+            cmd(f'{setting} {mode}')
             yield from wait(50)
         yield from wait(95)
 
     if returns_test:
-        setting = 'r.Toon.Structure.WindowStability'
+        setting = 'r.Toon.Structure.FarWindows'
 
         def facade(i=0, x=8690, y=1500, z=1275, yaw=-91.25, pitch=-3.9):
             cam.set_actor_location_and_rotation(u.Vector(x + 3*i, y, z),
@@ -172,16 +171,17 @@ def run():
         cmd('r.Toon.Structure.Far 1')
         cmd('r.Toon.Structure.FarWindows 1')
         if '-toonfartiming' in flags:
-            yield from timing(setting, 5, 4)
-        for mode in (4, 5):
+            yield from timing(setting)
+        for mode in (0, 1):
             cmd(f'{setting} {mode}')
             facade()
             yield from record(f'front{mode}', 24)
             yield from record(f'pan{mode}', 32, True, facade)
             facade()
-            cmd('r.Toon.Structure.FarWindows 2')
-            yield from record(f'mask{mode}', 1)
-            cmd('r.Toon.Structure.FarWindows 1')
+            if mode:
+                cmd(f'{setting} 2')
+                yield from record('mask', 1)
+                cmd(f'{setting} 1')
             facade(x=6290, z=1610, yaw=-70)
             yield from record(f'angle{mode}', 6)
             facade(x=8090, y=-4000, z=1200, yaw=-106, pitch=-8)
@@ -189,7 +189,7 @@ def run():
         facade()
         cmd('r.AntiAliasingMethod 2')
         cmd('r.ScreenPercentage 100')
-        for mode in (4, 5):
+        for mode in (0, 1):
             cmd(f'{setting} {mode}')
             yield from record(f'taa{mode}', 8)
         cmd('r.AntiAliasingMethod 4')
@@ -202,11 +202,11 @@ def run():
         mesh.set_static_mesh(u.load_asset('/Engine/BasicShapes/Cube.Cube'))
         tile.set_actor_scale3d(u.Vector(1, .4, 1.6))
         tile.set_actor_location_and_rotation(u.Vector(8185, -1550, 1355), u.Rotator(), False, True)
-        for mode in (4, 5):
+        for mode in (0, 1):
             cmd(f'{setting} {mode}')
             yield from record(f'cover{mode}', 6)
     elif stability_test:
-        setting = 'r.Toon.Structure.WindowStability'
+        setting = 'r.Toon.Structure.FarWindows'
         cam.camera_component.set_editor_property('field_of_view', 100.745)
 
         def elevated(i=0):
@@ -219,16 +219,15 @@ def run():
             cmd(f'r.Toon.Structure.{name} {value}')
         cmd('r.ScreenPercentage 100')
         if '-toonfartiming' in flags:
-            yield from timing(setting, 4)
+            yield from timing(setting)
         for scale, aa in [(100, 4), (67, 4), (100, 2)]:
             cmd(f'r.ScreenPercentage {scale}')
             cmd(f'r.AntiAliasingMethod {aa}')
-            for mode in range(5) if (scale, aa) == (100, 4) else (0, 4):
+            for mode in (0, 1):
                 elevated()
                 cmd(f'{setting} {mode}')
                 yield from record(f'w{scale}_{aa}_{mode}', 32)
-                if mode in (0, 4):
-                    yield from record(f'p{scale}_{aa}_{mode}', 40, True, elevated)
+                yield from record(f'p{scale}_{aa}_{mode}', 40, True, elevated)
 
         # Cover the lower blue strip with an opaque cube in the PIE world only.
         # Reuse an off-camera actor so that no editor actor or asset is created.
@@ -241,7 +240,7 @@ def run():
         mesh.set_static_mesh(u.load_asset('/Engine/BasicShapes/Cube.Cube'))
         tile.set_actor_scale3d(u.Vector(.4, 1.18, .65))
         tile.set_actor_location_and_rotation(u.Vector(4754, -3255, 1818), u.Rotator(), False, True)
-        for mode in (0, 4):
+        for mode in (0, 1):
             cmd(f'{setting} {mode}')
             tile.set_actor_hidden_in_game(False)
             yield from record(f'cover{mode}', 8)
@@ -325,7 +324,7 @@ def run():
             cam.camera_component.set_editor_property('field_of_view', 62)
 
         for c in ['r.Toon.Structure.Environment 1', 'r.Toon.Structure.EnvironmentPixels 5',
-                  'r.Toon.Structure.EnvironmentStrength 0.8', 'r.Toon.DeferredVolumes.FarImageMode 2',
+                  'r.Toon.Structure.EnvironmentStrength 0.8',
                   'r.Toon.DeferredVolumes.RegionForceTier -1', 'r.Toon.Structure.RowLOD 1']:
             cmd(c)
         if sketch_test:

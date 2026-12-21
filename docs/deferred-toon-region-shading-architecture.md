@@ -117,7 +117,7 @@ tile 原点按缓冲绝对像素的 16 倍数对齐，保持 2×2 导数 quad；
 
 ## 完整风格着色：按归属提前跳过
 
-`r.Toon.DeferredVolumes.RegionShadeCull` 默认 `1`，`0` 回到全屏求值用于对照。这是独立于 `RegionTiles` 的第二层优化：前者减少完整风格求值，后者减少区域查找。只要启用区域划分即可使用，不要求达到 8 个盒体。
+包含区域的绘制自动按像素组跳过无贡献的风格。这是独立于 `RegionTiles` 的第二层优化：前者减少完整风格求值，后者减少区域查找。只要启用区域划分即可使用，不要求达到 8 个盒体。
 
 `PostProcessDeferredToonVolumes.usf::RegionQuadShadingMask` 直接读取本帧归属图中一个 **2×2 像素组**的四个风格编号和覆盖率，为当前绘制的最多四个风格生成执行位图：
 
@@ -133,7 +133,7 @@ tile 原点按缓冲绝对像素的 16 倍数对齐，保持 2×2 导数 quad；
 
 ## 区域 AO 与反射历史：稳定的风格身份
 
-`r.Toon.DeferredVolumes.RegionSharedHistory` 默认 `1`。此前区域已经合并成一次风格计算，但 `AddAOHardMask` 和 `AddDeferredToonReflectionStabilizationPass` 仍通过代表组件的路径查找历史。当优先级、可见性或启用状态让同一风格换了代表，就会找不到上一帧，重新累计。
+区域的 AO 和反射历史固定按风格归属保存。此前区域已经合并成一次风格计算，但 `AddAOHardMask` 和 `AddDeferredToonReflectionStabilizationPass` 仍通过代表组件的路径查找历史。当优先级、可见性或启用状态让同一风格换了代表，就会找不到上一帧，重新累计。
 
 现在两张历史表仍归当前视图的 `FPreviousViewInfo` 所有，键改为 `FDeferredToonHistoryKey`：
 
@@ -143,7 +143,7 @@ tile 原点按缓冲绝对像素的 16 倍数对齐，保持 2×2 导数 quad；
 | 区域合并、本地风格 | 组件的 `FObjectKey` + 区域命名空间 |
 | 旧式叠加、独立全屏诊断 | 组件的 `FObjectKey` + 组件命名空间 |
 
-`FObjectKey` 含对象索引和序列号，渲染线程只比较身份，不解析/访问 UObject。代理重建不改变身份；不同资产即使参数相同也不混用历史。是否使用区域键由**本次实际的 `RegionStyleIndex`** 决定，不能只看组件的合成模式，否则全屏调试会覆盖区域缓存。`RegionSharedHistory 0` 改回按代表组件保存，用于负对照；模式切换会进入对应的独立历史命名空间。
+`FObjectKey` 含对象索引和序列号，渲染线程只比较身份，不解析/访问 UObject。代理重建不改变身份；不同资产即使参数相同也不混用历史。是否使用区域键由**本次实际的 `RegionStyleIndex`** 决定，不能只看组件的合成模式，否则全屏调试会覆盖区域缓存。叠加与区域使用独立的历史命名空间。
 
 同风格仍按现有区域计划只准备一次 AO/反射状态。这个状态来自全视图原生光照和接收表面，与代表盒体的变换、覆盖权重、优先级无关，因此这些区域属性变化不要求重置它。当前帧硬 AO 共享继续要求阈值相同且合法的上一帧历史指针相同；不会只因当前参数相同就混合不同的时间累计过程。
 
@@ -224,6 +224,8 @@ tile 原点按缓冲绝对像素的 16 倍数对齐，保持 2×2 导数 quad；
 
 ### 第五阶段实测（完整风格求值范围）
 
+以下是移除全屏对照前的历史数据。当前脚本在两侧都启用区域着色剔除，用 `RegionTiles 0/1` 检查全量查找与分块查找时的着色一致性。
+
 - `UnrealEditor Win64 Development` 构建通过，`Engine.DeferredToon` 四项测试通过（`region-shading-unit.log`），156 行合批参数布局检查通过。本次未改组件字段或用户资产。
 - `verify_region_shading_editor.py` + `check_region_shading_images.py`：SM5/D3D11、SM6/D3D12 各 19 对 `RegionShadeCull 0/1` 普通离屏截图逐像素一致。覆盖 64 区域共享 1/4/8/16 风格、完全重叠、相机在盒内、旋转及负/非均匀缩放、正交视图、混合旧式叠加、关闭合批、四种可选输出模式、无描边/基础描边/附加色块描边和全屏输入诊断。
 - 静态证据：`Project/test/Saved/Automation/ToonRegionShading-sm6-203910/shading-comparison.json`、`ToonRegionShading-sm5-204317/shading-comparison.json`；日志 `region-shading-sm6.log`、`region-shading-sm5.log`。截图比较不允许边缘颜色误差，并用不同风格布局的图像差异排除没有实际效果的空测试。
@@ -242,6 +244,8 @@ tile 原点按缓冲绝对像素的 16 倍数对齐，保持 2×2 导数 quad；
 统计仅包含 `DeferredToonVolumes` **完整风格着色 Draw**，不含区域归属、RT 清理、描边后续处理、独立滤波与原生渲染。不是整帧耗时或用户城市 FPS。证据 `Project/test/Saved/Automation/ToonRegionShading-sm6-204921/shading-comparison.json`，日志 `region-shading-perf.log`，12 对性能采样截图亦逐像素一致。满屏单风格、稠密交错风格及不同 GPU 的收益需分别测量。
 
 ### 第六阶段实测（按共享风格保存历史）
+
+以下为移除组件负对照之前的结果。当前脚本保留 Lumen 22 阶段和非 Lumen 20 阶段，按 UE 帧号识别停用边界处仍在执行的绘制。
 
 - `UnrealEditor Win64 Development` 构建通过；`Engine.DeferredToon` 五项测试全部通过，日志 `region-history-unit.log`。新增 `RegionHistoryIdentity` 覆盖代表切换、代理重建、不同共享资产、本地组件、区域/组件命名空间隔离。
 - `verify_region_history_editor.py` + `check_region_history_log.py` 使用普通 PIE 离屏绘制、临时反射地面/遮挡物/SkyLight，TSR 67% 输入。SM6/D3D12 + Lumen 完成 25 项运行阶段；SM5/D3D11 + 非 Lumen 完成 23 项。每阶段验证历史接受或重置，然后检查后续已恢复。

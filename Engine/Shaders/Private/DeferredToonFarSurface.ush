@@ -69,9 +69,9 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : 
     float2 Region = Selection.SampleLevel(GlobalPointClampedSampler, UV, 0).rg;
     Color = float4(0,0,0,-1);
     if (ToonTierWeights(Region.x).z <= 0 || Region.y == 0) { return; }
-    if (Styles[uint(Region.x)-1].z == 0) { return; }
+    if (Styles[uint(Region.x)-1] == 0) { return; }
     Color = ReadFarSurface(UV);
-    if (Color.a < 0 || Filter.x <= 0 || Preview == 1) { return; }
+    if (Color.a < 0 || FilterRadius <= 0 || Preview == 1) { return; }
     float Depth = CalcSceneDepth(UV);
     float3 N = DecodeNormal(SceneTexturesStruct.GBufferATexture.SampleLevel(GlobalPointClampedSampler, UV, 0).xyz);
 #if FAR_IMPORTANCE
@@ -105,7 +105,7 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : 
             Sum += W * V;
         }
     }
-    Color = lerp(Color, Sum / Weight, saturate(Filter.x));
+    Color = lerp(Color, Sum / Weight, saturate(FilterRadius));
 }
 #else
 // Reject disocclusions and moving primitives. Integrate continuous attributes,
@@ -183,12 +183,12 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : 
     if (Color.a < 0) { return; }
     float Key = Selection.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
     uint Owner = uint(Key);
-    bool Graded = Styles[Owner - 1].z == 4;
+    bool Graded = Styles[Owner - 1] == 4;
     float Depth = CalcSceneDepth(UV);
     float3 N = DecodeNormal(SceneTexturesStruct.GBufferATexture.SampleLevel(GlobalPointClampedSampler, UV, 0).xyz);
     OutDirect = FarLight(UV, Graded);
     if (Preview == 1) { return; }
-    if (Filter.x > 0)
+    if (FilterRadius > 0)
     {
         float4 Sum = Color, LightSum = OutDirect;
         float Weight = 1;
@@ -197,7 +197,7 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : 
             [loop] for (int X = -2; X <= 2; ++X)
             {
                 if (X == 0 && Y == 0) { continue; }
-                float2 Tap = UV + round(float2(X,Y) * max(1, Filter.x * 0.5)) * Input_ExtentInverse;
+                float2 Tap = UV + round(float2(X,Y) * max(1, FilterRadius * 0.5)) * Input_ExtentInverse;
                 if (!InsideFarView(Tap) || !ToonFarNeighbor(Key, Selection.SampleLevel(GlobalPointClampedSampler, Tap, 0).r)) { continue; }
                 float4 V = Source.SampleLevel(GlobalPointClampedSampler, Tap, 0);
                 if (V.a < 0) { continue; }
@@ -222,8 +222,8 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, out float4 Color : 
                 Weight += W;
             }
         }
-        Color = lerp(Color, Sum / Weight, saturate(Filter.x));
-        OutDirect = lerp(OutDirect, LightSum / Weight, saturate(Filter.x));
+        Color = lerp(Color, Sum / Weight, saturate(FilterRadius));
+        OutDirect = lerp(OutDirect, LightSum / Weight, saturate(FilterRadius));
     }
     ReprojectSurface(UV, Owner, N.z, Importance.x * 0.15, Color, OutDirect.a);
     State = float4(Owner, log2(max(Depth, 1)), N.z, OutDirect.a);

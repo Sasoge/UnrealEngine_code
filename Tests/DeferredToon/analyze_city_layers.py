@@ -88,7 +88,7 @@ if detail:
     (out / 'distance-coverage.json').write_text(json.dumps(coverage, indent=2))
 cases = sorted({p.split('-',1)[1] for p in medians})
 assert set(cases) in ({'baseline','no-ao','native-reflection','no-outline','volumes-off'},
-                      {'reference','ao-cull','reflection-cull','optimized'},
+                      {'reference','ao-region','reflection-tiles','optimized'},
                       {'reference','ao-region'}, {'all-near','mixed','all-far'}), cases
 assert set(medians) == {f'r{r}-{c}' for r in range(3) for c in cases}, list(medians)
 for phase, queues in medians.items():

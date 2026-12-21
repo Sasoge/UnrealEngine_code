@@ -37,7 +37,7 @@ bool ToonVSMLightFacingSample(FToonVSMFaces Faces, float3 Position, float3 Light
 bool ToonVSMKeepDirectional(FToonVSMFaces Faces, float3 Direction, float Radius, int MapId)
 {
     if (!Faces.Active) return false;
-    if (ToonVSMMode == 2u || !IsBackfaceToDirectionalLight(Faces.U, Direction, Radius)
+    if (!IsBackfaceToDirectionalLight(Faces.U, Direction, Radius)
         || !IsBackfaceToDirectionalLight(Faces.V, Direction, Radius)) return true;
     return (GetVirtualShadowMapProjectionData(MapId).Flags & VSM_PROJ_FLAG_TOON_CHANNEL_LIGHT) != 0;
 }
@@ -45,7 +45,7 @@ bool ToonVSMKeepDirectional(FToonVSMFaces Faces, float3 Direction, float Radius,
 bool ToonVSMKeepLocal(FToonVSMFaces Faces, float3 ToLight, float Radius, int MapId)
 {
     if (!Faces.Active) return false;
-    if (ToonVSMMode == 2u || !IsBackfaceToLocalLight(ToLight, Faces.U, Radius)
+    if (!IsBackfaceToLocalLight(ToLight, Faces.U, Radius)
         || !IsBackfaceToLocalLight(ToLight, Faces.V, Radius)) return true;
     return (GetVirtualShadowMapProjectionData(MapId).Flags & VSM_PROJ_FLAG_TOON_CHANNEL_LIGHT) != 0;
 }

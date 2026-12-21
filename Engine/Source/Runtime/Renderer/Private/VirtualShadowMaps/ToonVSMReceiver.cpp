@@ -363,7 +363,7 @@ namespace ToonVSMReceiver
     static const FSceneInterface* OwnerScene = nullptr;
     static FSnapshot Manual;
     static TAutoConsoleVariable<int32> Mode(TEXT("r.Toon.Structure.VSM"), -1,
-        TEXT("-1: level default, 0: native, 1: keep native and visible proxy faces, 2: disable backface culling on proxies, 3: representative faces and light-facing sample."),
+        TEXT("-1: level default, 0: native, 1: representative faces with native sampling, 3: representative faces with light-facing sampling."),
         ECVF_RenderThreadSafe);
 
     static TAutoConsoleVariable<int32> Shading(TEXT("r.Toon.Structure.Shading"), -1,
@@ -544,7 +544,7 @@ static FToonStructureView* GetOrUploadStructure(FRDGBuilder& GraphBuilder, const
     int32 Diffuse = Shading.GetValueOnRenderThread();
     if (VSM == -1) { VSM = bManual ? 0 : 3; }
     if (Diffuse == -1) { Diffuse = bManual ? 0 : 1; }
-    if (VSM < 1 || VSM > 3) { VSM = 0; }
+    if (VSM != 1 && VSM != 3) { VSM = 0; }
     if (Diffuse < 1 || Diffuse > 3) { Diffuse = 0; }
     if (!VSM && !Diffuse) { return nullptr; }
 

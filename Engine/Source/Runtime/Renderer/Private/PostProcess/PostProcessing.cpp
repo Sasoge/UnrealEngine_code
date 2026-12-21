@@ -1033,11 +1033,11 @@ void AddPostProcessingPasses(
 			DeferredToonInputs.SceneColor = SceneColorSlice;
 			DeferredToonInputs.SceneDepth = SceneDepth;
 			DeferredToonInputs.SceneTextures = Inputs.SceneTextures;
-			if (TAAConfig == EMainTAAPassConfig::TSR && IsDeferredToonLateOutlineEnabled())
+			if (TAAConfig == EMainTAAPassConfig::TSR)
 			{
 				DeferredToonInputs.OutlineInk = &ToonOutlineInk;
 			}
-			else if (TAAConfig == EMainTAAPassConfig::TAA || TAAConfig == EMainTAAPassConfig::TSR)
+			else if (TAAConfig == EMainTAAPassConfig::TAA)
 			{
 				// Early ink stays in scene color. Carry only the rod guide through the upscaler.
 				ToonOutlineInk.bGuideOnly = true;

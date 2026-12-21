@@ -10,8 +10,8 @@ import unreal as ue
 
 
 def apply(world, shading=1, vsm=3):
-    if shading not in (0, 1, 2, 3) or vsm not in (0, 1, 2, 3):
-        raise ValueError('Shading and VSM modes must each be between 0 and 3')
+    if shading not in (0, 1, 2, 3) or vsm not in (0, 1, 3):
+        raise ValueError('Shading must be 0-3 and VSM must be 0, 1 or 3')
     fixture = runpy.run_path(str(Path(__file__).with_name('toon_vsm_balcony.py')))
     # The VSM fixture clears registration in mode zero. Retain the rows
     # when testing the diffuse approximation with native VSM.

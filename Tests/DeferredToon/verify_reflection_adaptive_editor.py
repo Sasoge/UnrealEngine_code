@@ -1,4 +1,4 @@
-"""Five-band legacy/adaptive A/B, including post-motion and light-step settling.
+"""Five-band temporal stabilization, including post-motion and light-step settling.
 
 Run on /Game/CartoonStreet/Levels/Level_Day with -reflectioncity or on /Game/NewMap
 with -indirectsplitsm5 for controlled native sky. That flag only selects the
@@ -18,21 +18,15 @@ setup = setup.replace("'Automation/ReflectionTemporal'", "'Automation/Reflection
 exec(compile(setup, 'adaptive_reflection_setup', 'exec'), globals())
 
 
-def algorithm(value):
-    cmd('r.Toon.DeferredVolumes.ReflectionAdaptiveBands ' + str(value))
-    stable(True)
-
-
 phases = [
     # Lumen may populate newly revealed content on the first camera sweep.
-    # Prime that same path before either measured algorithm, then return/settle.
-    ('prime-moving', 64, lambda: (algorithm(0), debug(84)), True),
+    # Prime that same path before measuring, then return/settle.
+    ('prime-moving', 64, lambda: (stable(True), debug(84)), True),
     ('prime-return', 1, lambda: None, False),
 ]
-for mode in ('legacy', 'adaptive', 'legacy-repeat'):
-    value = 1 if mode == 'adaptive' else 0
+for mode, enabled in [('stateless', False), ('adaptive', True), ('stateless-repeat', False)]:
     phases += [
-        (mode + '-static', 48, lambda v=value: (algorithm(v), debug(84)), False),
+        (mode + '-static', 48, lambda v=enabled: (stable(v), debug(84)), False),
         (mode + '-move-stop', 64, lambda: None, True),
         (mode + '-history', 2, lambda: debug(85), False),
         (mode + '-color', 2, lambda: debug(83), False),
@@ -47,7 +41,7 @@ phases += [
     ('native-color', 1, lambda: (debug(83), [v.set_reflection_style(unreal.DeferredToonReflectionStyle.NATIVE) for v in game_volumes]), False),
     ('native-raw', 1, lambda: debug(80), False),
     ('native-history', 1, lambda: debug(85), False),
-    ('algorithm-reset', 1, lambda: (algorithm(1), [v.set_reflection_style(unreal.DeferredToonReflectionStyle.HARD_BANDS) for v in game_volumes]), False),
+    ('algorithm-reset', 1, lambda: (stable(True), [v.set_reflection_style(unreal.DeferredToonReflectionStyle.HARD_BANDS) for v in game_volumes]), False),
     ('algorithm-recovered', 2, lambda: None, False),
     ('cut-accepted', 1, lambda: pc.player_camera_manager.set_game_camera_cut_this_frame(), False),
     ('recovered', 2, lambda: None, False),

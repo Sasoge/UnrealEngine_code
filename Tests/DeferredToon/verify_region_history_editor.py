@@ -65,7 +65,6 @@ def initial():
         'r.DynamicGlobalIlluminationMethod ' + ('1' if lumen else '0'),
         'r.ReflectionMethod ' + ('1' if lumen else '0'),
         'r.Lumen.ScreenProbeGather.ShortRangeAO 1',
-        'r.Toon.DeferredVolumes.RegionSharedHistory 1',
         'r.Toon.DeferredVolumes.AOFilterRadius 3',
         'r.Toon.DeferredVolumes.AOTemporalWeight .85',
         'r.Toon.DeferredVolumes.AOHysteresis .05',
@@ -109,9 +108,6 @@ steps = [
     ('disabled', off, '', 'absent', 'absent', 1, 12),
     ('reenabled', on, 'a', 'reset', 'reset', 1, 12),
     ('moving', lambda: None, 'a', 'keep', 'keep', 1, 16),
-    ('component-reference', lambda: cmd('r.Toon.DeferredVolumes.RegionSharedHistory 0'), 'a', 'reset', 'reset', 0, 12),
-    ('component-switch', disable_a, 'b', 'reset', 'reset', 0, 12),
-    ('shared-again', lambda: (restore_a(), cmd('r.Toon.DeferredVolumes.RegionSharedHistory 1')), 'a', 'reset', 'reset', 1, 12),
     ('legacy-overlays', legacy, 'a', 'reset', 'reset', 0, 12),
     ('legacy-remaining', disable_a, 'b', 'keep', 'keep', 0, 12),
 ]
@@ -155,7 +151,7 @@ def tick(dt):
             expectations.append(expected)
             unreal.log('REGION_HISTORY_EXPECT: ' + json.dumps(expected))
         if name == 'moving': pose(frame)
-        if frame == duration - 3 and name in ('initial', 'restore-visible', 'moving', 'shared-again'):
+        if frame == duration - 3 and name in ('initial', 'restore-visible', 'moving'):
             cmd('Shot filename="' + str(out / (name + '.png')) + '" -nosuffix')
         cmd('Toon.Test.DrawFrame')
         frame += 1

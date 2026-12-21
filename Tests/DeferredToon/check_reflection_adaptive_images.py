@@ -1,6 +1,6 @@
 """Quantify five-band stability and settling from real ordinary PIE frames.
 
-Reports both legacy brackets. Movement includes real image changes; only the
+Reports both stateless brackets. Movement includes real image changes; only the
 stationary tail is a flicker metric. No claim about reflected-hit reprojection.
 """
 from pathlib import Path
@@ -47,13 +47,13 @@ if args.engine_log:
     assert 'REFLECTION_TEMPORAL_FAILED' not in log
     assert not re.search(r'LogShaderCompilers: Error:|Fatal error:|Assertion failed:|Ensure condition failed:', log), 'Shader or engine failure in runtime log'
     report['runtime'] = {'shader_platform': args.shader_platform, 'rhi': args.rhi, 'log': str(args.engine_log)}
-for mode in ('legacy', 'adaptive', 'legacy-repeat'):
+for mode in ('stateless', 'adaptive', 'stateless-repeat'):
     still = load(mode + '-static', 48)
     moving = load(mode + '-move-stop', 64)
     data = {'static': stats(still), 'moving': stats(moving[:32]),
             'after_stop': stats(moving[32:]), 'late_after_stop': stats(moving[48:]),
             'history_fraction': float((load(mode + '-history', 2) > 180).mean())}
-    assert data['history_fraction'] > .05, data
+    assert (data['history_fraction'] > .05 if mode == 'adaptive' else data['history_fraction'] < .001), data
     assert load(mode + '-color', 2, True).std() > 2
     if list(root.glob(mode + '-pulse-*.png')):
         data['pulse'] = stats(load(mode + '-pulse', 48))
@@ -76,13 +76,13 @@ for name in ('native-history', 'algorithm-reset', 'cut-accepted'):
     assert report[name] < .001, (name, report[name])
 report['native_error_255'] = float(np.abs(load('native-color', 1, True).astype(float) - load('native-raw', 1, True)).mean())
 assert report['native_error_255'] < 3
-assert abs(report['adaptive']['static']['mean'] - report['legacy']['static']['mean']) < 10, 'No broad palette collapse'
-report['static_change_ratio'] = report['adaptive']['static']['changed_pixels'] / max(1, min(report['legacy']['static']['changed_pixels'], report['legacy-repeat']['static']['changed_pixels']))
-report['legacy_bracket_mean_difference'] = abs(report['legacy']['static']['mean'] - report['legacy-repeat']['static']['mean'])
+assert abs(report['adaptive']['static']['mean'] - report['stateless']['static']['mean']) < 10, 'No broad palette collapse'
+report['static_change_ratio'] = report['adaptive']['static']['changed_pixels'] / max(1, min(report['stateless']['static']['changed_pixels'], report['stateless-repeat']['static']['changed_pixels']))
+report['stateless_bracket_mean_difference'] = abs(report['stateless']['static']['mean'] - report['stateless-repeat']['static']['mean'])
 (root / 'adaptive-verification.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
 print(json.dumps(report, indent=2))
-assert report['static_change_ratio'] < 1, 'Adaptive algorithm must improve both static legacy brackets'
-assert report['legacy_bracket_mean_difference'] < 1, 'Native input changed too much between legacy brackets; prime scene before comparison'
+assert report['static_change_ratio'] < 1, 'Adaptive algorithm must improve both static stateless brackets'
+assert report['stateless_bracket_mean_difference'] < 1, 'Native input changed too much between stateless brackets; prime scene before comparison'
 if 'step' in report['adaptive']:
     assert all(s['first_sample_below_0_1_percent'] is not None and s['first_sample_below_0_1_percent'] <= 2
                for s in report['adaptive']['step']), 'Both bright and dark steps must settle within three captured observations'

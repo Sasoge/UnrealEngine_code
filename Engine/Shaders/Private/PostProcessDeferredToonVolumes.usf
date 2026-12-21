@@ -57,7 +57,7 @@ Texture2D AOGeometryTexture;
 
 Texture2D FarImageTexture;
 uint FarImagePreview;
-uint FarMode;
+uint HasFarSurface;
 float FarTop;
 Texture2D FarDirectTexture;
 float3 RegionSilhouetteColor;
@@ -1166,7 +1166,7 @@ void EvaluateToonVolume(
     }
 	float4 FarSurface = float4(0,0,0,-1);
     float4 FarLighting = 0;
-    [branch] if (FarMode == 2u && Tiers.z > 0 && Weight > 0 && (OutputMode == 3u || OutputMode == 4u))
+    [branch] if (HasFarSurface != 0u && Tiers.z > 0 && Weight > 0 && (OutputMode == 3u || OutputMode == 4u))
     {
         FarSurface = FarImageTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
         FarLighting = FarDirectTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
@@ -1503,32 +1503,21 @@ void EvaluateToonVolume(
 		float3 OutputColor = SceneColor.rgb;
         float FarBandPosition = 0.0f;
         float3 ResponseBase = GBufferData.BaseColor;
-        float ResponseGain = 1;
-        float3 LegacyMaterial = AuthoredBase;
+        float3 WeightedBase = AuthoredBase;
         float3 NativeDirect = EffectiveLight.rgb;
         if (UseSurface)
         {
             ResponseBase = FarSurface.rgb;
-            LegacyMaterial = lerp(1.0.xxx, ResponseBase, saturate(BaseColorWeight));
+            WeightedBase = lerp(1.0.xxx, ResponseBase, saturate(BaseColorWeight));
             if (OutputMode == 3u) { NativeDirect = FarLighting.rgb; }
-        }
-        else if (FarMode == 0u && Simplified && DetailTier == 2 && Weight > 0
-            && (OutputMode != 4u || GBufferData.ShadingModelID != SHADINGMODELID_UNLIT))
-        {
-            float4 FarMaterial = FarImageTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
-            LegacyMaterial = FarMaterial.rgb;
-            ResponseBase = FarMaterial.rgb;
-            ResponseGain = frac(FarMaterial.a) * 4;
-            NativeDirect = FarDirectTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rgb;
-            FarBandPosition = floor(FarMaterial.a);
         }
         // All three distance tiers use the palette resolved above, including its
         // artistic shadow override, band thresholds and volume-color mapping.
         const bool LitBand = LightBandCount > 0u ? SelectedLightBand > 0u : ToonBinaryShadowMask < 0.5f;
         float3 Incident = UseSurface && OutputMode == 4u ? FarLighting.rgb : max(ShadowAndLight.gba, 0);
         // Evaluate both endpoints independently before the reconstructed boundary blends them.
-        float3 LitMaterial = UseResponses ? lerp(1.0f.xxx, ResponseBase, Influence.x) * ResponseGain : LegacyMaterial;
-        float3 DarkMaterial = UseResponses ? lerp(1.0f.xxx, ResponseBase, Influence.y) * ResponseGain : LegacyMaterial;
+        float3 LitMaterial = UseResponses ? lerp(1.0f.xxx, ResponseBase, Influence.x) : WeightedBase;
+        float3 DarkMaterial = UseResponses ? lerp(1.0f.xxx, ResponseBase, Influence.y) : WeightedBase;
         float3 GradedDirect = GradeDiffuseBand(LitBand, MappedBandColor, MappedBandColorWeight, SelectedLightBandValue, NativeDirect, LitBand ? LitMaterial : DarkMaterial, Incident);
         if (BandEdge.OtherCoverage > 0)
         {
