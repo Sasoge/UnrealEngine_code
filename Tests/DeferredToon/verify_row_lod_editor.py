@@ -23,7 +23,8 @@ without grouped windows to test the color detector on its own.
 Use -ToonWindowStabilityTest for the elevated street view and run
 check_window_stability.py.
 For paired balcony sides use -ToonWindowReturnsTest and check_window_returns.py.
-Both compare grouped windows off/on. Optional -ToonFarTiming times that switch.
+For the street-level grille use -ToonGrilleTest and check_grille.py.
+These compare grouped windows off/on. Optional -ToonFarTiming times that switch.
 """
 from pathlib import Path
 import struct
@@ -66,6 +67,7 @@ def run():
     stack_test = '-toonstacktest' in flags
     stability_test = '-toonwindowstabilitytest' in flags
     returns_test = '-toonwindowreturnstest' in flags
+    grille_test = '-toongrilletest' in flags
     window_test = comparison not in (None, 'Far')
     sketch_test = window_test and comparison != 'FarWindows'
     width, height = (1280, 800) if comparison else (1270, 1066)
@@ -77,6 +79,8 @@ def run():
         width, height = 970, 694
     if returns_test:
         width, height = 1400, 900
+    if grille_test:
+        width, height = 1390, 1140
     while True:
         worlds = u.EditorLevelLibrary.get_pie_worlds(False)
         if worlds:
@@ -157,7 +161,59 @@ def run():
             yield from wait(50)
         yield from wait(95)
 
-    if returns_test:
+    if grille_test:
+        setting = 'r.Toon.Structure.FarWindows'
+        # 90 degrees horizontal in the editor. PIE maintains the vertical FOV.
+        cam.camera_component.set_editor_property('field_of_view', 111.11103)
+        origin = u.Vector(-2199.802753, -3372.792935, 2860.335300)
+        target = u.Vector(-1583.53, 2421.10, 114.63)
+        rotation = u.Rotator(pitch=-24.45, yaw=82.225008, roll=0)
+
+        def door(i=0, distance=1.0):
+            eye = target + (origin - target) * distance + u.Vector(-3.5*i, 0, 0)
+            cam.set_actor_location_and_rotation(eye, rotation, False, True)
+
+        cmd('r.TSR.History.ScreenPercentage 200')
+        cmd('r.ScreenPercentage 92')
+        door()
+        if '-toonfartiming' in flags:
+            yield from timing(setting)
+        for mode in (0, 1):
+            cmd(f'{setting} {mode}')
+            for scale in (92, 83, 100, 67):
+                cmd(f'r.ScreenPercentage {scale}')
+                yield from record(f's{scale}_{mode}', 30 if scale in (83, 92) else 16)
+            cmd('r.ScreenPercentage 92')
+            yield from record(f'pan{mode}', 32, True, door)
+            door()
+            cmd('r.TSR.History.ScreenPercentage 100')
+            yield from record(f'low{mode}', 16)
+            cmd('r.TSR.History.ScreenPercentage 200')
+            cmd('r.AntiAliasingMethod 2')
+            cmd('r.ScreenPercentage 100')
+            yield from record(f'taa{mode}', 16)
+            cmd('r.AntiAliasingMethod 4')
+            cmd('r.ScreenPercentage 92')
+            door(distance=0.55)
+            yield from record(f'mid{mode}', 16)
+            door(distance=0.15)
+            yield from record(f'near{mode}', 6)
+            door()
+        cmd(f'{setting} 2')
+        yield from record('mask', 3)
+        # An opaque obstacle covering the door. Only touch the disposable PIE copy.
+        tile = next(a for a in actors(world, u.StaticMeshActor) if a.get_actor_label() == 'SM_FloorTile_5M_31')
+        mesh = tile.static_mesh_component
+        mesh.set_mobility(u.ComponentMobility.MOVABLE)
+        mesh.set_cast_shadow(False)
+        mesh.set_static_mesh(u.load_asset('/Engine/BasicShapes/Cube.Cube'))
+        tile.set_actor_scale3d(u.Vector(1.7, .2, 2.2))
+        tile.set_actor_location_and_rotation(target + (origin-target)*0.25, u.Rotator(), False, True)
+        for mode in (0, 1, 2):
+            cmd(f'{setting} {mode}')
+            yield from record(f'cover{mode}', 4)
+        cmd(f'{setting} 1')
+    elif returns_test:
         setting = 'r.Toon.Structure.FarWindows'
 
         def facade(i=0, x=8690, y=1500, z=1275, yaw=-91.25, pitch=-3.9):

@@ -164,11 +164,20 @@ namespace ToonVSMReceiver
         {
             TArray<FString> F;
             Line.ParseIntoArrayWS(F);
-            double V[6]{};
-            bool Valid = F.Num() == 8 && (F[1] == TEXT("+X") || F[1] == TEXT("-X") || F[1] == TEXT("+Y") || F[1] == TEXT("-Y"));
-            for (int32 I = 0; Valid && I < 6; ++I)
+            // Optional suffix for a repeated screen on a solid backing: U|V pitch width relief.
+            const bool bGrille = F.Num() == 12;
+            double V[9]{};
+            bool Valid = (F.Num() == 8 || (bGrille && (F[8] == TEXT("U") || F[8] == TEXT("V")))) && (F[1] == TEXT("+X") || F[1] == TEXT("-X") || F[1] == TEXT("+Y") || F[1] == TEXT("-Y"));
+            for (int32 I = 0; Valid && I < (bGrille ? 9 : 6); ++I)
             {
-                Valid = F[I+2].IsNumeric() && LexTryParseString(V[I], *F[I+2]) && FMath::IsFinite(V[I]) && FMath::Abs(V[I]) <= 1.e6;
+                const FString& Field = F[I < 6 ? I + 2 : I + 3];
+                Valid = Field.IsNumeric() && LexTryParseString(V[I], *Field) && FMath::IsFinite(V[I]) && FMath::Abs(V[I]) <= 1.e6;
+            }
+            if (Valid && bGrille)
+            {
+                const double Span = 2. * (F[8] == TEXT("U") ? V[3] : V[4]);
+                Valid = V[5] >= 3 && V[6] > V[7] && V[7] > 0 && V[8] >= 0.5 && V[8] <= 15.
+                    && (V[5] - 1) * V[6] + V[7] <= Span && V[5] * V[6] >= 0.6 * Span;
             }
             if (!Valid || V[3] <= 0 || V[4] <= 0 || V[5] < 2 || V[5] > 256 || V[5] != int32(V[5]))
             {
@@ -176,9 +185,16 @@ namespace ToonVSMReceiver
                 continue;
             }
             const bool X = F[1][1] == 'X';
-            Level.Windows.FindOrAdd(F[0]).Add(FToonWindowPlane{
+            FToonWindowPlane Opening{
                 FVector(V[0], V[1], V[2]), (X ? FVector::YAxisVector : FVector::XAxisVector) * V[3],
-                FVector::ZAxisVector * V[4], (X ? FVector::XAxisVector : FVector::YAxisVector) * (F[1][0] == '-' ? -1. : 1.), int32(V[5])});
+                FVector::ZAxisVector * V[4], (X ? FVector::XAxisVector : FVector::YAxisVector) * (F[1][0] == '-' ? -1. : 1.), int32(V[5])};
+            if (bGrille)
+            {
+                Opening.Grille = FVector3f(float(F[8] == TEXT("U") ? V[6] : -V[6]), float(V[7]), float(V[8]));
+                Opening.Grille.X /= float(F[8] == TEXT("U") ? V[3] : V[4]);
+                Opening.Grille.Y /= float(F[8] == TEXT("U") ? V[3] : V[4]);
+            }
+            Level.Windows.FindOrAdd(F[0]).Add(Opening);
         }
         Lines.Reset();
         GConfig->GetArray(*Section, TEXT("Row"), Lines, GEngineIni);
@@ -260,6 +276,7 @@ namespace ToonVSMReceiver
                     Result.Windows.Add(FToonWindowPlane{Transform.TransformPosition(G.Center),
                         Transform.TransformVector(G.Along), Transform.TransformVector(G.Up),
                         Transform.TransformVector(G.Normal), G.Panes});
+                    Result.Windows.Last().Grille = G.Grille;
                     Result.Windows.Last().SketchSeed = FCrc::MemCrc32(&G.Center, sizeof(G.Center), InstanceSeed) & 0x00ffffffu;
                     WindowOwners.Add(Owner);
                 }
@@ -300,7 +317,7 @@ namespace ToonVSMReceiver
         for (int32 I = 0; I < Result.Windows.Num(); ++I)
         {
             auto& G = Result.Windows[I];
-            if (!WindowOwners[I]) { continue; }
+            if (!WindowOwners[I] || G.Grille.X != 0.f) { continue; }
             for (auto It = ActorRows.CreateConstKeyIterator(WindowOwners[I]); It; ++It)
             {
                 const FRow& Row = Result.Rows[It.Value()];

@@ -79,6 +79,11 @@ void WindowSamplesCS(uint3 Group : SV_GroupID, uint Lane : SV_GroupIndex)
     uint Plane = TOON_WINDOW_PLANE_STRIDE * Id;
     float4 O = WindowPlanes[Plane], U = WindowPlanes[Plane+1], V = WindowPlanes[Plane+2];
     float2 Jitter = WindowJitter();
+    // A grille is registered on the backing plane. Negative X stores
+    // its relief, Y is signed pitch (U/V) and Z its measured area fraction.
+    float4 Shape = WindowPlanes[Plane+3];
+    bool Grille = Shape.x < 0;
+    float4 Slats = 0;
     float4 Sample = 0;
     uint2 Owners = uint2(0xffffffffu,0);
     // Four strata per lane keep one jittered rail from changing a full strip.
@@ -96,17 +101,23 @@ void WindowSamplesCS(uint3 Group : SV_GroupID, uint Lane : SV_GroupIndex)
         float2 Region = BarRegions.Load(int3(Pixel,0)).rg;
         uint Owner = uint(Region.x);
         float DeviceZ = BarDeviceZ(Pixel);
-        if (Owner && Region.y != 0 && ToonTierWeights(Region.x).z > 0 && DeviceZ > 0)
+        float4 Tiers = ToonTierWeights(Region.x);
+        if (Owner && Region.y != 0 && (Tiers.z > 0 || (Grille && Tiers.y > 0)) && DeviceZ > 0)
         {
             float Offset = U.w * (1 - ConvertFromDeviceZ(DeviceZ) / Z) / V.w;
-            float W = 1 - smoothstep(6.0, 18.0, abs(Offset));
+            float W = Grille ? 1 - smoothstep(0.75, 2.0, max(-Offset, Offset + Shape.x))
+                             : 1 - smoothstep(6.0, 18.0, abs(Offset));
             if (W > 0)
             {
-                Sample += float4(sqrt(max(WindowScene.Load(int3(Pixel,0)).rgb,0)),1) * W;
+                float4 Tap = float4(sqrt(max(WindowScene.Load(int3(Pixel,0)).rgb,0)),1) * W;
+                Sample += Tap;
+                if (Grille) Slats += Tap * smoothstep(0.15, 0.65, Offset / -Shape.x);
                 Owners = uint2(min(Owners.x, Owner), max(Owners.y, Owner));
             }
         }
     }
+    // Grilles cannot have balcony returns. Share their reduction storage.
+    if (Grille) ReturnWall[Lane] = Slats;
     PaneColor[Lane] = Sample;
     PaneOwners[Lane] = Owners;
     GroupMemoryBarrierWithGroupSync();
@@ -115,6 +126,7 @@ void WindowSamplesCS(uint3 Group : SV_GroupID, uint Lane : SV_GroupIndex)
         if (Lane < Step)
         {
             PaneColor[Lane] += PaneColor[Lane+Step];
+            if (Grille) ReturnWall[Lane] += ReturnWall[Lane+Step];
             PaneOwners[Lane] = uint2(min(PaneOwners[Lane].x, PaneOwners[Lane+Step].x),
                                      max(PaneOwners[Lane].y, PaneOwners[Lane+Step].y));
         }
@@ -140,6 +152,17 @@ void WindowSamplesCS(uint3 Group : SV_GroupID, uint Lane : SV_GroupIndex)
         // The integer part names the region. Keep a guard interval before
         // the next owner, including at full confidence.
         float3 Body = Square(Sum.rgb / max(Sum.a,1.e-5));
+        // Estimate the two lit colors separately, but use geometry for
+        // their proportions. Raster hit counts change with temporal jitter.
+        float Balance = 1;
+        if (Grille)
+        {
+            float4 Bars = ReturnWall[0], Back = Sum - Bars;
+            float3 A = Square(Bars.rgb / max(Bars.a, 1.e-5));
+            float3 B = Square(Back.rgb / max(Back.a, 1.e-5));
+            Balance = smoothstep(0, 5, min(Bars.a, Back.a));
+            Body = lerp(Body, lerp(B, A, saturate(Shape.z)), Balance);
+        }
         uint Owner = PaneOwners[0].y;
 
         // Stable scene slot, not the compact visible index. Store unexposed
@@ -160,6 +183,9 @@ void WindowSamplesCS(uint3 Group : SV_GroupID, uint Lane : SV_GroupIndex)
                 // style or a fully occluded pane. Let new lighting through.
                 float Change = length(Old.rgb - Body) / max(0.02, length(Old.rgb) + length(Body));
                 float Keep = lerp(0.95, 0.84, Support) * (1 - Support * smoothstep(0.08,0.32,Change));
+                // Near a one-pixel period a whole phase can see just one
+                // material. Trust a valid same-owner estimate over that phase.
+                if (Grille) Keep = lerp(0.98, max(Keep, 0.70), Balance);
                 Body = lerp(Body, Old.rgb, Keep * saturate(2 * Confidence));
                 Age = Support > 0.10 ? 0 : State.y + 1;
                 Support = max(Support, Confidence * lerp(0.97,0.45,saturate(Age * 0.25)));
@@ -327,7 +353,7 @@ void ShadeWindowGlass(float2 UV, float2 HalfSpan, float4 A, float4 B, float Glas
     }
 }
 
-FToonWindowBrush EvaluateWindowBrush(uint Seed, float2 Local, float2 HalfSpan, float Edge, float BaseWidth, float Amount)
+FToonWindowBrush EvaluateWindowBrush(uint Seed, float2 Local, float2 HalfSpan, float Edge, float BaseWidth, float Amount, bool Grille)
 {
     FToonWindowBrush Brush = (FToonWindowBrush)0;
     Brush.Distance = Edge + 0.45;
@@ -341,7 +367,7 @@ FToonWindowBrush EvaluateWindowBrush(uint Seed, float2 Local, float2 HalfSpan, f
         float2 UV = saturate(Local * 0.5 + 0.5);
         Brush.Strength = Amount * smoothstep(1.5, 5.0, min(HalfSpan.x, HalfSpan.y));
         SketchWindowFrame(Local, HalfSpan, UV, A, B, Brush);
-        ShadeWindowGlass(UV, HalfSpan, A, B, 0.72 * BaseWidth, Brush);
+        if (!Grille) ShadeWindowGlass(UV, HalfSpan, A, B, 0.72 * BaseWidth, Brush);
     }
     return Brush;
 }
@@ -376,8 +402,10 @@ void ResolveToonWindow(int2 Pixel, float2 P, inout float3 Color, inout float4 In
     if (Begin == End) return;
     float2 Region = BarRegions.Load(int3(Pixel,0)).rg;
     uint Owner = uint(Region.x);
-    float Tier = ToonTierWeights(Region.x).z * saturate(abs(Region.y));
-    if (!Owner || Tier <= 0) return;
+    // Ordinary panes remain far-only. Fine grilles can reach the sampling
+    // limit one tier earlier. Always honor near and silhouette overrides.
+    float2 Tiers = ToonTierWeights(Region.x).yz * saturate(abs(Region.y));
+    if (!Owner || !any(Tiers > 0)) return;
     float4 Style = WindowStyles[2*(Owner-1)+1];
     if (Style.y <= 0) return;
     float DeviceZ = BarDeviceZ(Pixel);
@@ -407,6 +435,14 @@ void ResolveToonWindow(int2 Pixel, float2 P, inout float3 Color, inout float4 In
         // Reject the space between it and the glass, and all nearer objects.
         float Visible = 1 - smoothstep(19, 27, abs(Offset));
         float4 Balcony = WindowPlanes[Plane+3];
+        bool Grille = Balcony.x < 0;
+        float Tier = Tiers.y + (Grille ? Tiers.x : 0);
+        if (Tier <= 0) continue;
+        if (Grille)
+        {
+            // Cover the backing, relief and frame only. Retain nearer occluders.
+            Visible = 1 - smoothstep(3.0, 6.0, max(-Offset, Offset + Balcony.x));
+        }
         float ReturnMask = 0;
         uint Side = Local.x > 0 ? 1 : 0;
         BRANCH
@@ -489,8 +525,22 @@ void ResolveToonWindow(int2 Pixel, float2 P, inout float3 Color, inout float4 In
             float2 L = Local + Scale * float2(WindowCross(D,Y), WindowCross(X,D));
             float2 Sides = (1 - abs(L)) * HalfSpan;
             float TapEdge = min(Sides.x, Sides.y);
-            FToonWindowBrush Brush = EvaluateWindowBrush(uint(Balcony.w), L, HalfSpan, TapEdge, BaseWidth, Style.z);
-            float Sparse = Style.w * Brush.Strength;
+            FToonWindowBrush Brush = EvaluateWindowBrush(uint(Balcony.w), L, HalfSpan, TapEdge, BaseWidth, Style.z, Grille);
+            if (Grille)
+            {
+                // At intermediate sizes suggest the rhythm with two anchored,
+                // tapered divisions. Lose them before the one-pixel beat.
+                // Place the fine rim on the backing side of the actual jamb,
+                // which can sit outside the shallow grille depth tolerance.
+                Brush.Distance -= 0.58;
+                float2 Q = Balcony.y > 0 ? L : L.yx;
+                float Span = Balcony.y > 0 ? HalfSpan.x : HalfSpan.y;
+                float Pitch = abs(Balcony.y) * Span;
+                float Line = abs(abs(Q.x + 0.012 * Q.y * Brush.Strength) - 0.34) * Span;
+                float Detail = smoothstep(1.35, 2.25, Pitch) * (1 - smoothstep(0.58, 0.96, abs(Q.y)));
+                Brush.GlassInk = WindowGlassInk * 0.78 * Detail * WindowStrokeCoverage(Line, 0.75 * BaseWidth);
+            }
+            float Sparse = Style.w * Brush.Strength * (Grille ? 0.45 : 1.0);
             float Coverage = WindowFillCoverage(Brush);
             LiftMask += Sparse * smoothstep(-2.25, -0.75, Brush.Distance);
             Mix += Coverage;

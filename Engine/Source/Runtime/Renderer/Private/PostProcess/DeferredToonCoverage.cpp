@@ -295,9 +295,27 @@ namespace
             if (O.Z <= FMath::Abs(U.Z) + FMath::Abs(V.Z) + 1.) { continue; }
             const FVector2D A(U.X - U.Z * O.X / O.Z, U.Y - U.Z * O.Y / O.Z);
             const FVector2D B(V.X - V.Z * O.X / O.Z, V.Y - V.Z * O.Y / O.Z);
-            const double Pane = 2. * FMath::Sqrt(FMath::Abs(A.X*B.Y - A.Y*B.X) / G.Panes) / O.Z;
-            const double Blend = (1. - FMath::SmoothStep(0.6 * Threshold, 1.4 * Threshold, Pane))
-                * FMath::SmoothStep(1.0, 3.0, Pane) * FMath::SmoothStep(0.15, 0.40, Distance / ToView.Size());
+            const double Area = FMath::Abs(A.X*B.Y - A.Y*B.X);
+            const bool bGrille = G.Grille.X != 0.f;
+            double Blend;
+            if (bGrille)
+            {
+                // Measure perpendicular to the slats, including foreshortening.
+                // A small pitch aliases even if the entire door is many pixels tall.
+                const double HalfU = Area / (O.Z * FMath::Max(B.Size(), 1.e-6));
+                const double HalfV = Area / (O.Z * FMath::Max(A.Size(), 1.e-6));
+                const double Across = G.Grille.X > 0 ? HalfU : HalfV;
+                const double Pitch = Across * FMath::Abs(G.Grille.X);
+                const double Width = Across * G.Grille.Y;
+                Blend = (1. - FMath::SmoothStep(1.9, 4.5, Pitch) * FMath::SmoothStep(0.55, 1.4, Width))
+                    * (1. - FMath::SmoothStep(4.5, 6.0, Pitch)) * FMath::SmoothStep(1.5, 3.0, FMath::Min(HalfU, HalfV));
+            }
+            else
+            {
+                const double Pane = 2. * FMath::Sqrt(Area / G.Panes) / O.Z;
+                Blend = (1. - FMath::SmoothStep(0.6 * Threshold, 1.4 * Threshold, Pane)) * FMath::SmoothStep(1.0, 3.0, Pane);
+            }
+            Blend *= FMath::SmoothStep(0.15, 0.40, Distance / ToView.Size());
             if (Blend <= 0.) { continue; }
             FVector2D Lo(Size.X, Size.Y), Hi(0., 0.);
             for (const FVector& Q : {O-U-V, O-U+V, O+U-V, O+U+V})
@@ -335,11 +353,15 @@ namespace
             Out.Planes.Emplace(FVector3f(V), float(DepthScale));
             // Convert the ray hit from the glass plane to the true balcony
             // height before deciding if that nearer surface belongs to it.
-            Out.Planes.Emplace(G.Balcony.X, G.Balcony.Y,
-                float(FVector::DotProduct(ToView, G.Up) / G.Up.SizeSquared()), float(G.SketchSeed));
+            // Grilles never have a balcony. Reuse its metadata slot, with
+            // negative relief as discriminator, signed pitch and area fraction.
+            const FVector3f Shape = bGrille ? FVector3f(-G.Grille.Z, G.Grille.X, G.Grille.Y * G.Panes * 0.5f)
+                : FVector3f(G.Balcony.X, G.Balcony.Y, float(FVector::DotProduct(ToView, G.Up) / G.Up.SizeSquared()));
+            Out.Planes.Emplace(Shape, float(G.SketchSeed));
             // A rebuilt scene can reuse an index. Key by placement as well as sketch identity.
             uint32 Key = HashCombineFast(G.SketchSeed, HashCombineFast(GetTypeHash(G.Center),
                 HashCombineFast(GetTypeHash(G.Along), GetTypeHash(G.Up))));
+            if (bGrille) { Key = HashCombineFast(Key, GetTypeHash(Shape)); }
             if (bReturns) { Key = HashCombineFast(Key, GetTypeHash(G.ReturnX)); }
             Out.Planes.Emplace(float(G.BalconyRow), float((Key & 0x00ffffffu) + 1u),
                 bReturns ? float(G.ReturnRows.X) : 0.f, bReturns ? float(G.ReturnRows.Y) : 0.f);

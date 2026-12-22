@@ -25,6 +25,9 @@ struct FToonWindowPlane
     FIntPoint ReturnRows = FIntPoint::ZeroValue;
     FVector2f ReturnX = FVector2f::ZeroVector;
     float ReturnBottom = 0;
+    // Signed pitch selects U (+) or V (-). Pitch and full width are fractions
+    // of the half-axis, so both follow instance scale. Relief stays in local cm.
+    FVector3f Grille = FVector3f::ZeroVector;
 };
 TConstArrayView<FToonWindowPlane> GetToonWindowPlanes(const FViewInfo& View);
 
