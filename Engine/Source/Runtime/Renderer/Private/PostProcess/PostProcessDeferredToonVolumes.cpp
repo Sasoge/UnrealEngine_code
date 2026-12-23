@@ -470,6 +470,7 @@ namespace
             SHADER_PARAMETER(uint32, StructureSlots)
             SHADER_PARAMETER_ARRAY(FVector4f, ToonVolumeData, [MaxBatchVolumes * 216])
             SHADER_PARAMETER(uint32, ToonVolumeCount)
+            SHADER_PARAMETER(uint32, bFirstVolumePass)
             SHADER_PARAMETER_RDG_TEXTURE_ARRAY(Texture2D, BatchShadowTexture, [MaxBatchVolumes])
             SHADER_PARAMETER_RDG_TEXTURE_ARRAY(Texture3D, BatchShadowColorVolume, [MaxBatchVolumes])
             SHADER_PARAMETER_RDG_TEXTURE_ARRAY(Texture2D, BatchReflectionStateTexture, [MaxBatchVolumes])
@@ -696,7 +697,7 @@ namespace
         const FDeferredToonAOTextures& SharedAO, TArray<FSharedHardAO>& AOCache, FDeferredToonReflectionCache& ReflectionCache,
         const DeferredToonDebugPreview::FState& Preview,
         TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures,
-        FRDGTextureRef* OutlineFeatures, uint32 OutlineOwnerIndex, FRDGTextureRef* OutlineLayers, FRDGTextureRef* OutlineTexture,
+        uint32 OutlineOwnerIndex,
         FRDGTextureRef RegionSelection, uint32 RegionStyleIndex, bool bFarOnly, const FDeferredToonDistanceViewData* DistanceProfile)
     {
         const FScreenPassTextureViewport InputViewport(Input);
@@ -734,10 +735,7 @@ namespace
 		PassParameters->LocalBoxExtent = FVector3f(Volume.LocalBoxExtent);
 		PassParameters->EdgeFalloff = Volume.EdgeFalloff;
 		PassParameters->ShadowColorVolumeWeight = Volume.ShadowColorVolumeWeight;
-        PassParameters->PreviousOutlineFeatures = OutlineFeatures ? *OutlineFeatures : GSystemTextures.GetBlackDummy(GraphBuilder);
         PassParameters->OutlineOwnerIndex = OutlineOwnerIndex;
-        PassParameters->PreviousOutlineLayers = OutlineLayers ? *OutlineLayers : GSystemTextures.GetBlackDummy(GraphBuilder);
-        PassParameters->PreviousOutlineTexture = OutlineTexture ? *OutlineTexture : GSystemTextures.GetBlackDummy(GraphBuilder);
 		PassParameters->BlendWeight = Volume.BlendWeight;
 		PassParameters->OutputMode = uint32(Volume.OutputMode);
 		// [DeferredToon] Colors are scene-linear, pre-exposed once in the shader.
@@ -897,6 +895,18 @@ namespace
         check(!Volumes.IsEmpty() && Volumes.Num() <= MaxBatchVolumes);
         const FScreenPassTextureViewport InputViewport(Input);
         auto* PassParameters = Volumes[0];
+        // Previous MRTs exist only after the first draw. Bind valid dummy SRVs
+        // for that draw and initialize the shader outputs before any early out.
+        const bool bFirstPass = PassParameters->OutlineOwnerIndex == 1u;
+        PassParameters->bFirstVolumePass = bFirstPass;
+        auto PreviousOrDummy = [&](FRDGTextureRef* Attachment)
+        {
+            check(!Attachment || (*Attachment == nullptr) == bFirstPass);
+            return Attachment && *Attachment ? *Attachment : GSystemTextures.GetBlackDummy(GraphBuilder);
+        };
+        PassParameters->PreviousOutlineFeatures = PreviousOrDummy(OutlineFeatures);
+        PassParameters->PreviousOutlineLayers = PreviousOrDummy(OutlineLayers);
+        PassParameters->PreviousOutlineTexture = PreviousOrDummy(OutlineTexture);
         if (bBatched)
         {
             auto* Data = reinterpret_cast<FToonVolumeBatchData*>(PassParameters->ToonVolumeData.GetData());
@@ -1107,26 +1117,8 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
     const bool bWriteFeatures = bOutlineNeeded || (StrokeSources & ~1u) != 0;
     if (!bOutlineNeeded && View.ViewState && !View.bStatePrevViewInfoIsReadOnly) { View.ViewState->PrevFrameViewInfo.DeferredToonOutlineHistory.Reset(); }
     FRDGTextureRef OutlineFeatures = nullptr;
-    if (bWriteFeatures)
-    {
-        OutlineFeatures = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(Inputs.SceneColor.TextureSRV->Desc.Texture->Desc.Extent,
-            PF_FloatRGBA, FClearValueBinding::Black, TexCreate_ShaderResource | TexCreate_RenderTargetable), TEXT("DeferredToon.OutlineInitial"));
-        AddClearRenderTargetPass(GraphBuilder, OutlineFeatures, FLinearColor::Transparent);
-    }
     FRDGTextureRef OutlineLayers = nullptr, OutlineTexture = nullptr;
     bOutlineLayers = (bOutlineLayers && bOutlineNeeded) || (StrokeSources & ~3u) != 0;
-    if (bOutlineLayers)
-    {
-        auto MakeInitial = [&](const TCHAR* Name)
-        {
-            auto* T = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(OutlineFeatures->Desc.Extent, PF_FloatRGBA,
-                FClearValueBinding::None, TexCreate_ShaderResource | TexCreate_RenderTargetable), Name);
-            AddClearRenderTargetPass(GraphBuilder, T, FLinearColor(-1,-1,-1,-1));
-            return T;
-        };
-        OutlineLayers = MakeInitial(TEXT("DeferredToon.OutlineLayersInitial"));
-        OutlineTexture = MakeInitial(TEXT("DeferredToon.OutlineTextureInitial"));
-    }
 	FScreenPassTextureSlice Current = Inputs.SceneColor;
 	// [DeferredToon] Resolve once, not once per box, to avoid repeated residual subtraction.
 	const FScreenPassTexture OriginalSceneColor = FScreenPassTexture::CopyFromSlice(GraphBuilder, Inputs.SceneColor);
@@ -1198,13 +1190,12 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
     const int32 BatchSize = bBatch ? FMath::Clamp(CVarToonBatchSize.GetValueOnRenderThread(), 2, MaxBatchVolumes) : 1;
     for (int32 Start = 0; Start < Volumes.Num(); Start += BatchSize)
     {
-        const FScreenPassTexture BatchInput = FScreenPassTexture::CopyFromSlice(GraphBuilder, Current);
+        const FScreenPassTexture BatchInput = Start == 0 ? OriginalSceneColor : FScreenPassTexture::CopyFromSlice(GraphBuilder, Current);
         TArray<FDeferredToonVolumePS::FParameters*, TInlineAllocator<MaxBatchVolumes>> Parameters;
         for (int32 Index = Start; Index < FMath::Min(Start + BatchSize, Volumes.Num()); ++Index)
         {
             Parameters.Add(PrepareVolume(GraphBuilder, View, BatchInput, OriginalSceneColor, *Volumes[Index], SharedAO, AOCache, ReflectionCache,
-                Preview, Inputs.SceneTextures, bWriteFeatures ? &OutlineFeatures : nullptr, uint32(Index + 1),
-                bOutlineLayers ? &OutlineLayers : nullptr, bOutlineLayers ? &OutlineTexture : nullptr,
+                Preview, Inputs.SceneTextures, uint32(Index + 1),
                 RegionSelection, RegionPlan.StyleIndices[Index], RegionPlan.FarOnlyStyles.Contains(RegionPlan.StyleIndices[Index]), RegionPlan.DistanceProfile));
             Parameters.Last()->FarImageTexture = FarImage.Color ? FarImage.Color : GSystemTextures.GetBlackDummy(GraphBuilder);
             Parameters.Last()->FarDirectTexture = FarImage.Direct ? FarImage.Direct : GSystemTextures.GetBlackDummy(GraphBuilder);

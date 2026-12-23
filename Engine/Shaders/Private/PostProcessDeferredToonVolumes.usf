@@ -12,6 +12,7 @@
 SCREEN_PASS_TEXTURE_VIEWPORT(Input)
 
 Texture2D SceneColorTexture;
+uint bFirstVolumePass;
 Texture2D OriginalSceneColorTexture; // [DeferredToon] Immutable residual source for overlapping volumes.
 #include "DeferredToonTiers.ush"
 Texture2D RegionSelectionTexture;
@@ -982,6 +983,8 @@ struct FToonPixelInputs
 #if TOON_STRUCTURE_LIGHTING
     FToonStructureResult Structure;
 #endif
+    float2 Region;
+    float4 Tiers;
     float4 Direct;
     float4 Specular;
     float4 Effective;
@@ -996,8 +999,7 @@ struct FToonPixelInputs
 };
 
 void EvaluateToonVolume(
-	noperspective float4 UVAndScreenPos,
-	float4 SvPosition, float3 CachedWorldPosition, FGBufferData CachedGBuffer, FToonPixelInputs Cached,
+    float2 UV, float DeviceZ, float SceneDepth, float3 WorldPosition, FGBufferData GBufferData, FToonPixelInputs Cached,
 	inout float4 OutColor
 #if TOON_OUTLINE_FEATURES
     , inout float4 OutOutlineFeatures
@@ -1008,20 +1010,11 @@ void EvaluateToonVolume(
 #endif
 )
 {
-	const float2 UV = clamp(UVAndScreenPos.xy, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax);
 #if TOON_OUTLINE_FEATURES && TOON_OUTLINE_LAYERS
     float OutlineIndirectRegion = -1.0f;
     float OutlineReflectionRegion = -1.0f;
 #endif
 	float4 SceneColor = OutColor;
-	const float DeviceZ = SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
-	// [DeferredToon] The depth texture stores device Z; reconstruct linear depth before inverse projection.
-	const float SceneDepth = ConvertFromDeviceZ(DeviceZ);
-	// [DeferredToon] WorldToLocal is an absolute-world transform; remove the view translation first.
-	const float3 WorldPosition = CachedWorldPosition;
-	const float3 LocalPosition = mul(float4(WorldPosition, 1.0f), WorldToLocal).xyz;
-	// GBuffer presence distinguishes real deferred surfaces from sky/background pixels.
-	const FGBufferData GBufferData = CachedGBuffer;
     const bool bHardSpecularStyle = DirectSpecularStyle == 1u || DirectSpecularStyle == 2u;
     const float4 MaterialHighlight = (bHardSpecularStyle || DebugView == 45u || DebugView == 46u)
         ? Cached.MaterialHighlight : 0.0f;
@@ -1095,28 +1088,25 @@ void EvaluateToonVolume(
 	{
 		ComposeDeferredToonStyleLayers(UV, GBufferData, StyleColor, StyleMask);
 	}
-	const float3 NormalizedPosition = LocalPosition / max(LocalBoxExtent * 2.0f, 1e-3f) + 0.5f;
-	const float3 DistanceToEdge = min(NormalizedPosition, 1.0f - NormalizedPosition);
-	const float EdgeDistance = min(DistanceToEdge.x, min(DistanceToEdge.y, DistanceToEdge.z));
-	// [DeferredToon] Use the pixel footprint of the signed box distance as a
-	// minimum edge width. The previous hard step at each face shimmered under
-	// editor camera/TSR jitter, especially when EdgeFalloff was zero.
-	const bool2 Continuous = ToonVolumeContinuousDepthAxes(SceneDepth);
-	const float2 EdgeStep = abs(float2(ddx_fine(EdgeDistance), ddy_fine(EdgeDistance)));
-	const float EdgeAAWidth = max((Continuous.x ? EdgeStep.x : 0.0f) + (Continuous.y ? EdgeStep.y : 0.0f), 1e-4f);
-	const float EdgeWidth = max(EdgeFalloff * 0.5f, EdgeAAWidth);
-	const float BoxWeight = smoothstep(0.0f, EdgeWidth, EdgeDistance);
-	const float FalloffWeight = SampleCurve(BoxWeight);
+    float3 LocalPosition = 0;
+    float3 NormalizedPosition = 0;
+    // Region coverage already includes box AA, falloff and blend. Ordered
+    // overlays still need the local footprint, even with world-space mapping.
+    [branch] if (RegionStyleIndex == 0u || bWorldTextureMapping == 0u)
+    {
+        LocalPosition = mul(float4(WorldPosition, 1.0f), WorldToLocal).xyz;
+        NormalizedPosition = LocalPosition / max(LocalBoxExtent * 2.0f, 1e-3f) + 0.5f;
+    }
 	const float SurfaceMask = max(saturate(dot(GBufferData.WorldNormal, GBufferData.WorldNormal)),
         (OutputMode == 4u && bAdjustEmissive) ? 1.0f : 0.0f);
-    float Coverage = saturate(BoxWeight * FalloffWeight * BlendWeight);
+    float Coverage;
     bool FarRegion = false;
     uint DetailTier = 0;
     float4 Tiers = float4(1,0,0,0);
-    if (RegionStyleIndex != 0u)
+    [branch] if (RegionStyleIndex != 0u)
     {
-        const float2 Region = RegionSelectionTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).rg;
-        Tiers = ToonTierWeights(Region.r);
+        const float2 Region = Cached.Region;
+        Tiers = Cached.Tiers;
         // The most detailed active tier owns the full lighting evaluation.
         DetailTier = Tiers.x > 0 ? 0u : Tiers.y > 0 ? 1u : Tiers.z > 0 ? 2u : 3u;
         Coverage = uint(Region.r) == RegionStyleIndex ? abs(Region.g) : 0.0f;
@@ -1124,11 +1114,23 @@ void EvaluateToonVolume(
         if (frac(Region.r) == 0.5) { DetailTier = 4u; }
         FarRegion = DetailTier > 0;
     }
-	const float Weight = Coverage * SurfaceMask;
+    else
+    {
+        const float3 DistanceToEdge = min(NormalizedPosition, 1.0f - NormalizedPosition);
+        const float EdgeDistance = min(DistanceToEdge.x, min(DistanceToEdge.y, DistanceToEdge.z));
+        // Retain a depth-aware pixel footprint at zero authored falloff.
+        const bool2 Continuous = ToonVolumeContinuousDepthAxes(SceneDepth);
+        const float2 EdgeStep = abs(float2(ddx_fine(EdgeDistance), ddy_fine(EdgeDistance)));
+        const float EdgeAAWidth = max((Continuous.x ? EdgeStep.x : 0.0f) + (Continuous.y ? EdgeStep.y : 0.0f), 1e-4f);
+        const float EdgeWidth = max(EdgeFalloff * 0.5f, EdgeAAWidth);
+        const float BoxWeight = smoothstep(0.0f, EdgeWidth, EdgeDistance);
+        Coverage = saturate(BoxWeight * SampleCurve(BoxWeight) * BlendWeight);
+    }
+    const float Weight = Coverage * SurfaceMask;
 
 	// [DeferredToon] One production selector: native per-light visibility is
 	// applied BEFORE accumulation. Never reapply the aggregate occlusion mask.
-	const float DirectLightFacing = SampleDeferredToonFacing(UV); // Diagnostic/art input only.
+	const float DirectLightFacing = saturate(Cached.Specular.a); // Diagnostic/art input only.
 	const float4 EffectiveLight = max(Cached.Effective
 		* PrimaryView.OneOverPreExposure, 0.0f);
     // [DeferredToon] Never feed indirect lighting back into direct band selection.
@@ -1436,7 +1438,7 @@ void EvaluateToonVolume(
     }
     else if (DebugView == 37)
     {
-        const float3 Original = OriginalSceneColorTexture.SampleLevel(SceneColorSampler, UV, 0).rgb;
+        const float3 Original = Cached.Original.rgb;
         float3 DebugResidual = max(Original - EffectiveLight.rgb * PrimaryView.PreExposure, 0.0f);
         // [DeferredToon] Match the production residual budget when highlights are extracted.
         if (bStyleSpecular)
@@ -1653,38 +1655,45 @@ void EvaluateToonVolume(
                 // and other later passes may prevent an exact local decomposition.
                 // Neutral settings + Other=1 reproduce the old composite exactly.
                 const float3 ExtractedIndirect = min(max(IndirectSample.rgb, 0.0f), Residual);
-                const float3 NativeIndirect = ResolveDeferredToonIndirectForGrading(IndirectSample.rgb, ExtractedIndirect, Occlusion);
-                const bool bAdjustSkyAO = bOverrideSkyOcclusion != 0u && Occlusion.Source == 2u;
-                const float3 Tint = max(IndirectDiffuseColor.rgb, 0.0f);
-                float3 GradedIndirect = lerp(NativeIndirect * Tint, Tint * AuthoredBase,
-                    saturate(IndirectDiffuseColorReplaceWeight)) * max(IndirectDiffuseIntensity, 0.0f) * PrimaryView.PreExposure;
-                if (IndirectDiffuseStyle == 1u && bOverrideIndirectDiffuse != 0u)
-                {
-#if TOON_OUTLINE_LAYERS
-                    if (IndirectDiffuseIntensity > 0.0f && any(IndirectDiffuseDarkColor.rgb != Tint))
-                    { OutlineIndirectRegion = DeferredToonIndirectBand(NativeIndirect); }
-#endif
-                    // [DeferredToon] Fixed endpoints, no native brightness/chroma or material multiplication.
-                    GradedIndirect = lerp(max(IndirectDiffuseDarkColor.rgb, 0.0f), Tint,
-                        DeferredToonIndirectBand(NativeIndirect)) * max(IndirectDiffuseIntensity, 0.0f) * PrimaryView.PreExposure;
-                }
-                else if (bAdjustSkyAO)
-                {
-                    // [DeferredToon] Apply color once to the occluded portion, after diffuse grading.
-                    const float OccludedWeight = (1.0f - saturate(SkyBeforeAO.a)) * saturate(SkyOcclusionStrength)
-                        * saturate(SkyOcclusionColorReplaceWeight);
-                    const float3 OcclusionReplacement = max(SkyOcclusionColor.rgb, 0.0f) * AuthoredBase
-                        * max(IndirectDiffuseIntensity, 0.0f) * PrimaryView.PreExposure;
-                    GradedIndirect = lerp(GradedIndirect, OcclusionReplacement, OccludedWeight);
-                }
-                // [DeferredToon] Standalone combined/material AO preserves the existing residual weight.
-                // Indirect grading parameters remain inactive when their own override is off.
-                if (bOverrideIndirectDiffuse == 0u)
-                {
-                    GradedIndirect = NativeIndirect * PrimaryView.PreExposure * saturate(OtherLightingWeight);
-                }
-                DiffuseContribution += GradedIndirect;
                 OtherContribution = (Residual - ExtractedIndirect) * saturate(OtherLightingWeight);
+                // A zero override removes the native layer but contributes no
+                // replacement or ink label. Standalone AO still needs native light.
+                [branch] if (bOverrideIndirectDiffuse == 0u || IndirectDiffuseIntensity > 0.0f)
+                {
+                    const float3 NativeIndirect = ResolveDeferredToonIndirectForGrading(IndirectSample.rgb, ExtractedIndirect, Occlusion);
+                    float3 GradedIndirect;
+                    if (bOverrideIndirectDiffuse == 0u)
+                    {
+                        GradedIndirect = NativeIndirect * PrimaryView.PreExposure * saturate(OtherLightingWeight);
+                    }
+                    else
+                    {
+                        const float3 Tint = max(IndirectDiffuseColor.rgb, 0.0f);
+                        if (IndirectDiffuseStyle == 1u)
+                        {
+                            const float Band = DeferredToonIndirectBand(NativeIndirect);
+#if TOON_OUTLINE_LAYERS
+                            if (any(IndirectDiffuseDarkColor.rgb != Tint)) { OutlineIndirectRegion = Band; }
+#endif
+                            GradedIndirect = lerp(max(IndirectDiffuseDarkColor.rgb, 0.0f), Tint, Band)
+                                * IndirectDiffuseIntensity * PrimaryView.PreExposure;
+                        }
+                        else
+                        {
+                            GradedIndirect = lerp(NativeIndirect * Tint, Tint * AuthoredBase,
+                                saturate(IndirectDiffuseColorReplaceWeight)) * IndirectDiffuseIntensity * PrimaryView.PreExposure;
+                            if (bOverrideSkyOcclusion != 0u && Occlusion.Source == 2u)
+                            {
+                                const float OccludedWeight = (1.0f - saturate(SkyBeforeAO.a)) * saturate(SkyOcclusionStrength)
+                                    * saturate(SkyOcclusionColorReplaceWeight);
+                                const float3 OcclusionReplacement = max(SkyOcclusionColor.rgb, 0.0f) * AuthoredBase
+                                    * IndirectDiffuseIntensity * PrimaryView.PreExposure;
+                                GradedIndirect = lerp(GradedIndirect, OcclusionReplacement, OccludedWeight);
+                            }
+                        }
+                    }
+                    DiffuseContribution += GradedIndirect;
+                }
             }
             // [DeferredToon] AO is independent of indirect intensity/override and
             // Other Lighting Weight. Restore captured before-AO indirect above, then
@@ -1786,20 +1795,32 @@ void EvaluateToonVolume(
 }
 
 #if TOON_REGION_SHADE_CULL
-uint RegionQuadShadingMask(float2 PixelPosition)
+uint RegionQuadShadingMask(uint2 PixelPosition, out float2 Region, out bool HasOverlay)
 {
     // The selection texture uses the same buffer coordinates as this draw.
     // Every lane (including helpers) makes the SAME decision for its 2x2 quad.
     // Retain all four lanes if any has coverage: fwidth, projection derivatives,
     // and implicit-mip shadow sampling inside EvaluateToonVolume remain valid.
-    const uint2 Quad = uint2(PixelPosition) & ~1u;
+    const uint2 Center = clamp(PixelPosition, Input_ViewportMin, Input_ViewportMax - 1u);
     uint4 Styles;
+#if COMPILER_DXC && SM6_PROFILE
+    // Exchange exact integer owners before any lane can return. Clamp helper
+    // lanes to this view, including odd-sized and offset view rectangles.
+    Region = RegionSelectionTexture.Load(int3(Center, 0)).rg;
+    const uint Owner = Region.g != 0.0f ? uint(Region.r) : 0u;
+    Styles = uint4(Owner, QuadReadAcrossX(Owner), QuadReadAcrossY(Owner), QuadReadAcrossDiagonal(Owner));
+#else
+    const uint2 Quad = PixelPosition & ~1u;
+    Region = 0;
     [unroll] for (uint Lane = 0u; Lane < 4u; ++Lane)
     {
         const uint2 Pixel = clamp(Quad + uint2(Lane & 1u, Lane >> 1u), Input_ViewportMin, Input_ViewportMax - 1u);
         const float2 Selection = RegionSelectionTexture.Load(int3(Pixel, 0)).rg;
         Styles[Lane] = Selection.g != 0.0f ? uint(Selection.r) : 0u;
+        if (all(Pixel == Center)) { Region = Selection; }
     }
+#endif
+    HasOverlay = false;
     uint Mask = 0u;
 #if TOON_BATCHED_VOLUMES
     [unroll] for (uint Index = 0u; Index < 4u; ++Index)
@@ -1812,6 +1833,7 @@ uint RegionQuadShadingMask(float2 PixelPosition)
 #endif
         // Legacy overlay entries in mixed batches must still run everywhere.
         const uint Style = RegionStyleIndex;
+        HasOverlay = HasOverlay || Style == 0u;
         if (Style == 0u || any(Styles == Style)) { Mask |= 1u << Index; }
     }
     return Mask;
@@ -1831,37 +1853,61 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, FStereoVSOutput Ste
     const float2 UV=clamp(UVAndScreenPos.xy, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax);
     OutColor=SceneColorTexture.SampleLevel(SceneColorSampler,UV,0);
 #if TOON_OUTLINE_FEATURES
-    OutOutlineFeatures=PreviousOutlineFeatures.SampleLevel(GlobalPointClampedSampler,UV,0);
+    // Empty owner and unavailable layer labels, including uncovered quads.
+    OutOutlineFeatures = 0;
 #if TOON_OUTLINE_LAYERS
-    OutOutlineLayers=PreviousOutlineLayers.SampleLevel(GlobalPointClampedSampler,UV,0);
-    OutOutlineTexture=PreviousOutlineTexture.SampleLevel(GlobalPointClampedSampler,UV,0);
+    OutOutlineLayers = -1;
+    OutOutlineTexture = -1;
 #endif
+    [branch] if (bFirstVolumePass == 0u)
+    {
+        OutOutlineFeatures = PreviousOutlineFeatures.SampleLevel(GlobalPointClampedSampler, UV, 0);
+#if TOON_OUTLINE_LAYERS
+        OutOutlineLayers = PreviousOutlineLayers.SampleLevel(GlobalPointClampedSampler, UV, 0);
+        OutOutlineTexture = PreviousOutlineTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
 #endif
+    }
+#endif
+    FToonPixelInputs Cached = (FToonPixelInputs)0;
+    bool NeedsNear = true;
+    bool NeedsStructure = true;
 #if TOON_REGION_SHADE_CULL
-    const uint ShadingMask = RegionQuadShadingMask(SvPosition.xy);
+    bool HasOverlay;
+    const uint ShadingMask = RegionQuadShadingMask(uint2(SvPosition.xy), Cached.Region, HasOverlay);
     // Preserve all output attachments while avoiding GBuffer/light inputs too.
     [branch] if (ShadingMask == 0u) { return; }
+    Cached.Tiers = ToonTierWeights(Cached.Region.r);
+    // Preserve both endpoints through a fade and the full legacy overlay.
+    // Only explicit-LOD reads and derivative-free structure work are gated.
+    NeedsNear = HasOverlay || Cached.Tiers.x > 0;
+    NeedsStructure = NeedsNear || Cached.Tiers.y > 0;
 #endif
     const FGBufferData Surface=GetGBufferData(UV);
-    FToonPixelInputs Cached;
     Cached.Direct = SceneTexturesStruct.LightingBufferTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
     Cached.Specular = SpecularBufferTexture.SampleLevel(SpecularBufferSampler, UV, 0);
     Cached.Effective = EffectiveLightBufferTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
     Cached.Emissive = EmissiveTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
-    Cached.Indirect = IndirectDiffuseTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
-    Cached.Environment = IndirectSpecularTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
-    Cached.Original = Texture2DSampleLevel(OriginalSceneColorTexture, SceneColorSampler, UV, 0);
     Cached.MaterialHighlight = SceneTexturesStruct.GBufferDTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
-    Cached.Sky = SkyDiffuseBeforeAOTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
-    Cached.Lumen = LumenDiffuseBeforeShortAOTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
-    Cached.Decal = ReflectionDecalMaskTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    [branch] if (NeedsNear)
+    {
+        Cached.Indirect = IndirectDiffuseTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+        Cached.Environment = IndirectSpecularTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+        Cached.Sky = SkyDiffuseBeforeAOTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+        Cached.Lumen = LumenDiffuseBeforeShortAOTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+        Cached.Decal = ReflectionDecalMaskTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+        Cached.Original = OutColor;
+        [branch] if (bFirstVolumePass == 0u)
+        {
+            Cached.Original = Texture2DSampleLevel(OriginalSceneColorTexture, SceneColorSampler, UV, 0);
+        }
+    }
 
-    const float Depth=ConvertFromDeviceZ(SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler,UV,0).r);
+    const float DeviceZ = SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
+    const float Depth = ConvertFromDeviceZ(DeviceZ);
     const float3 Translated=mul(float4(GetScreenPositionForProjectionType(UVAndScreenPos.zw,Depth),Depth,1),PrimaryView.ScreenToTranslatedWorld).xyz;
     const float3 World=DFFastSubtractDemote(Translated,PrimaryView.PreViewTranslation);
 #if TOON_STRUCTURE_LIGHTING
-    Cached.Structure = (FToonStructureResult)0;
-    if (Surface.ShadingModelID == SHADINGMODELID_DEFAULT_LIT)
+    if ((NeedsStructure || StructureMode > 1u) && Surface.ShadingModelID == SHADINGMODELID_DEFAULT_LIT)
     {
         Cached.Structure = EvaluateToonStructure(Translated, uint2(SvPosition.xy), Depth);
     }
@@ -1878,7 +1924,7 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, FStereoVSOutput Ste
         [branch] if ((ShadingMask & (1u << VolumeIndex)) == 0u) { continue; }
 #endif
 #endif
-        EvaluateToonVolume(UVAndScreenPos,SvPosition,World,Surface,Cached,OutColor
+        EvaluateToonVolume(UV, DeviceZ, Depth, World, Surface, Cached, OutColor
 #if TOON_OUTLINE_FEATURES
             ,OutOutlineFeatures
 #if TOON_OUTLINE_LAYERS
