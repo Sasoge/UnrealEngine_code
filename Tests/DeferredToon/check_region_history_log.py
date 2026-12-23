@@ -70,5 +70,8 @@ for name, phase in phases.items():
 for name, result in results.items():
     print(name, ' / '.join(f"{k}: {v['count']} draws, {v['invalid']} resets, first={v['first'][:2]}" for k,v in result.items()))
 assert not errors, errors
-assert len(results) in (20, 22), len(results)
+required = {'compatible-style', 'compatible-style-return', 'ao-unshared', 'ao-shared',
+            'reflection-unshared', 'reflection-shared'}
+assert required <= results.keys(), required - results.keys()
+assert len(results) in (26, 28), len(results)
 print(f'PASS: {len(results)} history transition phases; CPU acceptance/reset only')

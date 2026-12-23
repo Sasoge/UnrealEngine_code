@@ -13,6 +13,7 @@ struct FDeferredToonReflectionCache
 {
     struct FEntry
     {
+        bool bRegion;
         FVector4f Settings;
         uint32 Style;
         uint32 ProviderFlags;

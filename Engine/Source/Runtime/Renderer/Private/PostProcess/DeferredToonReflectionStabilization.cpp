@@ -12,7 +12,7 @@ namespace
 {
 TAutoConsoleVariable<int32> CVarShareReflectionState(
     TEXT("r.Toon.DeferredVolumes.ShareReflectionState"), 1,
-    TEXT("Reuse reflection stabilization across volumes with identical settings and compatible history."), ECVF_RenderThreadSafe);
+    TEXT("Share reflection stabilization and per-view region history by style, filter, bands and receiver inputs."), ECVF_RenderThreadSafe);
 TAutoConsoleVariable<int32> CVarReflectionReceiverTiles(
     TEXT("r.Toon.DeferredVolumes.ReflectionReceiverTiles"), 1,
     TEXT("Rasterize tagged reflection history only in occupied 16x16 tiles, including a one-pixel guard."), ECVF_RenderThreadSafe);
@@ -117,27 +117,27 @@ FRDGTextureRef AddDeferredToonReflectionStabilizationPass(FRDGBuilder& GraphBuil
     // Diagnostics and normal output can have different history coverage.
     const uint32 ProviderFlags = (bClassifier ? 1u : 0u) | (bEmissive && Volume.bOnlyTaggedReflections ? 2u : 0u)
         | (bCullReceivers ? 4u : 0u);
-    const auto* Previous = View.PrevViewInfo.DeferredToonReflectionHistories.Find(HistoryKey);
+    const bool bShare = CVarShareReflectionState.GetValueOnRenderThread() != 0;
+    const FDeferredToonReflectionHistoryKey EffectKey{HistoryKey.EffectScope(bShare), Settings, Volume.ReflectionStyle, ProviderFlags};
+    const auto* Previous = View.PrevViewInfo.DeferredToonReflectionHistories.Find(EffectKey);
     const FDeferredToonReflectionHistory* History = Previous ? Previous->Get() : nullptr;
     if (View.bCameraCut || View.bPrevTransformsReset || !History || !History->State || !History->Geometry
         || History->ViewRect != Input.ViewRect || History->State->GetDesc().Extent != Input.Texture->Desc.Extent
-        || History->Geometry->GetDesc().Extent != Input.Texture->Desc.Extent || History->ProviderFlags != ProviderFlags
-        || History->Settings != Settings || History->TemporalSettings != TemporalSettings || History->Source != Source
-        || History->Style != Volume.ReflectionStyle)
+        || History->Geometry->GetDesc().Extent != Input.Texture->Desc.Extent
+        || History->TemporalSettings != TemporalSettings || History->Source != Source)
     {
         History = nullptr;
     }
-    const bool bShare = CVarShareReflectionState.GetValueOnRenderThread() != 0;
     if (bShare)
     {
         for (const auto& Entry : Cache.Entries)
         {
-            if (Entry.Settings == Settings && Entry.Style == Volume.ReflectionStyle
+            if (Entry.bRegion == HistoryKey.bRegion && Entry.Settings == Settings && Entry.Style == Volume.ReflectionStyle
                 && Entry.ProviderFlags == ProviderFlags && Entry.Previous == History)
             {
-                if (Entry.Next)
+                if (!HistoryKey.bRegion && Entry.Next)
                 {
-                    View.ViewState->PrevFrameViewInfo.DeferredToonReflectionHistories.Add(HistoryKey, Entry.Next);
+                    View.ViewState->PrevFrameViewInfo.DeferredToonReflectionHistories.Add(EffectKey, Entry.Next);
                 }
                 OutFilteredColor = Entry.FilteredColor;
                 return Entry.State;
@@ -220,18 +220,15 @@ FRDGTextureRef AddDeferredToonReflectionStabilizationPass(FRDGBuilder& GraphBuil
     {
         Next = MakeShared<FDeferredToonReflectionHistory>();
         Next->ViewRect = Input.ViewRect;
-        Next->Settings = Settings;
         Next->TemporalSettings = TemporalSettings;
         Next->Source = Source;
-        Next->Style = Volume.ReflectionStyle;
-        Next->ProviderFlags = ProviderFlags;
-        View.ViewState->PrevFrameViewInfo.DeferredToonReflectionHistories.Add(HistoryKey, Next);
+        View.ViewState->PrevFrameViewInfo.DeferredToonReflectionHistories.Add(EffectKey, Next);
         GraphBuilder.QueueTextureExtraction(State, &Next->State);
         GraphBuilder.QueueTextureExtraction(Geometry, &Next->Geometry);
     }
     if (bShare)
     {
-        Cache.Entries.Add({Settings, Volume.ReflectionStyle, ProviderFlags, History, State, OutFilteredColor, Next});
+        Cache.Entries.Add({HistoryKey.bRegion, Settings, Volume.ReflectionStyle, ProviderFlags, History, State, OutFilteredColor, Next});
     }
     return State;
 }

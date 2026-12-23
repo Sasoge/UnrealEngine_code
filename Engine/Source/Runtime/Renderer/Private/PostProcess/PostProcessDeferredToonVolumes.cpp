@@ -39,7 +39,7 @@ namespace
     TAutoConsoleVariable<int32> CVarToonAORegionCull(TEXT("r.Toon.DeferredVolumes.AORegionCull"), 1,
         TEXT("Restrict AO filtering to the union of AO volume screen bounds with filter/history guards. Fullscreen diagnostics and uncertain projections retain full coverage. 0 is the fullscreen reference."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonShareAO(TEXT("r.Toon.DeferredVolumes.ShareAO"), 1,
-        TEXT("Reuse hard AO for equal settings AND compatible temporal history. 0 keeps separate evaluation."), ECVF_RenderThreadSafe);
+        TEXT("Share hard AO and per-view region history by threshold. 0 keeps separate evaluation per style or overlay."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonCullVolumes(TEXT("r.Toon.DeferredVolumes.CullVolumes"), 1,
         TEXT("Skip zero-weight and off-frustum volumes during normal output. Fullscreen diagnostics are not culled."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonMaxVisible(TEXT("r.Toon.DeferredVolumes.MaxVisible"), 8,
@@ -230,6 +230,7 @@ namespace
 
     struct FSharedHardAO
     {
+        bool bRegion;
         float Threshold;
         const FDeferredToonAOHistory* Previous;
         FRDGTextureRef Mask;
@@ -257,7 +258,9 @@ namespace
         static const IConsoleVariable* ShortAO = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Lumen.ScreenProbeGather.ShortRangeAO"));
         const FIntVector SourceSettings(int32(View.FinalPostProcessSettings.DynamicGlobalIlluminationMethod), Providers,
             ShortAO ? ShortAO->GetInt() : 0);
-        const auto* Previous = View.PrevViewInfo.DeferredToonAOHistories.Find(HistoryKey);
+        const bool bShare = CVarToonShareAO.GetValueOnRenderThread() != 0;
+        const FDeferredToonAOHistoryKey EffectKey{HistoryKey.EffectScope(bShare), Volume.IndirectOcclusionThreshold};
+        const auto* Previous = View.PrevViewInfo.DeferredToonAOHistories.Find(EffectKey);
         const FDeferredToonAOHistory* History = Previous ? Previous->Get() : nullptr;
         if (!bTemporal || View.bCameraCut || View.bPrevTransformsReset || !History || !History->State || !History->Visibility
             || !View.PrevViewInfo.DeferredToonAOGeometry || History->ViewRect != Input.ViewRect
@@ -265,23 +268,24 @@ namespace
             || History->Visibility->GetDesc().Extent != Input.Texture->Desc.Extent
             || View.PrevViewInfo.DeferredToonAOGeometry->GetDesc().Extent != Input.Texture->Desc.Extent
             || History->SourceSettings != SourceSettings
-            || History->FilterSettings != Settings || History->Threshold != Volume.IndirectOcclusionThreshold
+            || History->FilterSettings != Settings
             || History->TemporalWeight != TemporalWeight || History->ConfirmationSettings != ConfirmationSettings)
         {
             History = nullptr;
         }
         UE_LOG(LogDeferredToonHistory, Verbose, TEXT("AO region=%d previous=%d valid=%d representative=%s"),
             HistoryKey.bRegion, Previous != nullptr, History != nullptr, *Volume.GetStableSortPath());
-        if (CVarToonShareAO.GetValueOnRenderThread() != 0)
+        if (bShare)
         {
             for (const FSharedHardAO& Entry : Cache)
             {
-                if (Entry.Threshold == Volume.IndirectOcclusionThreshold && Entry.Previous == History)
+                if (Entry.bRegion == HistoryKey.bRegion && Entry.Threshold == EffectKey.Threshold && Entry.Previous == History)
                 {
                     AO.Moments = Entry.Moments;
-                    if (Entry.Next && View.ViewState && !View.bStatePrevViewInfoIsReadOnly)
+                    // The first regional draw has already published this key. Overlays still register per owner.
+                    if (!HistoryKey.bRegion && Entry.Next && View.ViewState && !View.bStatePrevViewInfoIsReadOnly)
                     {
-                        View.ViewState->PrevFrameViewInfo.DeferredToonAOHistories.Add(HistoryKey, Entry.Next);
+                        View.ViewState->PrevFrameViewInfo.DeferredToonAOHistories.Add(EffectKey, Entry.Next);
                     }
                     return Entry.Mask;
                 }
@@ -315,7 +319,7 @@ namespace
         }
         if (!bTemporal)
         {
-            Cache.Add({Volume.IndirectOcclusionThreshold, History, Mask, AO.Moments, nullptr});
+            if (bShare) { Cache.Add({HistoryKey.bRegion, EffectKey.Threshold, History, Mask, AO.Moments, nullptr}); }
             return Mask;
         }
         const FRDGTextureRef ConfirmedVisibility = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(
@@ -330,15 +334,14 @@ namespace
             Next->ViewRect = Input.ViewRect;
             Next->ValidRect = AO.WorkRects.Valid;
             Next->FilterSettings = Settings;
-            Next->Threshold = Volume.IndirectOcclusionThreshold;
             Next->TemporalWeight = TemporalWeight;
             Next->ConfirmationSettings = ConfirmationSettings;
             Next->SourceSettings = SourceSettings;
-            View.ViewState->PrevFrameViewInfo.DeferredToonAOHistories.Add(HistoryKey, Next);
+            View.ViewState->PrevFrameViewInfo.DeferredToonAOHistories.Add(EffectKey, Next);
             GraphBuilder.QueueTextureExtraction(State, &Next->State);
             GraphBuilder.QueueTextureExtraction(ConfirmedVisibility, &Next->Visibility);
         }
-        Cache.Add({Volume.IndirectOcclusionThreshold, History, State, AO.Moments, Next});
+        if (bShare) { Cache.Add({HistoryKey.bRegion, EffectKey.Threshold, History, State, AO.Moments, Next}); }
         return State;
     }
 

@@ -976,7 +976,7 @@ struct FGTAOTAAHistory
 	}
 };
 
-// [DeferredToon] One hard AO state per region style or legacy component. Owned by previous-view info,
+// [DeferredToon] One hard AO state per compatible effect key. Owned by previous-view info,
 // so disabled/removed volumes and unused views cannot retain stale histories.
 struct FDeferredToonAOHistory
 {
@@ -987,21 +987,17 @@ struct FDeferredToonAOHistory
     FIntRect ViewRect;
     FIntRect ValidRect; // Only these pixels contain reusable filtered state.
     FVector4f FilterSettings = FVector4f(0,0,0,0);
-    float Threshold = 0;
     FIntVector SourceSettings = FIntVector::ZeroValue;
 };
 
-// [DeferredToon] Per-view, per-region-style or legacy component reflection state.
+// [DeferredToon] Per-view reflection state. Per-volume inputs live in the effect key.
 struct FDeferredToonReflectionHistory
 {
     TRefCountPtr<IPooledRenderTarget> State; // scene-linear RGB + discrete band/accepted flag
     TRefCountPtr<IPooledRenderTarget> Geometry; // normal * (1 + roughness), plane offset
     FIntRect ViewRect;
-    FVector4f Settings = FVector4f(0,0,0,0);
     FVector4f TemporalSettings = FVector4f(0,0,0,0);
     int32 Source = 0;
-    uint8 Style = 0;
-    uint32 ProviderFlags = 0;
 };
 
 // One outline history per view; no radiance is fed back into lighting.
@@ -1103,8 +1099,8 @@ struct FPreviousViewInfo
 
     TMap<FObjectKey, uint8> DeferredToonRegionDetailState;
     TRefCountPtr<IPooledRenderTarget> DeferredToonAOGeometry;
-    TMap<FDeferredToonHistoryKey, TSharedPtr<FDeferredToonAOHistory>> DeferredToonAOHistories;
-    TMap<FDeferredToonHistoryKey, TSharedPtr<FDeferredToonReflectionHistory>> DeferredToonReflectionHistories;
+    TMap<FDeferredToonAOHistoryKey, TSharedPtr<FDeferredToonAOHistory>> DeferredToonAOHistories;
+    TMap<FDeferredToonReflectionHistoryKey, TSharedPtr<FDeferredToonReflectionHistory>> DeferredToonReflectionHistories;
     TSharedPtr<FDeferredToonOutlineHistory> DeferredToonOutlineHistory;
     TSharedPtr<struct FDeferredToonFarBandHistory> DeferredToonFarBandHistory;
     TSharedPtr<struct FToonBarHistory> ToonBarHistory;

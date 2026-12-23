@@ -98,6 +98,14 @@ steps = [
     ('cull-representative', hide_a, 'b', 'keep', 'keep', 1, 12),
     ('restore-visible', show_a, 'a', 'keep', 'keep', 1, 12),
     ('palette-edit', lambda: edit('reflection_dark_color', unreal.LinearColor(.2,.1,.3,1)), 'a', 'keep', 'keep', 1, 12),
+    # Both assets have the same AO and reflection inputs until the edits below.
+    # Changing the entire set of requesting styles must preserve both effects.
+    ('compatible-style', other_style, 'a', 'keep', 'keep', 1, 12),
+    ('compatible-style-return', original_style, 'a', 'keep', 'keep', 1, 12),
+    ('ao-unshared', lambda: cmd('r.Toon.DeferredVolumes.ShareAO 0'), 'a', 'reset', 'keep', 1, 12),
+    ('ao-shared', lambda: cmd('r.Toon.DeferredVolumes.ShareAO 1'), 'a', 'reset', 'keep', 1, 12),
+    ('reflection-unshared', lambda: cmd('r.Toon.DeferredVolumes.ShareReflectionState 0'), 'a', 'keep', 'reset', 1, 12),
+    ('reflection-shared', lambda: cmd('r.Toon.DeferredVolumes.ShareReflectionState 1'), 'a', 'keep', 'reset', 1, 12),
     ('ao-threshold', lambda: edit('indirect_occlusion_threshold', .7), 'a', 'reset', 'keep', 1, 12),
     ('reflection-radius', lambda: edit('reflection_detail_radius', 3.), 'a', 'keep', 'reset', 1, 12),
     ('new-style', other_style, 'a', 'reset', 'reset', 1, 12),
@@ -112,7 +120,8 @@ steps = [
     ('legacy-remaining', disable_a, 'b', 'keep', 'keep', 0, 12),
 ]
 if lumen:
-    steps[15:15] = [
+    before_disabled = next(i for i, step in enumerate(steps) if step[0] == 'disabled')
+    steps[before_disabled:before_disabled] = [
         ('ao-source-off', lambda: cmd('r.Lumen.ScreenProbeGather.ShortRangeAO 0'), 'a', 'reset', 'keep', 1, 16),
         ('ao-source-on', lambda: cmd('r.Lumen.ScreenProbeGather.ShortRangeAO 1'), 'a', 'reset', 'keep', 1, 24),
     ]
