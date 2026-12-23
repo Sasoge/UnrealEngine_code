@@ -34,6 +34,12 @@ float4 AOComputeRect;
 float4 AOHistoryValidRect;
 float AOHysteresis;
 
+// Low nine bits encode the same-surface neighborhood in row-major order.
+// The grow step can cross a tile edge without repeating any plane tests.
+static const uint ContactEnter = 1u << 9;
+static const uint ContactKeep = 1u << 10;
+static const uint ContactCore = 1u << 11;
+
 bool Inside(float2 UV)
 {
     return all(UV >= Input_UVViewportBilinearMin) && all(UV <= Input_UVViewportBilinearMax);
@@ -70,6 +76,76 @@ float SurfaceWeight(float2 UV, float3 P, float4 Geometry)
     if (PlaneError > Tolerance) { return 0; }
     return pow(Agreement, 8.0f);
 }
+#if COMPUTESHADER
+RWTexture2D<uint> AOContactOutput;
+groupshared uint ContactTileActive;
+groupshared float ContactVisibility[100];
+
+[numthreads(8,8,1)]
+void ClassifyContactCS(uint3 DispatchID : SV_DispatchThreadID, uint3 GroupID : SV_GroupID, uint Lane : SV_GroupIndex)
+{
+    const int2 Pixel = int2(AOComputeRect.xy) + int2(DispatchID.xy);
+    const bool InRect = all(Pixel < int2(AOComputeRect.zw));
+    const float T = saturate(AOThreshold);
+    const float Leave = saturate(T + AOHysteresis);
+    // Scale the evidence ramp for low thresholds so full occlusion can still form a core.
+    const float EvidenceScale = 3.f / max(T, 1e-6f);
+    const float V = AOMomentsTexture.Load(int3(min(Pixel, int2(Input_ViewportMax)-1), 0)).r;
+    const bool Candidate = InRect && V < min(1.f, Leave + 0.10f);
+    if (Lane == 0) { ContactTileActive = 0; }
+    GroupMemoryBarrierWithGroupSync();
+    if (Candidate) { InterlockedOr(ContactTileActive, 1u); }
+    GroupMemoryBarrierWithGroupSync();
+    // No return before the last group barrier, including in partial tiles.
+    if (ContactTileActive != 0)
+    {
+        const int2 Origin = int2(AOComputeRect.xy) + int2(GroupID.xy) * 8 - 1;
+        [unroll] for (uint Part = 0; Part < 2; ++Part)
+        {
+            const uint I = Lane + Part * 64;
+            if (I >= 100) { continue; }
+            const int2 Tap = Origin + int2(I % 10, I / 10);
+            ContactVisibility[I] = AOMomentsTexture.Load(int3(clamp(Tap, int2(Input_ViewportMin), int2(Input_ViewportMax)-1), 0)).r;
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (!InRect) { return; }
+    uint Flags = 0;
+    [branch] if (Candidate)
+    {
+        const float2 UV = (float2(Pixel) + 0.5f) * Input_ExtentInverse;
+        const float4 G = AOGeometryTexture.Load(int3(Pixel,0));
+        const float3 P = Position(UV);
+        uint Same = 0, Dark = 0, Held = 0;
+        float Sum = 0, Core = 0;
+        const uint Base = (DispatchID.y % 8) * 10 + DispatchID.x % 8;
+        [unroll] for (uint I = 0; I < 9; ++I)
+        {
+            const uint X = I % 3, Y = I / 3;
+            const float2 TapUV = UV + (float2(X,Y)-1) * Input_ExtentInverse;
+            if (SurfaceWeight(TapUV, P, G) <= 0) { continue; }
+            Flags |= 1u << I;
+            ++Same;
+            const float NV = ContactVisibility[Base + Y * 10 + X];
+            Dark += NV < T ? 1u : 0u;
+            Held += NV < Leave ? 1u : 0u;
+            Sum += NV;
+            Core += saturate(0.25f + (T - NV) * EvidenceScale);
+        }
+        const uint Required = AOMinDarkSupport == 0 ? 0 : max(AOMinDarkSupport, (Same + 1) / 2);
+        const float InvCount = rcp(max(1u, Same));
+        const float Mean = Same != 0 ? Sum * InvCount : V;
+        const float Local = lerp(Mean, V, 0.25f);
+        if (Local < T && Dark >= Required) { Flags |= ContactEnter; }
+        if (Local < Leave && Held >= Required) { Flags |= ContactKeep; }
+        // At a wall/floor junction the last row often has only six valid taps.
+        // Test the fraction of valid evidence, keeping a minimum footprint.
+        const float Strong = max(5.f, Same * (7.f / 9.f));
+        if (Same >= 6 && V < T && Core >= Strong) { Flags |= ContactCore; }
+    }
+    AOContactOutput[Pixel] = Flags;
+}
+#else
 float FilteredVisibility(float2 UV)
 {
     const float4 M = AOMomentsTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
@@ -174,20 +250,35 @@ bool PreviousMask(float2 UV, float DeviceZ, float4 G, out float Mask, out float2
             Reason = max(Reason, 6);
             if (abs(dot(Expected, OldG.xyz) - Old.g) > Tolerance) { continue; }
             const float3 OldVisibility = AOHistoryVisibilityTexture.SampleLevel(GlobalPointClampedSampler, TapUV, 0).rgb;
+#if AO_FILTER_STAGE == 7
+            Sum.x += Weight * Old.r;
+#else
             Sum += Weight * OldVisibility.rg;
+#endif
             Confidence += Weight;
-            // Keep a discrete previous state from the strongest valid tap.
+            // Counts must come from one tap even when neighbors vote on the bit.
             if (Weight > BestWeight)
             {
                 Mask = Old.r;
+#if AO_FILTER_STAGE == 7
+                DarkFrames = OldVisibility.r;
+#else
                 DarkFrames = OldVisibility.b;
+#endif
                 BestWeight = Weight;
             }
         }
     }
     // A tiny valid corner cannot support a persistent history on its own.
     if (Confidence < 0.1f) { if (BestWeight >= 0) { Reason = 8; } return false; }
+#if AO_FILTER_STAGE == 7
+    // Vote on the previous bit, but keep the strongest validated tap's run
+    // length. Requiring agreement between them restarts stable edge runs
+    // whenever the jitter shifts the strongest tap across a contact edge.
+    Mask = step(0.5f * Confidence, Sum.x);
+#else
     VisibilityAge = Sum / Confidence;
+#endif
     Reason = 1;
     return true;
 }
@@ -217,9 +308,26 @@ float OpeningMask(float2 UV, float4 G, bool bErode)
     return bErode ? (SupportCount < 4 ? 1 : Mask) : max(Mask, OriginalMask);
 }
 
+#if AO_FILTER_STAGE == 7
+Texture2D<uint> AOContactTexture;
+
+bool HasContactCore(int2 Pixel, uint Flags)
+{
+    if (bAOCleanup == 0 || (Flags & ContactCore) != 0) { return true; }
+    uint Neighbors = 0;
+    [unroll] for (uint I = 0; I < 9; ++I)
+    {
+        if (I == 4 || (Flags & (1u << I)) == 0) { continue; }
+        const int2 Tap = Pixel + int2(I % 3, I / 3) - 1;
+        Neighbors |= AOContactTexture.Load(int3(Tap,0));
+    }
+    return (Neighbors & ContactCore) != 0;
+}
+#endif
+
 void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition : SV_POSITION,
     out float4 OutColor : SV_Target0
-#if AO_FILTER_STAGE == 0 || AO_FILTER_STAGE == 5 || AO_FILTER_STAGE == 6
+#if AO_FILTER_STAGE == 0 || AO_FILTER_STAGE >= 5
     , out float4 OutMoments : SV_Target1
 #endif
 #if AO_FILTER_STAGE == 6
@@ -235,7 +343,7 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
         // Geometry remains full-view; source=0 prevents cropped state reuse.
 #if AO_FILTER_STAGE == 1 || AO_FILTER_STAGE == 6
         OutColor = float4(1,1,0,0);
-#elif AO_FILTER_STAGE == 5
+#elif AO_FILTER_STAGE == 5 || AO_FILTER_STAGE == 7
         OutColor = float4(1,0,2,0);
 #else
         OutColor = 1;
@@ -243,6 +351,8 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
 #if AO_FILTER_STAGE == 6
         OutMoments = float4(-2,1,0,0);
         OutHardMask = 1;
+#elif AO_FILTER_STAGE == 7
+        OutMoments = 0;
 #elif AO_FILTER_STAGE == 5
         OutMoments = float4(1,1,0,0);
 #endif
@@ -330,6 +440,36 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
     OutMoments = float4(HistoryCode, Age, 0, 0);
 #elif AO_FILTER_STAGE == 2
     OutColor = HardMask(UV).xxxx;
+#elif AO_FILTER_STAGE == 7
+    const int2 Pixel = int2(SvPosition.xy);
+    const uint Flags = AOContactTexture.Load(int3(Pixel,0));
+    const float4 G = AOGeometryTexture.Load(int3(Pixel,0));
+    float Mask = 1, DarkFrames = 0, Reason = 2;
+    [branch] if ((Flags & ContactKeep) != 0 && G.a != 0)
+    {
+        const bool Temporal = AOHysteresis > 0;
+        float OldMask = 1, OldFrames = 0, Confidence;
+        float2 Unused;
+        bool Accepted = false;
+        if (Temporal)
+        {
+            const float Z = SceneTexturesStruct.SceneDepthTexture.Load(int3(Pixel,0)).r;
+            Accepted = PreviousMask(UV, Z, G, OldMask, Unused, Confidence, Reason, OldFrames);
+        }
+        const bool WasDark = Accepted && OldMask < 0.5f;
+        const bool Enter = (Flags & ContactEnter) != 0 && (!Accepted || AODarkConfirmationFrames != 1 ||
+            AOMomentsTexture.Load(int3(Pixel,0)).r < saturate(AOThreshold - AOHysteresis));
+        // A validated dark surface still needs current-frame support at the
+        // leave threshold. Requiring a new core each frame makes its rim blink.
+        if (WasDark || (Enter && HasContactCore(Pixel, Flags)))
+        {
+            const float Required = Temporal ? float(AODarkConfirmationFrames) : 1;
+            DarkFrames = WasDark ? Required : min(Required, (Accepted ? OldFrames : 0) + 1);
+            Mask = DarkFrames >= Required ? 0 : 1;
+        }
+    }
+    OutColor = float4(Mask, G.a != 0 ? dot(Position(UV), G.xyz) : 0, Reason, G.a);
+    OutMoments = float4(DarkFrames, 0, 0, 0);
 #elif AO_FILTER_STAGE == 5
     const float4 G = AOGeometryTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
     const float4 M = AOMomentsTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
@@ -375,3 +515,4 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
     OutColor = OpeningMask(UV, G, AO_FILTER_STAGE == 3).xxxx;
 #endif
 }
+#endif // COMPUTESHADER

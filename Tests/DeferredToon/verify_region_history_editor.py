@@ -70,6 +70,8 @@ def initial():
         'r.Toon.DeferredVolumes.AOHysteresis .05',
         'log LogDeferredToonHistory Verbose',
     ]: cmd(t)
+    if lumen:
+        cmd('r.Toon.DeferredVolumes.AOContact 0')
 
 def disable_a(): a.set_enabled(False)
 def restore_a(): a.set_enabled(True)
@@ -120,10 +122,20 @@ steps = [
     ('legacy-remaining', disable_a, 'b', 'keep', 'keep', 0, 12),
 ]
 if lumen:
+    def filter_settings(radius, weight):
+        cmd(f'r.Toon.DeferredVolumes.AOFilterRadius {radius}')
+        cmd(f'r.Toon.DeferredVolumes.AOTemporalWeight {weight}')
+
     before_disabled = next(i for i, step in enumerate(steps) if step[0] == 'disabled')
     steps[before_disabled:before_disabled] = [
         ('ao-source-off', lambda: cmd('r.Lumen.ScreenProbeGather.ShortRangeAO 0'), 'a', 'reset', 'keep', 1, 16),
         ('ao-source-on', lambda: cmd('r.Lumen.ScreenProbeGather.ShortRangeAO 1'), 'a', 'reset', 'keep', 1, 24),
+        # A live switch changes the history format. Filter-only settings must
+        # leave the fixed contact kernel and its discrete history untouched.
+        ('ao-contact-on', lambda: cmd('r.Toon.DeferredVolumes.AOContact 1'), 'a', 'reset', 'keep', 1, 12),
+        ('ao-contact-controls', lambda: filter_settings(5, .3), 'a', 'keep', 'keep', 1, 12),
+        ('ao-contact-off', lambda: cmd('r.Toon.DeferredVolumes.AOContact 0'), 'a', 'reset', 'keep', 1, 12),
+        ('ao-filter-restore', lambda: filter_settings(3, .85), 'a', 'reset', 'keep', 1, 12),
     ]
 
 def tick(dt):
