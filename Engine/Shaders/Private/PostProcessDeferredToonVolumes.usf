@@ -48,6 +48,7 @@ Texture2D SkyDiffuseBeforeAOTexture;
 // [DeferredToon] Raw short-range visibility is dimensionless; RGB is pre-exposed.
 Texture2D LumenDiffuseBeforeShortAOTexture;
 Texture2D AOGeometryTexture;
+float3 ToonSSAOParams; // Mode, visibility threshold, diffuse attenuation. Shared across a batch.
 // [DeferredToon] Semantic bindings are packed in fixed-size arrays.  The
 // registry can add providers without changing this shader's parameter layout.
 // [DeferredToon] Keep the HLSL declaration explicitly packed as four float4
@@ -616,7 +617,7 @@ struct FDeferredToonOcclusion
 {
     float3 BeforeAO;
     float Visibility; // Raw provider value remains available to diagnostics and semantic inputs.
-    float HardVisibility; // Shared spatial filter and per-volume binary cleanup.
+    float HardVisibility; // Provider mask or native SSAO band.
     uint Source; // 0 unavailable, 1 Lumen short AO, 2 dynamic sky combined AO.
 };
 FDeferredToonOcclusion ResolveDeferredToonOcclusion(float4 Sky, float4 Lumen, bool bValidIndirect)
@@ -684,6 +685,10 @@ float3 ResolveDeferredToonIndirectForGrading(float3 IndirectRGB, float3 Extracte
 // Missing/disabled providers are neutral; specular and emission are composed later.
 float ResolveDeferredToonFinalAO(FDeferredToonOcclusion Occlusion)
 {
+    if (ToonSSAOParams.x > 0)
+    {
+        return lerp(1.0f, Occlusion.HardVisibility, ToonSSAOParams.z);
+    }
     if (bHardIndirectOcclusion == 0u)
     {
         return 1.0f;
@@ -978,8 +983,28 @@ void ComposeDeferredToonStyleLayers(
 #define TOON_SAMPLE_ReflectionFilteredColorTexture(UV) SampleVolumeReflectionFilteredColorTexture(UV, 0)
 #include "DeferredToonReflectionStyle.ush"
 
+// Evaluate once per near pixel, before the unrolled SM6 volume loop. At a
+// two-thirds texel offset the linear weights are 1/3 and 2/3. Averaging the
+// four quadrants gives 1/9 per texel, including replicated viewport borders.
+float ToonSSAOVisibility(float2 UV)
+{
+    [branch] if (ToonSSAOParams.x < 2)
+    {
+        return SceneTexturesStruct.ScreenSpaceAOTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
+    }
+    float Sum = 0;
+    [unroll] for (int i = 0; i < 4; ++i)
+    {
+        const float2 Offset = float2((i & 1) ? 1 : -1, (i & 2) ? 1 : -1) * (2.0f / 3.0f) * Input_ExtentInverse;
+        const float2 Tap = clamp(UV + Offset, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax);
+        Sum += SceneTexturesStruct.ScreenSpaceAOTexture.SampleLevel(GlobalBilinearClampedSampler, Tap, 0).r;
+    }
+    return Sum * 0.25f;
+}
+
 struct FToonPixelInputs
 {
+    float SSAOBand;
 #if TOON_STRUCTURE_LIGHTING
     FToonStructureResult Structure;
 #endif
@@ -1162,6 +1187,7 @@ void EvaluateToonVolume(
     const bool bValidLumenShortAO = bValidIndirect && bLumenShortAOAvailable != 0u && LumenBeforeShortAO.a >= 0.0f; // [DeferredToon]
     FDeferredToonOcclusion Occlusion = ResolveDeferredToonOcclusion(SkyBeforeAO, LumenBeforeShortAO, bValidIndirect); // [DeferredToon]
     if (FarRegion) { Occlusion.HardVisibility = 1.0f; }
+    else if (ToonSSAOParams.x > 0) { Occlusion.HardVisibility = Cached.SSAOBand; }
     else if (bFilteredAOAvailable != 0u && Occlusion.Source != 0u)
     {
         Occlusion.HardVisibility = SampleVolumeAOMaskTexture(UV, 0).r;
@@ -1410,7 +1436,7 @@ void EvaluateToonVolume(
     // [DeferredToon] Separate raw lighting, visibility and availability diagnostics.
     else if (DebugView == 38)
     {
-        float3 Display = DeferredToonAOBand(Occlusion).xxx;
+        float3 Display = (ToonSSAOParams.x > 0 ? Occlusion.HardVisibility : DeferredToonAOBand(Occlusion)).xxx;
         if (bFilteredAOAvailable != 0u && AOFilterDebug != 0u)
         {
             const float4 M = SampleVolumeAOMomentsTexture(UV, 0);
@@ -1774,8 +1800,9 @@ void EvaluateToonVolume(
             // Negative is unavailable; zero is a valid unlit/unoccluded band endpoint.
             const bool Grade = ValidSurface && OutputMode == 4u;
             const float AOStrength = Occlusion.Source == 1u ? LumenShortRangeAOStrength : SkyOcclusionStrength;
-            const bool AOActive = !FarRegion && bHardIndirectOcclusion != 0u && AOStrength > 0.0f && Occlusion.Source != 0u
+            const bool ProviderAO = bHardIndirectOcclusion != 0u && AOStrength > 0.0f && Occlusion.Source != 0u
                 && ((Occlusion.Source == 1u && bOverrideLumenShortRangeAO != 0u) || (Occlusion.Source == 2u && bOverrideSkyOcclusion != 0u));
+            const bool AOActive = !FarRegion && (ToonSSAOParams.x > 0 || ProviderAO);
             // Keep R discrete. Material AO in G is exactly -1, 0 or 1; its
             // fraction can carry the specular crossing without another target.
             float MaterialAORegion = Grade && !Simplified && bValidMaterialAO && MaterialOcclusionMode == 2u && MaterialOcclusionStrength > 0.0f ? MaterialAOMask : -1.0f;
@@ -1888,8 +1915,14 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, FStereoVSOutput Ste
     Cached.Effective = EffectiveLightBufferTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
     Cached.Emissive = EmissiveTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
     Cached.MaterialHighlight = SceneTexturesStruct.GBufferDTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    Cached.SSAOBand = 1.0f;
     [branch] if (NeedsNear)
     {
+        [branch] if (ToonSSAOParams.x > 0 && Surface.ShadingModelID != SHADINGMODELID_UNLIT
+            && Surface.ShadingModelID != SHADINGMODELID_SINGLELAYERWATER)
+        {
+            Cached.SSAOBand = step(ToonSSAOParams.y, ToonSSAOVisibility(UV));
+        }
         Cached.Indirect = IndirectDiffuseTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
         Cached.Environment = IndirectSpecularTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
         Cached.Sky = SkyDiffuseBeforeAOTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);

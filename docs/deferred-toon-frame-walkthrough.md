@@ -4,13 +4,17 @@
 
 ## 1. 先看一帧的依赖关系
 
+无 Lumen 的 `Level_Day_Kogecha` 还可在盒体合成时直接读取原生 SSAO，开关、实际耗时和复现方式见第 4.4 节。第 4 节其他小节中的多阶段滤波成本不计入这条路径。
+
 ```mermaid
 flowchart TD
     V["相机、场景代理、盒体和距离配置"] --> B["深度、速度、GBuffer、材质标记"]
     B --> L["原生光照、阴影、Lumen GI 和反射"]
     B --> R["区域筛选 → 像素归属、权重、距离档"]
     L --> S["原生 HDR SceneColor 和分量纹理"]
-    S --> A["实时 AO 空间滤波、二分与确认"]
+    S --> A["原有硬 AO 空间滤波、二分与确认"]
+    B --> N["UE 原生 SSAO"]
+    N -. 无 Lumen 时可选，盒体内分档 .-> C
     S --> F["倒影过滤与分档稳定"]
     H["上一帧各自的有效历史"] --> A
     H --> F
@@ -780,7 +784,7 @@ GBuffer 版本在两盒体的 `Level_Day` 以 `e1b5a34` 为对照。街道机位
 
 ## 4. 实时 AO 如何得到稳定黑块
 
-默认的连续可见度滤波见 4.1，区域历史共享见 4.2。使用 Lumen 短程 AO 时，可按 4.3 单独试用局部暗块提取。两条路径向盒体提供相同语义的二分遮罩，沿用原来的配色和描边。
+默认的连续可见度滤波见 4.1，区域历史共享见 4.2。使用 Lumen 短程 AO 时，可按 4.3 单独试用局部暗块提取。关闭 Lumen GI 后可按 4.4 直接从原生屏幕空间 AO 分档，跳过整条独立 AO 滤波及确认链。
 
 上一帧留下连续可见度、历史年龄、二分遮罩、连续暗帧计数和几何验证数据。在 `e718a1e` 的道路镜基线中，11 个盒体中一个阈值是 0.6，其余十个为 0.7。GPU 实际执行 **3 个公共阶段 + 2 组 × 5 个阶段 = 13 次**。下表耗时按同名阶段在一帧内求和，再取六帧中位数。当前流程和两盒体复测见第 4.1 节。
 
@@ -883,6 +887,45 @@ AO 按盒体投影范围的并集和滤波、历史保护边缘限制部分工�
 慢转每张偏航变化 0.25°，共 12 张。用纯旋转相机投影双向检查暗像素，排除出界后，在目标位置及其一像素邻域内找不到暗像素的比例从 0.08% 升至 0.11%。两版切镜头当帧的历史接受预览均未检出亮像素。实验版在门楣、箱体等窄缝保留了更多小暗块，静止时变化也更多，暂保留为可选项。
 
 **回归**　Win64 Development 编译通过，`AOViewportCoverage`、`RegionHistoryIdentity`、`RegionPlan` 通过。使用 [区域历史测试](../Tests/DeferredToon/verify_region_history_editor.py) 和 [日志检查](../Tests/DeferredToon/check_region_history_log.py)，SM6 Lumen 通过 32 个阶段，包括实时切换与仅改默认滤波参数，SM5 SkyLight 回退通过 26 个阶段。历史测试检查 CPU 的接收与重置。关卡启动日志仍有基线已出现的两条 `Condition failed` 和 Chaos 质量检查提示，采集完成。
+
+### 4.4 无 Lumen 时的原生 SSAO 分档（2026-12-24）
+
+在 `Level_Day_Kogecha` 使用动态 GI None、SSR 和原生实时 AO。启用以下控制台开关对当前视图的盒体进行统一试验，原有盒体配置和共享风格资产保持不变。
+
+| 命令 | 作用 |
+|---|---|
+| `r.Toon.SSAO 0` | 默认，使用盒体原本的 AO 设置。关卡仍在计算原生 SSAO |
+| `r.Toon.SSAO 1` | 读取当前像素的原生可见度，直接二分 |
+| `r.Toon.SSAO 2` | 对原生可见度取 3×3 均值后再二分 |
+| `r.Toon.SSAO.Threshold 0.70` | 可见度低于阈值的像素为暗档。阈值越高，暗区越大 |
+| `r.Toon.SSAO.Strength 0.35` | 暗档保留 65% 的分档漫反射。设为 0 恢复原路径 |
+| `r.Toon.DeferredVolumes.DebugView 55` / `51` / `0` | 盒体调试设为跟随控制台时，分别查看原生 SSAO、暗档遮罩和合成画面。遮罩的黑色表示遮蔽 |
+
+**采样与合成。** `AddDeferredToonVolumePass` 仅在非 Lumen GI、原生强度大于零、SceneTextures 确实生产并绑定了 ScreenSpaceAO 时启用。白色占位纹理和缺失资源回到盒体原路径。开启时跳过旧 AO 覆盖范围计算、空间滤波、历史重投影及确认。无需新 RT、历史或额外全屏 Pass。
+
+`PostProcessDeferredToonVolumes.usf` 的 `MainPS` 在近景输入分支、批次内的盒体循环之前计算一次亮暗档。均值版沿每个轴取正负 2/3 纹素的偏移，四次双线性采样平均后，中心、四邻与四角各占 1/9。采样限制在当前视口的有效像素中心范围内。Unlit 和单层水保持中性，区域远档不叠加接触暗块，近景贡献沿原有层级权重淡出。
+
+有有效天空光分离数据时，恢复遮蔽前的间接漫反射再调色，以免重复衰减。最后在直接光调色模式下，暗档乘到已调色的直接和间接漫反射之和。即使间接漫反射强度为零，直接漫反射也能显示接触阴影。材质 AO 保持独立。新增衰减不作用于高光、环境反射和自发光。实时 AO 描边沿用已有来源开关，测试关卡中关闭。没有新增独立配色或 AO 专用时间历史。
+
+**GPU 对照。** RTX 4060 Laptop、Win64 Development、D3D12 SM6 离屏 PIE，1585×831 内部渲染，2564×1344 输出，TSR 历史 100%。商店、沿街和俯视各取三个轮次，第二次独立启动反转测试顺序。每段 190 帧，取下标 80 到 179 的 100 帧，共 54 段、5,400 帧。每帧有一次 `DeferredToonVolumes` 主合成、原生 SSAO 和 SSR，未执行旧 Toon AO 阶段或反射稳定化。
+
+| 模式 | 原生 SSAO 中位 ms | 盒体合成中位 ms | 合成配对增量 ms | GPU 整帧中位 ms | GPU 整帧 P95 ms | 平均 FPS |
+|---|---:|---:|---:|---:|---:|---:|
+| 0 关 | 0.300 | 1.636 | 基线 | 14.842 | 17.295 | 66.15 |
+| 1 直接二分 | 0.300 | 1.681 | +0.036 | 14.905 | 17.489 | 65.81 |
+| 2 均值后二分 | 0.300 | 1.687 | +0.039 | 14.934 | 17.776 | 64.90 |
+
+每种模式有 1,800 帧。合成配对增量按同一进程、机位及轮次的合成中位数减去对照，再取 18 组差值的中位数。三组均使用同一版着色器，测得的是开关增量。整帧和编辑器帧率还受其他阶段影响，首轮沿街均值模式有一段长帧，计入上表。两种采样的成本差小于机位间波动。
+
+**回归。** 在独立进程用 [采集脚本](../Tests/DeferredToon/verify_ssao_bands_editor.py) 和 [图像检查](../Tests/DeferredToon/check_ssao_bands.py) 复查水管墙脚、店铺门框，测试零强度、无原生 AO 和禁用批处理。以调试图 51 灰度低于 128 为暗区，统计不超过四个显示像素的八连通暗块。均值版把水管机位的小暗块从 802 降至 89，暗区占比从 5.88% 变为 5.82%。门框从 816 降至 145，暗区从 4.53% 变为 4.14%。这是固定机位的空间统计，移动时仍需留意阈值处闪动、细线损失和深度边界串色。
+
+```powershell
+$project = (Resolve-Path Project/test/test.uproject).Path
+$script = (Resolve-Path Tests/DeferredToon/verify_ssao_bands_editor.py).Path
+& Engine/Binaries/Win64/UnrealEditor-Cmd.exe $project /Game/CartoonStreet/Levels/Level_Day_Kogecha "-ExecutePythonScript=$script" -d3d12 -sm6 -RenderOffscreen -ResX=2564 -ResY=1344 -ForceRes -unattended -NoSound -NoAutoSave -NoScreenMessages
+$frames = Get-ChildItem Project/test/Saved/Automation/ToonSSAOBands -Directory | Sort-Object Name -Descending | Select-Object -First 1
+python Tests/DeferredToon/check_ssao_bands.py $frames.FullName
+```
 
 ## 5. 圆镜、水面与最终颜色
 

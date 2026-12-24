@@ -40,6 +40,12 @@ namespace
         TEXT("Restrict AO filtering to the union of AO volume screen bounds with filter/history guards. Fullscreen diagnostics and uncertain projections retain full coverage. 0 is the fullscreen reference."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonShareAO(TEXT("r.Toon.DeferredVolumes.ShareAO"), 1,
         TEXT("Share hard AO and per-view region history by threshold. 0 keeps separate evaluation per style or overlay."), ECVF_RenderThreadSafe);
+    TAutoConsoleVariable<int32> CVarToonSSAO(TEXT("r.Toon.SSAO"), 0,
+        TEXT("Non-Lumen diffuse AO override: 0 authored AO, 1 threshold native SSAO, 2 threshold its 3x3 mean. DebugView 55 input / 51 band."), ECVF_RenderThreadSafe);
+    TAutoConsoleVariable<float> CVarToonSSAOThreshold(TEXT("r.Toon.SSAO.Threshold"), 0.70f,
+        TEXT("Native visibility below this value enters the dark band (0-1)."), ECVF_RenderThreadSafe);
+    TAutoConsoleVariable<float> CVarToonSSAOStrength(TEXT("r.Toon.SSAO.Strength"), 0.35f,
+        TEXT("Dark band diffuse attenuation (0-1). Zero returns to authored AO."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonAOContact(TEXT("r.Toon.DeferredVolumes.AOContact"), 0,
         TEXT("Experimental Lumen hard AO: 1 extracts 3x3 dark cores and reprojects only discrete decisions. 0 uses separable filtering and continuous history. AOFilterRadius=0 bypasses both."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonCullVolumes(TEXT("r.Toon.DeferredVolumes.CullVolumes"), 1,
@@ -177,6 +183,8 @@ namespace
         FRDGTextureRef Moments = nullptr;
         DeferredToonAOViewport::FWorkRects WorkRects;
         bool bContact = false;
+        // Resolved once per view. Identical for all draws and packed volume slots.
+        FVector3f SSAOParams = FVector3f::ZeroVector;
     };
 
     static FRDGTextureRef ClassifyAOContact(FRDGBuilder& GraphBuilder, const FViewInfo& View,
@@ -589,6 +597,7 @@ namespace
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, AOGeometryTexture)
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, AOMaskTexture)
             SHADER_PARAMETER(uint32, bFilteredAOAvailable)
+            SHADER_PARAMETER(FVector3f, ToonSSAOParams)
             SHADER_PARAMETER(uint32, AOFilterDebug)
             SHADER_PARAMETER(uint32, bUnifiedIndirectOcclusion) // [DeferredToon]
 			SHADER_PARAMETER(float, ShadowTextureWeight)
@@ -822,17 +831,21 @@ namespace
         const FRDGTextureRef SkySplitTexture = View.GetSceneTextures().ToonSkyDiffuseBeforeAO;
         PassParameters->bSkyOcclusionAvailable = SkySplitTexture && HasBeenProduced(SkySplitTexture) ? 1u : 0u;
         PassParameters->SkyDiffuseBeforeAOTexture = PassParameters->bSkyOcclusionAvailable ? SkySplitTexture : GSystemTextures.GetBlackDummy(GraphBuilder);
-        PassParameters->bOverrideSkyOcclusion = Volume.bOverrideSkyOcclusion ? 1u : 0u;
+        // Recover the pre-occlusion sky diffuse through the existing hard AO path.
+        // The mask itself comes from ScreenSpaceAO, even with zero indirect intensity.
+        PassParameters->ToonSSAOParams = SharedAO.SSAOParams;
+        const bool bUseSSAO = SharedAO.SSAOParams.X > 0.f;
+        PassParameters->bOverrideSkyOcclusion = (bUseSSAO || Volume.bOverrideSkyOcclusion) ? 1u : 0u;
         PassParameters->SkyOcclusionStrength = Volume.SkyOcclusionStrength;
         PassParameters->SkyOcclusionColor = FVector4f(Volume.SkyOcclusionColor.R, Volume.SkyOcclusionColor.G, Volume.SkyOcclusionColor.B, 1);
-        PassParameters->SkyOcclusionColorReplaceWeight = Volume.SkyOcclusionColorReplaceWeight;
+        PassParameters->SkyOcclusionColorReplaceWeight = bUseSSAO ? 0.f : Volume.SkyOcclusionColorReplaceWeight;
         // [DeferredToon] Both resource presence and pixel alpha are required.
         const FRDGTextureRef LumenSplitTexture = View.GetSceneTextures().ToonLumenDiffuseBeforeShortAO;
         PassParameters->bLumenShortAOAvailable = LumenSplitTexture && HasBeenProduced(LumenSplitTexture) ? 1u : 0u;
         PassParameters->LumenDiffuseBeforeShortAOTexture = PassParameters->bLumenShortAOAvailable ? LumenSplitTexture : GSystemTextures.GetBlackDummy(GraphBuilder);
         PassParameters->bOverrideLumenShortRangeAO = Volume.bOverrideLumenShortRangeAO ? 1u : 0u;
         PassParameters->LumenShortRangeAOStrength = Volume.LumenShortRangeAOStrength;
-        PassParameters->bHardIndirectOcclusion = Volume.bHardIndirectOcclusion ? 1u : 0u;
+        PassParameters->bHardIndirectOcclusion = (bUseSSAO || Volume.bHardIndirectOcclusion) ? 1u : 0u;
         PassParameters->IndirectOcclusionThreshold = Volume.IndirectOcclusionThreshold;
         FRDGTextureRef HardMask = nullptr;
         FDeferredToonAOTextures VolumeAO = SharedAO;
@@ -845,7 +858,7 @@ namespace
         PassParameters->AOMomentsTexture = VolumeAO.Moments ? VolumeAO.Moments : GSystemTextures.GetBlackDummy(GraphBuilder);
         PassParameters->AOGeometryTexture = SharedAO.Geometry ? SharedAO.Geometry : GSystemTextures.GetBlackDummy(GraphBuilder);
         PassParameters->AOFilterDebug = Preview.bActive ? Preview.AOFilterMode : FMath::Clamp(CVarDeferredToonAOFilterDebug.GetValueOnRenderThread(), 0, 5);
-        PassParameters->bUnifiedIndirectOcclusion = Volume.bUnifiedIndirectOcclusion ? 1u : 0u; // [DeferredToon]
+        PassParameters->bUnifiedIndirectOcclusion = (bUseSSAO || Volume.bUnifiedIndirectOcclusion) ? 1u : 0u; // [DeferredToon]
 		PassParameters->ShadowTextureWeight = Volume.ShadowTextureWeight;
 		PassParameters->ShadowTextureTiling = FVector2f(Volume.ShadowTextureTiling);
 		PassParameters->ShadowTextureOffset = FVector2f(Volume.ShadowTextureOffset);
@@ -1146,8 +1159,22 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
             return FScreenPassTextureSlice::CreateFromScreenPassTexture(GraphBuilder, FScreenPassTexture(FarImage.Color, OriginalSceneColor.ViewRect));
         }
     }
+    FDeferredToonAOTextures SharedAO;
+    const int32 SSAOMode = FMath::Clamp(CVarToonSSAO.GetValueOnRenderThread(), 0, 2);
+    const float SSAOStrength = FMath::Clamp(CVarToonSSAOStrength.GetValueOnRenderThread(), 0.f, 1.f);
+    const FRDGTextureRef NativeAO = View.GetSceneTextures().ScreenSpaceAO;
+    // The scene uniform buffer can contain a white fallback even when an AO
+    // allocation exists. Do not replace authored AO without an actual producer.
+    const bool bUseSSAO = SSAOMode != 0 && SSAOStrength > 0.f
+        && View.FinalPostProcessSettings.DynamicGlobalIlluminationMethod != EDynamicGlobalIlluminationMethod::Lumen
+        && View.FinalPostProcessSettings.AmbientOcclusionIntensity > 0.f
+        && NativeAO && HasBeenProduced(NativeAO) && Inputs.SceneTextures->GetContents()->ScreenSpaceAOTexture == NativeAO;
+    if (bUseSSAO)
+    {
+        SharedAO.SSAOParams = FVector3f(float(SSAOMode), FMath::Clamp(CVarToonSSAOThreshold.GetValueOnRenderThread(), 0.f, 1.f), SSAOStrength);
+    }
     FIntRect AOCoverage = OriginalSceneColor.ViewRect;
-    if (bAllowRegions && CVarToonAORegionCull.GetValueOnRenderThread() != 0)
+    if (!bUseSSAO && bAllowRegions && CVarToonAORegionCull.GetValueOnRenderThread() != 0)
     {
         FIntRect Union(OriginalSceneColor.ViewRect.Max, OriginalSceneColor.ViewRect.Min);
         bool bAny = false;
@@ -1166,9 +1193,8 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
         }
         if (bAny) { AOCoverage = Union; }
     }
-    // Shared continuous filtering is independent of a box's threshold/palette.
-    FDeferredToonAOTextures SharedAO;
-    for (int32 Index = 0; Index < Volumes.Num(); ++Index)
+    // Inline SSAO needs neither the provider filter nor its per-volume history.
+    for (int32 Index = 0; !bUseSSAO && Index < Volumes.Num(); ++Index)
     {
         const auto* Volume = Volumes[Index];
         if (!RegionPlan.FarOnlyStyles.Contains(RegionPlan.StyleIndices[Index]) && Volume && NeedsHardAO(*Volume, IsDeferredToonOutlineDebug(ResolveDebugView(*Volume, Preview)) ? 0u : ResolveDebugView(*Volume, Preview)))
