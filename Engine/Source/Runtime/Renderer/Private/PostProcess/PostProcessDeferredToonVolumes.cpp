@@ -46,8 +46,6 @@ namespace
         TEXT("Override threshold (0-1) for forced modes 1-3 only. Mode 0 uses the authored threshold."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<float> CVarToonSSAOStrength(TEXT("r.Toon.SSAO.Strength"), 0.35f,
         TEXT("Override diffuse attenuation (0-1) for forced modes 1-3 only. Zero restores independent AO."), ECVF_RenderThreadSafe);
-    TAutoConsoleVariable<int32> CVarToonAOContact(TEXT("r.Toon.DeferredVolumes.AOContact"), 0,
-        TEXT("Experimental Lumen hard AO: 1 extracts 3x3 dark cores and reprojects only discrete decisions. 0 uses separable filtering and continuous history. AOFilterRadius=0 bypasses both."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonCullVolumes(TEXT("r.Toon.DeferredVolumes.CullVolumes"), 1,
         TEXT("Skip zero-weight and off-frustum volumes during normal output. Fullscreen diagnostics are not culled."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonMaxVisible(TEXT("r.Toon.DeferredVolumes.MaxVisible"), 8,
@@ -112,7 +110,7 @@ namespace
     public:
         DECLARE_GLOBAL_SHADER(FDeferredToonAOFilterPS);
         SHADER_USE_PARAMETER_STRUCT(FDeferredToonAOFilterPS, FGlobalShader);
-        class FStage : SHADER_PERMUTATION_INT("AO_FILTER_STAGE", 8);
+        class FStage : SHADER_PERMUTATION_INT("AO_FILTER_STAGE", 7);
         using FPermutationDomain = TShaderPermutationDomain<FStage>;
         static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
         {
@@ -124,13 +122,9 @@ namespace
             SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneTextureUniformParameters, SceneTextures)
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, IndirectDiffuseTexture)
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, SkyDiffuseBeforeAOTexture)
-            SHADER_PARAMETER_RDG_TEXTURE(Texture2D, LumenDiffuseBeforeShortAOTexture)
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, AOGeometryTexture)
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, AOMomentsTexture)
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, AOMaskTexture)
-            SHADER_PARAMETER_RDG_TEXTURE(Texture2D<uint>, AOContactTexture)
-            SHADER_PARAMETER(uint32, bSkyOcclusionAvailable)
-            SHADER_PARAMETER(uint32, bLumenShortAOAvailable)
             SHADER_PARAMETER(float, AOFilterRadius)
             SHADER_PARAMETER(float, AOFilterConservatism)
             SHADER_PARAMETER(float, AOThreshold)
@@ -152,30 +146,6 @@ namespace
         END_SHADER_PARAMETER_STRUCT()
     };
     IMPLEMENT_GLOBAL_SHADER(FDeferredToonAOFilterPS, "/Engine/Private/DeferredToonAOFilter.usf", "MainPS", SF_Pixel);
-
-    class FDeferredToonAOContactCS : public FGlobalShader
-    {
-    public:
-        DECLARE_GLOBAL_SHADER(FDeferredToonAOContactCS);
-        SHADER_USE_PARAMETER_STRUCT(FDeferredToonAOContactCS, FGlobalShader);
-        static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
-        {
-            return FDeferredToonAOFilterPS::ShouldCompilePermutation(Parameters);
-        }
-        BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
-            SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
-            SHADER_PARAMETER_STRUCT(FScreenPassTextureViewportParameters, Input)
-            SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneTextureUniformParameters, SceneTextures)
-            SHADER_PARAMETER_RDG_TEXTURE(Texture2D, AOGeometryTexture)
-            SHADER_PARAMETER_RDG_TEXTURE(Texture2D, AOMomentsTexture)
-            SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<uint>, AOContactOutput)
-            SHADER_PARAMETER(FVector4f, AOComputeRect)
-            SHADER_PARAMETER(float, AOThreshold)
-            SHADER_PARAMETER(float, AOHysteresis)
-            SHADER_PARAMETER(uint32, AOMinDarkSupport)
-        END_SHADER_PARAMETER_STRUCT()
-    };
-    IMPLEMENT_GLOBAL_SHADER(FDeferredToonAOContactCS, "/Engine/Private/DeferredToonAOFilter.usf", "ClassifyContactCS", SF_Compute);
 
     class FToonStableSSAOPS : public FGlobalShader
     {
@@ -242,34 +212,7 @@ namespace
         FRDGTextureRef Geometry = nullptr;
         FRDGTextureRef Moments = nullptr;
         DeferredToonAOViewport::FWorkRects WorkRects;
-        bool bContact = false;
     };
-
-    static FRDGTextureRef ClassifyAOContact(FRDGBuilder& GraphBuilder, const FViewInfo& View,
-        const FScreenPassTexture& Input, TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures,
-        const FDeferredToonAOTextures& AO, float Threshold, float Hysteresis, uint32 MinSupport)
-    {
-        const FRDGTextureRef Flags = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(
-            Input.Texture->Desc.Extent, PF_R32_UINT, FClearValueBinding::None,
-            TexCreate_ShaderResource | TexCreate_UAV), TEXT("DeferredToon.AOContactFlags"));
-        auto* P = GraphBuilder.AllocParameters<FDeferredToonAOContactCS::FParameters>();
-        P->View = View.ViewUniformBuffer;
-        P->Input = GetScreenPassTextureViewportParameters(FScreenPassTextureViewport(Input));
-        P->SceneTextures = SceneTextures;
-        P->AOGeometryTexture = AO.Geometry;
-        P->AOMomentsTexture = AO.Moments;
-        P->AOContactOutput = GraphBuilder.CreateUAV(Flags);
-        // Include the halo needed by the grow step. The seed covers the entire view.
-        const FIntRect Rect = DeferredToonAOViewport::Expand(AO.WorkRects.Valid, 1, 1, Input.ViewRect);
-        P->AOComputeRect = FVector4f(Rect.Min.X, Rect.Min.Y, Rect.Max.X, Rect.Max.Y);
-        P->AOThreshold = Threshold;
-        P->AOHysteresis = Hysteresis;
-        P->AOMinDarkSupport = MinSupport;
-        TShaderMapRef<FDeferredToonAOContactCS> Shader(View.ShaderMap);
-        FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("DeferredToon AO Contact 3x3"), Shader, P,
-            FComputeShaderUtils::GetGroupCount(Rect.Size(), FIntPoint(8, 8)));
-        return Flags;
-    }
 
     static FRDGTextureRef AddAOStage(FRDGBuilder& GraphBuilder, const FViewInfo& View,
         const FScreenPassTexture& Input, TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures,
@@ -285,14 +228,10 @@ namespace
         P->Input = GetScreenPassTextureViewportParameters(Viewport);
         P->SceneTextures = SceneTextures;
         P->IndirectDiffuseTexture = Produced(Textures.ToonIndirectDiffuse) ? Textures.ToonIndirectDiffuse : Black;
-        P->bSkyOcclusionAvailable = Produced(Textures.ToonSkyDiffuseBeforeAO);
-        P->bLumenShortAOAvailable = Produced(Textures.ToonLumenDiffuseBeforeShortAO);
-        P->SkyDiffuseBeforeAOTexture = P->bSkyOcclusionAvailable ? Textures.ToonSkyDiffuseBeforeAO : Black;
-        P->LumenDiffuseBeforeShortAOTexture = P->bLumenShortAOAvailable ? Textures.ToonLumenDiffuseBeforeShortAO : Black;
+        P->SkyDiffuseBeforeAOTexture = Textures.ToonSkyDiffuseBeforeAO;
         P->AOGeometryTexture = AO.Geometry ? AO.Geometry : Black;
         P->AOMomentsTexture = AO.Moments ? AO.Moments : Black;
-        P->AOMaskTexture = Mask && Stage != 7 ? Mask : Black;
-        P->AOContactTexture = Stage == 7 ? Mask : nullptr;
+        P->AOMaskTexture = Mask ? Mask : Black;
         P->bAOHistoryValid = History != nullptr;
         const FIntRect ComputeRect = AO.WorkRects.ForStage(Stage, Direction, Input.ViewRect);
         const auto RectVector = [](const FIntRect& Rect) { return FVector4f(Rect.Min.X, Rect.Min.Y, Rect.Max.X, Rect.Max.Y); };
@@ -334,18 +273,13 @@ namespace
             FMath::CeilToInt(FMath::Clamp(CVarDeferredToonAOFilterRadius.GetValueOnRenderThread(), 0.0f, 8.0f)));
         const auto& Textures = View.GetSceneTextures();
         if (CVarDeferredToonAOFilterRadius.GetValueOnRenderThread() <= 0 || !Textures.ToonIndirectDiffuse
-            || !HasBeenProduced(Textures.ToonIndirectDiffuse)) { return AO; }
-        const bool bSky = Textures.ToonSkyDiffuseBeforeAO && HasBeenProduced(Textures.ToonSkyDiffuseBeforeAO);
-        const bool bLumen = Textures.ToonLumenDiffuseBeforeShortAO && HasBeenProduced(Textures.ToonLumenDiffuseBeforeShortAO);
-        if (!bSky && !bLumen) { return AO; }
-        AO.bContact = bLumen && CVarToonAOContact.GetValueOnRenderThread() != 0;
-        // Only the separable path needs FP32 moments to avoid false variance.
+            || !HasBeenProduced(Textures.ToonIndirectDiffuse) || !Textures.ToonSkyDiffuseBeforeAO
+            || !HasBeenProduced(Textures.ToonSkyDiffuseBeforeAO)) { return AO; }
         const FRDGTextureRef Seed = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(
-            Input.Texture->Desc.Extent, AO.bContact ? PF_FloatRGBA : PF_A32B32G32R32F, FClearValueBinding::None,
+            Input.Texture->Desc.Extent, PF_A32B32G32R32F, FClearValueBinding::None,
             TexCreate_ShaderResource | TexCreate_RenderTargetable), TEXT("DeferredToon.AOSeedMoments"));
         AO.Geometry = AddAOStage(GraphBuilder, View, Input, SceneTextures, 0, AO, nullptr, FIntPoint::ZeroValue, 0, Seed);
         AO.Moments = Seed;
-        if (AO.bContact) { return AO; }
         AO.Moments = AddAOStage(GraphBuilder, View, Input, SceneTextures, 1, AO, nullptr, FIntPoint(1,0));
         AO.Moments = AddAOStage(GraphBuilder, View, Input, SceneTextures, 1, AO, nullptr, FIntPoint(0,1));
         return AO;
@@ -367,21 +301,15 @@ namespace
         const FDeferredToonVolumeSceneProxy& Volume, const FDeferredToonHistoryKey& HistoryKey, FDeferredToonAOTextures& AO, TArray<FSharedHardAO>& Cache)
     {
         const float Hysteresis = FMath::Clamp(CVarDeferredToonAOHysteresis.GetValueOnRenderThread(), 0.0f, 0.2f);
-        const float TemporalWeight = AO.bContact ? 0.f : FMath::Clamp(CVarDeferredToonAOTemporalWeight.GetValueOnRenderThread(), 0.0f, 0.95f);
+        const float TemporalWeight = FMath::Clamp(CVarDeferredToonAOTemporalWeight.GetValueOnRenderThread(), 0.0f, 0.95f);
         const bool bTemporal = View.ViewState && Hysteresis > 0;
         const FVector2f ConfirmationSettings(
             float(FMath::Clamp(CVarDeferredToonAODarkConfirmationFrames.GetValueOnRenderThread(), 1, 8)),
             float(FMath::Clamp(CVarDeferredToonAOMinDarkSupport.GetValueOnRenderThread(), 0, 9)));
-        // Fixed kernel in contact mode. A distinct key prevents mixing history layouts on a live switch.
-        const FVector4f Settings(AO.bContact ? -1.f : CVarDeferredToonAOFilterRadius.GetValueOnRenderThread(),
-            AO.bContact ? 0.f : CVarDeferredToonAOFilterConservatism.GetValueOnRenderThread(), Hysteresis,
+        const FVector4f Settings(CVarDeferredToonAOFilterRadius.GetValueOnRenderThread(),
+            CVarDeferredToonAOFilterConservatism.GetValueOnRenderThread(), Hysteresis,
             float(CVarDeferredToonAOCleanup.GetValueOnRenderThread() != 0));
-        const auto& Textures = View.GetSceneTextures();
-        const int32 Providers = (Textures.ToonSkyDiffuseBeforeAO && HasBeenProduced(Textures.ToonSkyDiffuseBeforeAO) ? 1 : 0)
-            | (Textures.ToonLumenDiffuseBeforeShortAO && HasBeenProduced(Textures.ToonLumenDiffuseBeforeShortAO) ? 2 : 0);
-        static const IConsoleVariable* ShortAO = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Lumen.ScreenProbeGather.ShortRangeAO"));
-        const FIntVector SourceSettings(int32(View.FinalPostProcessSettings.DynamicGlobalIlluminationMethod), Providers,
-            ShortAO ? ShortAO->GetInt() : 0);
+        const int32 DiffuseIndirectMethod = int32(View.FinalPostProcessSettings.DynamicGlobalIlluminationMethod);
         const bool bShare = CVarToonShareAO.GetValueOnRenderThread() != 0;
         const FDeferredToonAOHistoryKey EffectKey{HistoryKey.EffectScope(bShare), Volume.IndirectOcclusionThreshold};
         const auto* Previous = View.PrevViewInfo.DeferredToonAOHistories.Find(EffectKey);
@@ -391,7 +319,7 @@ namespace
             || History->State->GetDesc().Extent != Input.Texture->Desc.Extent
             || History->Visibility->GetDesc().Extent != Input.Texture->Desc.Extent
             || View.PrevViewInfo.DeferredToonAOGeometry->GetDesc().Extent != Input.Texture->Desc.Extent
-            || History->SourceSettings != SourceSettings
+            || History->DiffuseIndirectMethod != DiffuseIndirectMethod
             || History->FilterSettings != Settings
             || History->TemporalWeight != TemporalWeight || History->ConfirmationSettings != ConfirmationSettings)
         {
@@ -417,12 +345,7 @@ namespace
         }
         FRDGTextureRef Mask = nullptr;
         FRDGTextureRef Reprojection = nullptr;
-        if (AO.bContact)
-        {
-            Mask = ClassifyAOContact(GraphBuilder, View, Input, SceneTextures, AO, EffectKey.Threshold,
-                bTemporal ? Hysteresis : 0.f, uint32(ConfirmationSettings.Y));
-        }
-        else if (bTemporal)
+        if (bTemporal)
         {
             Reprojection = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(
                 Input.Texture->Desc.Extent, PF_G16R16F, FClearValueBinding::None,
@@ -437,7 +360,7 @@ namespace
             Mask = AddAOStage(GraphBuilder, View, Input, SceneTextures, 2, AO, nullptr,
                 FIntPoint::ZeroValue, Volume.IndirectOcclusionThreshold);
         }
-        if (!AO.bContact && CVarDeferredToonAOCleanup.GetValueOnRenderThread() != 0)
+        if (CVarDeferredToonAOCleanup.GetValueOnRenderThread() != 0)
         {
             Mask = AddAOStage(GraphBuilder, View, Input, SceneTextures, 3, AO, Mask);
             if (!bTemporal)
@@ -446,18 +369,16 @@ namespace
                     FIntPoint::ZeroValue, Volume.IndirectOcclusionThreshold);
             }
         }
-        if (!bTemporal && !AO.bContact)
+        if (!bTemporal)
         {
             if (bShare) { Cache.Add({HistoryKey.bRegion, EffectKey.Threshold, History, Mask, AO.Moments, nullptr}); }
             return Mask;
         }
         const FRDGTextureRef ConfirmedVisibility = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(
-            Input.Texture->Desc.Extent, AO.bContact ? PF_R16F : PF_FloatRGBA, FClearValueBinding::None,
-            TexCreate_ShaderResource | TexCreate_RenderTargetable), AO.bContact
-                ? TEXT("DeferredToon.AOContactFrames") : TEXT("DeferredToon.AOConfirmedVisibilityHistory"));
-        // Stage 7 stores only a consecutive-frame count in R16F, no continuous visibility history.
-        const FRDGTextureRef State = AddAOStage(GraphBuilder, View, Input, SceneTextures, AO.bContact ? 7 : 5, AO, Mask,
-            FIntPoint::ZeroValue, Volume.IndirectOcclusionThreshold, ConfirmedVisibility, AO.bContact ? History : nullptr, Reprojection);
+            Input.Texture->Desc.Extent, PF_FloatRGBA, FClearValueBinding::None,
+            TexCreate_ShaderResource | TexCreate_RenderTargetable), TEXT("DeferredToon.AOConfirmedVisibilityHistory"));
+        const FRDGTextureRef State = AddAOStage(GraphBuilder, View, Input, SceneTextures, 5, AO, Mask,
+            FIntPoint::ZeroValue, Volume.IndirectOcclusionThreshold, ConfirmedVisibility, nullptr, Reprojection);
         TSharedPtr<FDeferredToonAOHistory> Next;
         if (bTemporal && !View.bStatePrevViewInfoIsReadOnly)
         {
@@ -467,7 +388,7 @@ namespace
             Next->FilterSettings = Settings;
             Next->TemporalWeight = TemporalWeight;
             Next->ConfirmationSettings = ConfirmationSettings;
-            Next->SourceSettings = SourceSettings;
+            Next->DiffuseIndirectMethod = DiffuseIndirectMethod;
             View.ViewState->PrevFrameViewInfo.DeferredToonAOHistories.Add(EffectKey, Next);
             GraphBuilder.QueueTextureExtraction(State, &Next->State);
             GraphBuilder.QueueTextureExtraction(ConfirmedVisibility, &Next->Visibility);
@@ -478,8 +399,7 @@ namespace
 
     static bool NeedsHardAO(const FDeferredToonVolumeSceneProxy& Volume, uint32 DebugView)
     {
-        const bool Active = (Volume.bOverrideSkyOcclusion && Volume.SkyOcclusionStrength > 0.0f)
-            || (Volume.bOverrideLumenShortRangeAO && Volume.LumenShortRangeAOStrength > 0.0f);
+        const bool Active = Volume.bOverrideSkyOcclusion && Volume.SkyOcclusionStrength > 0.0f;
         return DebugView == 38u || (Volume.bHardIndirectOcclusion
             && (DebugView == 37u || (DebugView == 0u && uint32(Volume.OutputMode) == 4u && Active && Volume.BlendWeight > 0.0f)));
     }
@@ -534,7 +454,7 @@ namespace
             SHADER_PARAMETER(uint32, StructureLocalCount)
             SHADER_PARAMETER(uint32, StructureMaxGrid)
             SHADER_PARAMETER(uint32, StructureSlots)
-            SHADER_PARAMETER_ARRAY(FVector4f, ToonVolumeData, [MaxBatchVolumes * 217])
+            SHADER_PARAMETER_ARRAY(FVector4f, ToonVolumeData, [MaxBatchVolumes * 214])
             SHADER_PARAMETER(uint32, ToonVolumeCount)
             SHADER_PARAMETER(uint32, bFirstVolumePass)
             SHADER_PARAMETER_RDG_TEXTURE_ARRAY(Texture2D, BatchShadowTexture, [MaxBatchVolumes])
@@ -644,11 +564,6 @@ namespace
 			SHADER_PARAMETER(float, SkyOcclusionStrength)
 			SHADER_PARAMETER(FVector4f, SkyOcclusionColor)
 			SHADER_PARAMETER(float, SkyOcclusionColorReplaceWeight)
-			// [DeferredToon] One packed, shared RT for native Lumen short-range AO.
-			SHADER_PARAMETER_RDG_TEXTURE(Texture2D, LumenDiffuseBeforeShortAOTexture)
-			SHADER_PARAMETER(uint32, bLumenShortAOAvailable)
-			SHADER_PARAMETER(uint32, bOverrideLumenShortRangeAO)
-			SHADER_PARAMETER(float, LumenShortRangeAOStrength)
 			SHADER_PARAMETER(uint32, bHardIndirectOcclusion)
             SHADER_PARAMETER(float, IndirectOcclusionThreshold)
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, AOMomentsTexture)
@@ -703,7 +618,7 @@ namespace
 				&& (Descriptor->Source != EDeferredToonInputSource::EffectiveLightBuffer || Parameters.bEffectiveLightAvailable != 0u)
                 && (Descriptor->Source != EDeferredToonInputSource::IndirectDiffuseBuffer || Parameters.bIndirectDiffuseAvailable != 0u)
                 && (Descriptor->Source != EDeferredToonInputSource::SkyDiffuseBeforeAOBuffer || Parameters.bSkyOcclusionAvailable != 0u)
-                && (Descriptor->Source != EDeferredToonInputSource::IndirectOcclusionBuffers || (Parameters.bSkyOcclusionAvailable != 0u || Parameters.bLumenShortAOAvailable != 0u)) ? 1u : 0u; // [DeferredToon]
+                && (Descriptor->Source != EDeferredToonInputSource::IndirectOcclusionBuffers || Parameters.bSkyOcclusionAvailable != 0u) ? 1u : 0u; // [DeferredToon]
 			GET_SCALAR_ARRAY_ELEMENT(Parameters.InputWeights, Index) = Layer.Weight;
 			GET_SCALAR_ARRAY_ELEMENT(Parameters.InputInverts, Index) = Layer.bInvert;
 			GET_SCALAR_ARRAY_ELEMENT(Parameters.InputOperations, Index) = static_cast<uint32>(Layer.Operation);
@@ -887,7 +802,7 @@ namespace
         PassParameters->IndirectDiffuseThreshold = Volume.IndirectDiffuseThreshold;
         PassParameters->IndirectDiffuseDarkColor = FVector4f(Volume.IndirectDiffuseDarkColor.R, Volume.IndirectDiffuseDarkColor.G, Volume.IndirectDiffuseDarkColor.B, 1);
         // [DeferredToon] Allocation alone does not imply valid pixels; alpha is checked in HLSL.
-        const FRDGTextureRef SkySplitTexture = View.GetSceneTextures().ToonSkyDiffuseBeforeAO;
+        const FRDGTextureRef SkySplitTexture = View.bToonSkyDiffuseExported ? View.GetSceneTextures().ToonSkyDiffuseBeforeAO : nullptr;
         PassParameters->bSkyOcclusionAvailable = SkySplitTexture && HasBeenProduced(SkySplitTexture) ? 1u : 0u;
         PassParameters->SkyDiffuseBeforeAOTexture = PassParameters->bSkyOcclusionAvailable ? SkySplitTexture : GSystemTextures.GetBlackDummy(GraphBuilder);
         // Recover the pre-occlusion sky diffuse through the existing hard AO path.
@@ -899,11 +814,6 @@ namespace
         PassParameters->SkyOcclusionColor = FVector4f(Volume.SkyOcclusionColor.R, Volume.SkyOcclusionColor.G, Volume.SkyOcclusionColor.B, 1);
         PassParameters->SkyOcclusionColorReplaceWeight = bUseSSAO ? 0.f : Volume.SkyOcclusionColorReplaceWeight;
         // [DeferredToon] Both resource presence and pixel alpha are required.
-        const FRDGTextureRef LumenSplitTexture = View.GetSceneTextures().ToonLumenDiffuseBeforeShortAO;
-        PassParameters->bLumenShortAOAvailable = LumenSplitTexture && HasBeenProduced(LumenSplitTexture) ? 1u : 0u;
-        PassParameters->LumenDiffuseBeforeShortAOTexture = PassParameters->bLumenShortAOAvailable ? LumenSplitTexture : GSystemTextures.GetBlackDummy(GraphBuilder);
-        PassParameters->bOverrideLumenShortRangeAO = Volume.bOverrideLumenShortRangeAO ? 1u : 0u;
-        PassParameters->LumenShortRangeAOStrength = Volume.LumenShortRangeAOStrength;
         PassParameters->bHardIndirectOcclusion = (bUseSSAO || Volume.bHardIndirectOcclusion) ? 1u : 0u;
         PassParameters->IndirectOcclusionThreshold = Volume.IndirectOcclusionThreshold;
         FRDGTextureRef HardMask = nullptr;
@@ -1251,7 +1161,7 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
     };
     TMap<float, FRDGTextureRef> StableMasks;
     FIntRect AOCoverage = OriginalSceneColor.ViewRect;
-    if (bAllowRegions && CVarToonAORegionCull.GetValueOnRenderThread() != 0)
+    if (View.bToonSkyDiffuseExported && bAllowRegions && CVarToonAORegionCull.GetValueOnRenderThread() != 0)
     {
         FIntRect Union(OriginalSceneColor.ViewRect.Max, OriginalSceneColor.ViewRect.Min);
         bool bAny = false;
@@ -1271,7 +1181,7 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
         if (bAny) { AOCoverage = Union; }
     }
     // Native SSAO needs neither the provider filter nor its per-volume history.
-    for (int32 Index = 0; Index < Volumes.Num(); ++Index)
+    for (int32 Index = 0; View.bToonSkyDiffuseExported && Index < Volumes.Num(); ++Index)
     {
         const auto* Volume = Volumes[Index];
         if (!RegionPlan.FarOnlyStyles.Contains(RegionPlan.StyleIndices[Index]) && Volume

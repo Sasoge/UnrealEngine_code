@@ -14,8 +14,9 @@ for actor in actors:
         c.set_editor_property('source_type',unreal.SkyLightSourceType.SLS_SPECIFIED_CUBEMAP)
         c.set_cubemap(unreal.load_asset('/Engine/MapTemplates/Sky/DaylightAmbientCubemap'))
 for cmd in ['r.AntiAliasingMethod 0','r.ScreenPercentage 100','ShowFlag.Tonemapper 0','ShowFlag.Bloom 0',
-            'r.Toon.DeferredVolumes.AOFilterConservatism 0.5','r.Lumen.ScreenProbeGather.ShortRangeAO 1','r.Lumen.ScreenProbeGather.ShortRangeAO.ApplyDuringIntegration 0']:
+            'r.Toon.DeferredVolumes.AOFilterConservatism 0.5','r.Toon.SSAO -1','r.DistanceFieldAO 0']:
     command(cmd)
+sky_only()
 apply('set_indirect_occlusion_mode',unreal.DeferredToonIndirectOcclusionMode.HARD_TWO_TONE)
 apply('set_indirect_occlusion_threshold',.8)
 def d(value):
@@ -30,22 +31,15 @@ phases=[]
 for p in range(3):
     for r in [0,8]:
         for frame_index in range(5 if p==0 else 1):
-            phases.append((f'lumen-p{p}-r{r}-{frame_index}',[lambda p=p:pose(p),lambda r=r:radius(r),lambda:d(51)]))
+            phases.append((f'sky-p{p}-r{r}-{frame_index}',[lambda p=p:pose(p),lambda r=r:radius(r),lambda:d(51)]))
 phases += [
-    ('lumen-raw-off',[lambda:pose(0),lambda:radius(0),lambda:d(50)]),
-    ('lumen-raw-on',[lambda:radius(8)]),
-    ('lumen-valid',[lambda:d(53)]),
-    ('lumen-no-shrink',[lambda:command('r.Toon.DeferredVolumes.AOFilterConservatism 0'),lambda:d(51)]),
-    ('lumen-shrink',[lambda:command('r.Toon.DeferredVolumes.AOFilterConservatism 0.5')]),
-    ('lumen-tsr',[lambda:command('r.AntiAliasingMethod 4'),lambda:command('r.ScreenPercentage 67'),lambda:d(51)]),
-    ('lumen-return',[lambda:command('r.AntiAliasingMethod 0'),lambda:command('r.ScreenPercentage 100')]),
-]
-for r in [0,8]:
-    for f in range(2): phases.append((f'sky-r{r}-{f}',[sky_only,lambda r=r:radius(r),lambda:d(51)]))
-phases += [
-    ('sky-raw-off',[lambda:radius(0),lambda:d(50)]),
+    ('sky-raw-off',[lambda:pose(0),lambda:radius(0),lambda:d(50)]),
     ('sky-raw-on',[lambda:radius(8)]),
     ('sky-valid',[lambda:d(53)]),
+    ('sky-no-shrink',[lambda:command('r.Toon.DeferredVolumes.AOFilterConservatism 0'),lambda:d(51)]),
+    ('sky-shrink',[lambda:command('r.Toon.DeferredVolumes.AOFilterConservatism 0.5')]),
+    ('sky-tsr',[lambda:command('r.AntiAliasingMethod 4'),lambda:command('r.ScreenPercentage 67'),lambda:d(51)]),
+    ('sky-return',[lambda:command('r.AntiAliasingMethod 0'),lambda:command('r.ScreenPercentage 100')]),
     ('missing-mask',[lambda:sky_visibility(False),lambda:d(51)]),
     ('missing-valid',[lambda:d(53)]),
 ]

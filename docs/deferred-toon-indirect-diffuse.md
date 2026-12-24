@@ -119,6 +119,6 @@ Output = GradedDirect + R * OtherLightingWeight
 **SM5 状态：未完成验证。** 另起 D3D11/SM5 测试进程后触发较大范围的冷缓存编译，十多分钟后仍在编译、尚未进入场景；已主动停止该测试及其子编译进程。已生成缓存保留，不将“过程中未看到错误”当作通过。日志 `indirect-diffuse-sm5.log`；可用同一验证脚本配合 `-d3d11 -ToonIndirectSkyOnly` 继续检查。测试场景资产没有保存，用户原来的 GI 覆盖设置仍保持 None。
 
 
-## Lumen 短程 AO 独立控制（2026-10-16）
+## AO 入口更新（2026-12-25）
 
-新增 [Lumen 短程 AO 第一阶段](deferred-toon-lumen-short-range-ao.md)：中英界面的独立开关与 0—1 强度、调试视图 30—32；保留原生 GI 暗影。与普通 SkyLight 的天光遮蔽分开，按有效 provider 工作。默认关闭，既有资产保持原效果。
+原 Lumen 短程 AO 独立控制已移除。非 Lumen GI 视图可选[实时 SSAO 或天光综合遮蔽](deferred-toon-unified-occlusion.md)，材质 AO 保持独立。

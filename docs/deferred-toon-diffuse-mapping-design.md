@@ -12,7 +12,7 @@
 
 2026-10-17 增补：[间接漫反射严格二分](deferred-toon-indirect-two-tone.md) 提供独立亮暗色块，不改变直接光分档。当前间接分档输入包含材质颜色，不等同于直接光使用的参考白表面受光量。
 
-2026-10-17 增补：[间接漫反射遮蔽统一入口](deferred-toon-unified-occlusion.md) 自动选择有效 Lumen 短程 AO 或普通天光综合遮蔽，提供共同强度与调试接口。复用现有 RT，保留实际遮蔽前后 RGB，不再次叠乘 AO。仅开启统一遮蔽、未开启独立间接调色时，间接层仍受 Other Lighting Weight 控制。
+[遮蔽输入](deferred-toon-unified-occlusion.md) 18、19 仅在动态天光导出有效时可用。
 
 更新：2026-10-15。本文是当前设计入口；早期排错记录保留为历史，不再作为接口说明。
 
@@ -214,6 +214,6 @@ Output = lerp(Cl, Cs, BinaryShadow) * B * PreExposure
 以上日志和 `cleanup-*.png` 位于工作区 `C:/Users/ASUS/Documents/Codex/2026-10-02/qin/outputs`。首次通道截图测试因 Python 数组元素的结构体副本未写回而失败，改为显式构造并写入新结构体后重跑通过；未为通过测试而修改通道算法。SM5、Hair/Substrate 专项画面与大规模性能不在本轮验证范围内。未保存测试场景资产，未自动提交或推送 Git。
 
 
-## Lumen 短程 AO 独立控制（2026-10-16）
+## AO 入口更新（2026-12-25）
 
-新增 [Lumen 短程 AO 第一阶段](deferred-toon-lumen-short-range-ao.md)：中英界面的独立开关与 0—1 强度、调试视图 30—32；保留原生 GI 暗影。与普通 SkyLight 的天光遮蔽分开，按有效 provider 工作。默认关闭，既有资产保持原效果。
+原 Lumen 短程 AO 独立控制已移除。非 Lumen GI 视图可选[实时 SSAO 或天光综合遮蔽](deferred-toon-unified-occlusion.md)，材质 AO 保持独立。

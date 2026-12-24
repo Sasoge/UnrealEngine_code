@@ -156,8 +156,6 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
     SkyOcclusionStrength = FMath::Clamp(Style_SkyOcclusionStrength, 0.0f, 1.0f);
     SkyOcclusionColor = Style_SkyOcclusionColor;
     SkyOcclusionColorReplaceWeight = FMath::Clamp(Style_SkyOcclusionColorReplaceWeight, 0.0f, 1.0f);
-    bOverrideLumenShortRangeAO = Style_bOverrideLumenShortRangeAO; // [DeferredToon]
-    LumenShortRangeAOStrength = FMath::Clamp(Style_LumenShortRangeAOStrength, 0.0f, 1.0f);
     // [DeferredToon] Resolve the single control into provider settings, once per proxy update.
     bHardIndirectOcclusion = Style_IndirectOcclusionMode == EDeferredToonIndirectOcclusionMode::HardTwoTone;
     MaterialOcclusionMode = Style_MaterialOcclusionMode == EDeferredToonMaterialOcclusionMode::Grayscale ? 1
@@ -168,13 +166,13 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
     bUnifiedIndirectOcclusion = bHardIndirectOcclusion || Style_IndirectOcclusionMode == EDeferredToonIndirectOcclusionMode::Unified;
     if (bUnifiedIndirectOcclusion)
     {
-        bOverrideSkyOcclusion = bOverrideLumenShortRangeAO = true;
-        SkyOcclusionStrength = LumenShortRangeAOStrength = FMath::Clamp(Style_IndirectOcclusionStrength, 0.0f, 1.0f);
+        bOverrideSkyOcclusion = true;
+        SkyOcclusionStrength = FMath::Clamp(Style_IndirectOcclusionStrength, 0.0f, 1.0f);
         SkyOcclusionColorReplaceWeight = 0.0f; // No legacy tint leakage into unified mode.
     }
     else if (Style_IndirectOcclusionMode != EDeferredToonIndirectOcclusionMode::Legacy)
     {
-        bOverrideSkyOcclusion = bOverrideLumenShortRangeAO = false;
+        bOverrideSkyOcclusion = false;
     }
     // [DeferredToon] Resolve authored bands once per proxy update, not per pixel.
     static_assert(MaxLightBands == UDeferredToonVolumeComponent::MaxLightBands);

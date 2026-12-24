@@ -174,8 +174,6 @@ struct FSceneTextures : public FMinimalSceneTextures
 	FRDGTextureRef ToonReflectionDecalMask{}; // Optional R8 tagged-decal coverage; black outside decals.
 	// [DeferredToon] Sky-only split: pre-exposed RGB before AO, A visibility; -1 invalid.
 	FRDGTextureRef ToonSkyDiffuseBeforeAO{};
-	// [DeferredToon] Lumen RGB before short AO, alpha raw visibility; -1 invalid.
-	FRDGTextureRef ToonLumenDiffuseBeforeShortAO{};
 	////////////////End//////////////////
 
 	// Texture used by the quad overdraw debug view mode when enabled.

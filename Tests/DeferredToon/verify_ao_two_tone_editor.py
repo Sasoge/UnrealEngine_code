@@ -13,8 +13,10 @@ for actor in actors:
         c.set_editor_property('source_type',unreal.SkyLightSourceType.SLS_SPECIFIED_CUBEMAP)
         c.set_cubemap(unreal.load_asset('/Engine/MapTemplates/Sky/DaylightAmbientCubemap'))
 for cmd in ['r.AntiAliasingMethod 0','r.ScreenPercentage 100','ShowFlag.Tonemapper 0',
-            'ShowFlag.Bloom 0','r.Lumen.ScreenProbeGather.ShortRangeAO 1',
-            'r.Lumen.ScreenProbeGather.ShortRangeAO.ApplyDuringIntegration 0']:
+            'ShowFlag.Bloom 0','r.Toon.SSAO -1','r.DistanceFieldAO 1',
+            # Freeze the source while comparing different compositor settings.
+            'r.AOJitterConeDirections 0','r.AOUseJitter 0',
+            'r.Toon.DeferredVolumes.AOHysteresis 0']:
     command(cmd)
 apply('set_indirect_diffuse_style',unreal.DeferredToonIndirectDiffuseStyle.COLOR_GRADE)
 def mode(value): apply('set_indirect_occlusion_mode',value)
@@ -37,27 +39,18 @@ def isolate():
         v.set_light_bands(bands)
 
 phases=[
-    ('standalone-native',[lambda: mode(Mode.NATIVE),lambda:d(0)]),
+    ('standalone-native',[sky_only, lambda: mode(Mode.NATIVE),lambda:d(0)]),
     ('standalone-unified',[lambda:mode(Mode.UNIFIED),lambda:strength(1)]),
     ('standalone-before',[lambda:strength(0)]),
     ('standalone-hard-zero',[lambda:mode(Mode.HARD_TWO_TONE)]),
-    ('lumen-source',[lambda:d(54)]),
-    ('lumen-raw',[lambda:d(50)]),
-    ('lumen-mask-low',[lambda:threshold(.5),lambda:d(51)]),
-    ('lumen-mask-mid',[lambda:threshold(.8)]),
-    ('lumen-mask-high',[lambda:threshold(.95)]),
     ('box',[lambda:d(1)]),
-    ('lumen-valid',[lambda:d(53)]),
-    ('lumen-before',[isolate,lambda:threshold(.8),lambda:strength(0),lambda:d(0)]),
-    ('lumen-hard',[lambda:strength(1)]),
-    ('lumen-half',[lambda:strength(.5)]),
-    ('sky-source',[sky_only,lambda:d(54)]),
+    ('sky-source',[lambda:d(54)]),
     ('sky-valid',[lambda:d(53)]),
     ('sky-raw',[lambda:d(50)]),
     ('sky-mask-low',[lambda:threshold(.5),lambda:d(51)]),
     ('sky-mask-mid',[lambda:threshold(.8)]),
     ('sky-mask-high',[lambda:threshold(.95)]),
-    ('sky-before',[lambda:threshold(.8),lambda:strength(0),lambda:d(0)]),
+    ('sky-before',[isolate,lambda:threshold(.8),lambda:strength(0),lambda:d(0)]),
     ('sky-hard',[lambda:strength(1)]),
     ('sky-half',[lambda:strength(.5)]),
     ('sky-mask-exposure-base',[lambda:d(51)]),

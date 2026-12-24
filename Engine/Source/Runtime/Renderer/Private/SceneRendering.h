@@ -987,7 +987,7 @@ struct FDeferredToonAOHistory
     FIntRect ViewRect;
     FIntRect ValidRect; // Only these pixels contain reusable filtered state.
     FVector4f FilterSettings = FVector4f(0,0,0,0);
-    FIntVector SourceSettings = FIntVector::ZeroValue;
+    int32 DiffuseIndirectMethod = 0; // Only the SkyLight filter uses this history discriminator.
 };
 
 // [DeferredToon] Per-view reflection state. Per-volume inputs live in the effect key.
@@ -1185,6 +1185,9 @@ class FViewInfo : public FSceneView
 {
 public:
 	FSceneRenderingBulkObjectAllocator Allocator;
+
+	// [DeferredToon] A shared texture clear is not evidence this view wrote sky diffuse.
+	bool bToonSkyDiffuseExported = false;
 
 	/* Final position of the view in the final render target (in pixels), potentially scaled by ScreenPercentage */
 	FIntRect ViewRect;

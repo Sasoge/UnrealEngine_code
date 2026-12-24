@@ -55,7 +55,7 @@ namespace DeferredToonAOViewport
         {
             if (Stage == 0) { return View; }
             if (Stage == 1) { return Direction.X != 0 ? Horizontal : Spatial; }
-            return (Stage == 5 || Stage == 7) ? Valid : Temporal;
+            return Stage == 5 ? Valid : Temporal;
         }
     };
 }

@@ -10,7 +10,7 @@
 
 ## 1. 已经拆出了什么
 
-可独立处理的主要颜色分量是：**有效直接漫反射、直接镜面高光、已接入的间接漫反射、环境镜面反射、材质自发光**。此外还保存了受光选区数据、阴影诊断量，以及两条间接漫反射遮蔽路径。
+可独立处理的主要颜色分量是：**有效直接漫反射、直接镜面高光、已接入的间接漫反射、环境镜面反射、材质自发光**。此外还保存了受光选区数据、阴影诊断量，以及动态天光综合遮蔽。非 Lumen GI 下的实时 AO 还可直接读原生 SSAO。
 
 需要区分三类数据：
 
@@ -30,15 +30,15 @@
 | Lumen 间接漫反射 | `ToonIndirectDiffuse.rgb/a` | `DiffuseIndirectComposite`，`IndirectLighting.Diffuse` | 原生合成阶段写独立 UAV；A 为有效性 | 40/41 |
 | 普通动态天光漫反射 | 同一张 `ToonIndirectDiffuse` | `ReflectionEnvironmentAndSky`，`SkyLightDiffuse` 的最终结果 | 另一条提供路径写同一接口；不含该 Pass 的镜面部分 | 40/41 |
 | 普通天光 AO 前漫反射＋综合遮蔽 | `ToonSkyDiffuseBeforeAO.rgb/a` | `SkyLightDiffuse` 的可选输出，在 `ReflectionEnvironmentAndSky` 导出 | RGB 保存去局部 AO 的天光，A 保存综合可见度 | 60/61/62 |
-| Lumen 短程 AO 前漫反射＋短程遮蔽 | `ToonLumenDiffuseBeforeShortAO.rgb/a` | `DiffuseIndirectComposite` 的短程 AO 应用位置 | RGB 在乘 AO 前保存，A 解码原生 `ShortRangeAOTexture` | 70/71/72 |
+| 实时 AO | 原生 `ScreenSpaceAO` | 非 Lumen GI，原生 SSAO 有效时读取 | 稳定硬边按视图和阈值共享遮罩与历史 | 55/51 |
 | 环境镜面反射 | `ToonIndirectSpecular.rgb/a` | Lumen 合成中的 `IndirectLighting.Specular`，或 `ReflectionEnvironmentAndSky` 中的 `ReflectionEnvironment(...)` | 按实际渲染路径导出最终镜面分量，写 UAV | 80/81 |
 | 倒影明暗判定 / 接收表面响应 | `ToonReflectionClassifier.a/rgb` | 上述环境镜面合成中，乘接收表面 EnvBRDF 之前 | A 是预曝光内容亮度，RGB 是无预曝光 EnvBRDF；A=-1 无效。用于二分，防止 Fresnel 误切明暗；非独立光照层 | 84 查看选区 |
 | 材质 AO | `abs(ToonEmissive.a) - 1` | Base Pass，`GetMaterialAmbientOcclusion(PixelMaterialInputs)` | 复用已有 Alpha，不从 GI 亮度反推；原生 GI 中的材质 AO 保留 | 14/15/16 |
 | 材质自发光 | `ToonEmissive.rgb/a` | Base Pass，`GetMaterialEmissive(PixelMaterialInputs)` | 附加 MRT，继承原生深度／遮罩覆盖；abs(A)>0.5 为有效，abs(A)-1 为材质 AO | 90/91 |
 | 贴花反射接收覆盖 | `ToonReflectionDecalMask.r` | Base Pass 后、清除接收贴花 stencil 前，`FToonReflectionDecalPS` | 仅重绘带标签投射贴花的 Opacity，R8 / max 合并；与网格标签合并，不改原生反射输入 | 82 |
-| 自动综合遮蔽与二分 AO | 复用上述 AO 输入；另有自定义滤波／历史纹理 | `DeferredToon AO Stage ...`、`DeferredToonVolume` | 选择有效提供方，再滤波、时域处理和二分 | 50～54、42 |
+| 天光综合遮蔽与二分 AO | 天光遮蔽前后数据及滤波历史 | `DeferredToon AO Stage ...`、`DeferredToonVolume` | 仅处理有天光分路的视图 | 50～54 |
 
-上表的资源均指 `FSceneTextures` 中的自定义资源，最后一行除外。`ShadowBuffer`、`EffectiveLightBuffer` 等名称不是 UE 原本就提供的标准光照分层。
+上表的 `ScreenSpaceAO` 是引擎原生资源。其余拆分纹理由 Toon 在 `FSceneTextures` 中管理，滤波历史按视图保存。`ShadowBuffer`、`EffectiveLightBuffer` 等名称不是 UE 原本就提供的标准光照分层。
 
 ## 2. 关键源码入口与时序
 
@@ -51,7 +51,7 @@
 | 直接光 MRT 绑定、混合、标准／Simple／Hair 路径 | `Engine/Source/Runtime/Renderer/Private/LightRendering.cpp`，`BindLightingShadowBufferMRT`、`InternalRenderLight` 等 |
 | 直接光缓冲的帧内清理 | `Engine/Source/Runtime/Renderer/Private/DeferredShadingRenderer.cpp` 中的 LightingShadowBuffers 清理分支 |
 | Lumen 与天光／反射导出资源及 Pass 调度 | `Engine/Source/Runtime/Renderer/Private/IndirectLightRendering.cpp`，`RenderDiffuseIndirectAndAmbientOcclusion`、`RenderDeferredReflectionsAndSkyLighting` |
-| Lumen 漫反射、短程 AO、环境反射提取 | `Engine/Shaders/Private/DiffuseIndirectComposite.usf` |
+| Lumen 间接漫反射与环境反射提取 | `Engine/Shaders/Private/DiffuseIndirectComposite.usf` |
 | 普通天光和环境镜面输出 | `Engine/Shaders/Private/ReflectionEnvironmentPixelShader.usf` |
 | 天光遮蔽合并与 AO 前照明求值 | `Engine/Shaders/Private/SkyLightingDiffuseShared.ush::GetSkyLightVisibilityData`、`SkyLightDiffuse` |
 | 自发光提取 | `Engine/Shaders/Private/BasePassPixelShader.usf::FPixelShaderInOut_MainPS` |
@@ -67,7 +67,7 @@
 ```text
 Base Pass 的材质求值 ──────────────→ 自发光 MRT
 延迟逐灯积分 ────────────────────→ 直接漫反射／高光／参考响应／阴影诊断
-Lumen 间接合成 ──────────────────→ 间接漫反射／短程 AO 前后数据／环境反射
+Lumen 间接合成 ──────────────────→ 含原生遮蔽的间接漫反射／环境反射
 普通天光与反射合成 ───────────────→ 天光漫反射／天光 AO 前后数据／环境反射
                                          ↓
                               盒体采样和独立加工
@@ -162,28 +162,22 @@ RGB 是预曝光颜色，A=1 表示有效，A=0 表示未提供。需要后续�
 
 它不是纯 SSAO，也不是纯 DFAO，更不是“整个 UE 的所有 AO”。改变采样方向、颜色补偿等会改变 RGB，所以不能简单用最终 RGB 除以这个 A 来恢复无 AO 照明。天空、Unlit、Hair、特殊 SSS、自定义 Toon 禁用天光等分支不提供完整的这组拆分。
 
-### 6.2 Lumen 短程 AO
+### 6.2 Lumen 保留原生遮蔽
 
-在 `DiffuseIndirectComposite.usf` 真正应用短程 AO 的位置，先保存 `ToonDiffuseBeforeShortAO`，再保留原生应用遮蔽后的最终漫反射。
+Lumen 短程 AO 仍由引擎原生管线处理。Toon 只取已包含其结果的间接漫反射，不单独输出遮蔽前 RGB 或短程可见度。间接漫反射、反射控制仍在。非 Lumen GI 视图可在「实时 AO（SSAO）」启用分档，具体见[帧流程第 4.4 节](deferred-toon-frame-walkthrough.md)。
 
-可见度来自原生 `ShortRangeAOTexture`：标量模式直接读取；Bent Normal 模式先解码，再取向量长度。原生实际 RGB 遮蔽通过 `DistantIlluminationRescale` 等进行材质相关的多次反弹补偿，**导出的标量可见度并不等于最终 RGB 的逐通道乘数**。
+### 6.3 天光综合遮蔽、二分与历史
 
-`ToonLumenDiffuseBeforeShortAO` 的 RGB 保存短程 AO 前照明，A 保存可见度，A=-1 表示不可用。短程 AO 关闭、提前在积分阶段应用而没有可分离输入，或者材质／路径不受支持时，不伪造有效数据。
-
-移除这层只移除该处独立短程遮蔽，仍保留 Lumen 传播／追踪形成的大范围 GI 暗部、材质响应及已有 Toon GI 处理。这里没有完整拆出 Lumen 材质 AO，也没有拆出反射遮蔽。
-
-### 6.3 自动汇总、二分与历史
-
-`PostProcessDeferredToonVolumes.usf::ResolveDeferredToonOcclusion` 逐像素选择：有效 Lumen 短程 AO 优先，否则选择有效普通天光综合遮蔽，否则无提供方。它复用已有纹理，**不是再创建一张包含所有 AO 的原生总缓冲，也不是把两路 AO 相乘**。
+`ResolveDeferredToonOcclusion` 检查视图的动态天光导出、间接光覆盖和遮蔽前纹理的有效位。清空纹理不代表有有效天光。实时 SSAO 生效的盒体直接使用其遮罩，同一盒体不会再执行天光二分。
 
 | 视图 | 含义 |
 |---|---|
-| 50 | 自动选择的原始可见度；不可用时也可能显示中性白，应同时看 53 |
-| 52 | 选中提供方的 AO 前漫反射 |
-| 53 | 提供方数据有效性 |
-| 54 | 青=Lumen，橙=普通天光，黑=无数据 |
+| 50 | 天光原始可见度，缺失为白 |
+| 52 | 天光 AO 前漫反射 |
+| 53 | 天光数据有效性 |
+| 54 | 橙色表示天光，黑色表示无数据 |
 | 42 | 整层间接光的二分选区，不是 AO 二分 |
-| 51 | 经自定义处理后的 AO 二分遮罩，白为无遮挡 |
+| 51 | 当前盒体选定的实时 SSAO 分档或天光二分遮罩，白为无遮挡 |
 
 `DeferredToonAOFilter.usf` 与 C++ 调度负责空间过滤、同表面检查、连续可见度历史、重投影、二分滞回及暗部连续确认。原始 50 不会被这些历史处理改写；51 才是加工后的结果。处理使用自己的临时和历史纹理，不修改 UE 原生 AO 算法。
 
@@ -239,7 +233,7 @@ MRT 写入继承实际深度测试、Opacity Mask 和材质求值，支持已验
 | `ToonIndirectDiffuse`、`ToonIndirectSpecular` | RGBA16F | RGB 有预曝光，A 无 | A=1 有效，A=0 缺失 |
 | `ToonReflectionClassifier` | RGBA16F | RGB 无预曝光，A 有 | RGB=接收表面 EnvBRDF，A=乘法前亮度；A=-1 无效。清漆二分回退原生 |
 | `ToonEmissive` | RGBA16F | RGB 有预曝光，A 无 | abs(A)=1+材质AO 有效，A<0 接收反射标签，A=0 缺失 |
-| `ToonSkyDiffuseBeforeAO`、`ToonLumenDiffuseBeforeShortAO` | RGBA16F | RGB 有预曝光，A 无 | A 为可见度；-1 缺失，0 仍有效 |
+| `ToonSkyDiffuseBeforeAO` | RGBA16F | RGB 有预曝光，A 无 | A 为可见度；-1 缺失，0 仍有效 |
 
 盒体进行阈值、调色等场景线性计算时对对应 RGB／有效受光量乘 `OneOverPreExposure`，加回 SceneColor 时恢复预曝光。不能对所有纹理的 A 一律做曝光转换。截图还经过后续显示处理，不能直接当作 RT 数值读回。
 
@@ -248,7 +242,7 @@ MRT 写入继承实际深度测试、Opacity Mask 和材质求值，支持已验
 基础导出跟随主渲染缓冲的 extent，消费时使用对应 ViewRect／缓冲 UV；这不一定等于最终窗口分辨率。屏幕比例、TSR、编辑器多视口和窗口缩放时，不可直接拿最终显示像素坐标采样，也不可只检查资源是否非空而跳过是否已写入的判断。
 
 - 直接光四张纹理由直接光缓冲开关控制。
-- 间接漫反射、环境镜面和天光 AO 前纹理在存在盒体消费者、受支持路径下分配并清理；短程 AO 前纹理还要求有对应 Lumen 输入。目前天光 AO 前纹理可能在 Lumen 场景中分配但无有效像素，不可把“有资源”当成“有数据”。
+- 只有视图族存在非 Lumen GI 视图并且可以渲染动态天光时才申请天光 AO 前纹理。混合视图族逐视图检查 `bToonSkyDiffuseExported`，未导出的视图不会安排天光滤波。
 - 自发光采用固定 Base Pass 布局，受支持配置中即使没有启用盒体也会分配／写入，不能宣称零额外成本。
 - 单张全分辨率 RGBA16F 在 1920×1080 约 15.8 MiB，R16F 约 4.0 MiB；还有清理、写入和读取带宽。AO 历史另有成本，未做完整 GPU 时间基准。
 
@@ -321,7 +315,7 @@ AO 前 RGB 用来重建这一份间接光，不作为额外光照再加一次。
 - [漫反射映射设计](deferred-toon-diffuse-mapping-design.md)
 - [直接光高光](deferred-toon-direct-specular.md)
 - [间接漫反射](deferred-toon-indirect-diffuse.md)
-- [天光综合遮蔽](deferred-toon-sky-occlusion.md)、[Lumen 短程 AO](deferred-toon-lumen-short-range-ao.md)
+- [天光综合遮蔽](deferred-toon-sky-occlusion.md)、[已移除的 Lumen 短程 AO 分路记录](deferred-toon-lumen-short-range-ao.md)
 - [统一遮蔽接口](deferred-toon-unified-occlusion.md)、[AO 二分](deferred-toon-ao-two-tone.md)、[逐轮降噪记录](deferred-toon-ao-edge-filter.md)
 - [环境反射拆分与独立控制](deferred-toon-indirect-light-split.md)
 - [自发光拆分](deferred-toon-emissive.md)

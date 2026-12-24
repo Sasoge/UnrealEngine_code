@@ -206,12 +206,12 @@ FScreenPassTextureSlice AddDeferredToonOutlinePasses(
             SettingsHash = FCrc::MemCrc32(Volume->SpecularBandParams.GetData(), sizeof(Volume->SpecularBandParams), SettingsHash);
             const float Thresholds[] = { Volume->DirectSpecularThreshold, Volume->DirectSpecularIntensity,
                 Volume->MaterialOcclusionStrength, Volume->MaterialOcclusionThreshold, Volume->IndirectOcclusionThreshold,
-                Volume->SkyOcclusionStrength, Volume->LumenShortRangeAOStrength, Volume->IndirectDiffuseThreshold,
+                Volume->SkyOcclusionStrength, Volume->IndirectDiffuseThreshold,
                 Volume->IndirectDiffuseIntensity, Volume->IndirectSpecularIntensity, Volume->ReflectionBandRange,
                 Volume->ReflectionDetailRadius, Volume->ShadowTextureWeight };
             const uint32 Modes[] = { Volume->OutputMode, Volume->LightBandCount, Volume->DirectSpecularStyle, Volume->SpecularBandCount,
                 Volume->MaterialOcclusionMode, Volume->bHardIndirectOcclusion, Volume->bOverrideSkyOcclusion,
-                Volume->bOverrideLumenShortRangeAO, Volume->IndirectDiffuseStyle, Volume->bOverrideIndirectDiffuse,
+                Volume->IndirectDiffuseStyle, Volume->bOverrideIndirectDiffuse,
                 Volume->ReflectionStyle, Volume->ReflectionBandCount, Volume->bOnlyTaggedReflections };
             SettingsHash = FCrc::MemCrc32(Thresholds, sizeof(Thresholds), SettingsHash);
             SettingsHash = FCrc::MemCrc32(Modes, sizeof(Modes), SettingsHash);

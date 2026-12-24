@@ -214,7 +214,6 @@ class FDiffuseIndirectCompositePS : public FGlobalShader
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, ToonIndirectDiffuseOutput) // [DeferredToon]
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, ToonIndirectSpecularOutput) // [DeferredToon]
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, ToonReflectionClassifierOutput)
-		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, ToonLumenDiffuseBeforeShortAOOutput) // [DeferredToon]
 
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float3>, OutOpaqueRoughRefractionSceneColor)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float3>, OutSubSurfaceSceneColor)
@@ -1058,12 +1057,15 @@ void FDeferredShadingSceneRenderer::RenderDiffuseIndirectAndAmbientOcclusion(
                 FClearValueBinding::None, TexCreate_ShaderResource | TexCreate_UAV),
             TEXT("DeferredToon.ReflectionClassifier"));
         AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(SceneTextures.ToonReflectionClassifier), FVector4f(0, 0, 0, -1));
-		// [DeferredToon] Shared frame storage; invalid sentinel also covers Lumen views.
-		SceneTextures.ToonSkyDiffuseBeforeAO = GraphBuilder.CreateTexture(
-			FRDGTextureDesc::Create2D(SceneColorTexture->Desc.Extent, PF_FloatRGBA,
-				FClearValueBinding::Transparent, TexCreate_ShaderResource | TexCreate_UAV),
-			TEXT("DeferredToon.SkyDiffuseBeforeAO"));
-		AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(SceneTextures.ToonSkyDiffuseBeforeAO), FVector4f(0, 0, 0, -1));
+		// Lumen-only view families have no dynamic sky diffuse producer.
+		if (AnyViewHasGIMethodSupportingDFAO() && ShouldRenderDeferredDynamicSkyLight(Scene, ViewFamily))
+		{
+			SceneTextures.ToonSkyDiffuseBeforeAO = GraphBuilder.CreateTexture(
+				FRDGTextureDesc::Create2D(SceneColorTexture->Desc.Extent, PF_FloatRGBA,
+					FClearValueBinding::Transparent, TexCreate_ShaderResource | TexCreate_UAV),
+				TEXT("DeferredToon.SkyDiffuseBeforeAO"));
+			AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(SceneTextures.ToonSkyDiffuseBeforeAO), FVector4f(0, 0, 0, -1));
+		}
 	}
 
 	auto ShouldSkipView = [bCompositeRegularLumenOnly, &AsyncLumenIndirectLightingOutputs](const FPerViewPipelineState& ViewPipelineState)
@@ -1353,16 +1355,6 @@ void FDeferredShadingSceneRenderer::RenderDiffuseIndirectAndAmbientOcclusion(
 			&& ViewPipelineState.DiffuseIndirectMethod == EDiffuseIndirectMethod::Lumen
 			&& DenoiserOutputs.Textures[0] && !Substrate::IsSubstrateEnabled()
 			&& Scene->HasAnyDeferredToonVolume();
-		// [DeferredToon] Allocate only for Lumen views with a real short-range AO provider.
-		const bool bExportShortAO = bExportToonDiffuse && ScreenBentNormalParameters.ShortRangeAOMode > 0;
-		if (bExportShortAO && !SceneTextures.ToonLumenDiffuseBeforeShortAO)
-		{
-			SceneTextures.ToonLumenDiffuseBeforeShortAO = GraphBuilder.CreateTexture(
-				FRDGTextureDesc::Create2D(SceneColorTexture->Desc.Extent, PF_FloatRGBA,
-					FClearValueBinding::Transparent, TexCreate_ShaderResource | TexCreate_UAV),
-				TEXT("DeferredToon.LumenDiffuseBeforeShortAO"));
-			AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(SceneTextures.ToonLumenDiffuseBeforeShortAO), FVector4f(0, 0, 0, -1));
-		}
 
 		bool bEnableCopyPass = (!RHISupportsDualSourceBlending(ShaderPlatform) || CVarDiffuseIndirectForceCopyPass.GetValueOnRenderThread()) 
 								&& DenoiserOutputs.Textures[0];
@@ -1408,8 +1400,6 @@ void FDeferredShadingSceneRenderer::RenderDiffuseIndirectAndAmbientOcclusion(
                 ? GraphBuilder.CreateUAV(SceneTextures.ToonIndirectSpecular) : nullptr;
             PSParameters->ToonReflectionClassifierOutput = bExportToonDiffuse
                 ? GraphBuilder.CreateUAV(SceneTextures.ToonReflectionClassifier) : nullptr;
-			PSParameters->ToonLumenDiffuseBeforeShortAOOutput = bExportShortAO
-				? GraphBuilder.CreateUAV(SceneTextures.ToonLumenDiffuseBeforeShortAO) : nullptr; // [DeferredToon]
 			PSParameters->Substrate = Substrate::BindSubstrateGlobalUniformParameters(View);
 			PSParameters->SceneTexturesStruct = SceneTextures.UniformBuffer;
 			PSParameters->AmbientOcclusionStaticFraction = FMath::Clamp(View.FinalPostProcessSettings.AmbientOcclusionStaticFraction, 0.0f, 1.0f);
@@ -1991,10 +1981,7 @@ static void AddSkyReflectionPass(
 		bLumenStandaloneReflections, bIsTiledSSR, bHasHairCardsOrMeshes,
 		SubstrateTileMaterialType);
 
-	// [DeferredToon] Dynamic sky diffuse is a distinct producer from Lumen GI.
-	// Lumen views do not enable dynamic sky in this pass, preventing double capture.
-	const bool bExportSkyDiffuse = bSkyLight && bDynamicSkyLight && !Substrate::IsSubstrateEnabled()
-		&& SceneTextures.ToonIndirectDiffuse;
+	const bool bExportSkyDiffuse = View.bToonSkyDiffuseExported;
 	PermutationVector.Set<FReflectionEnvironmentSkyLightingPS::FToonExportSkyDiffuse>(bExportSkyDiffuse);
     const bool bExportSpecular = !Substrate::IsSubstrateEnabled() && SceneTextures.ToonIndirectSpecular;
     PermutationVector.Set<FReflectionEnvironmentSkyLightingPS::FToonExportSpecular>(bExportSpecular);
@@ -2347,7 +2334,10 @@ void FDeferredShadingSceneRenderer::RenderDeferredReflectionsAndSkyLighting(
 			}
 			else
 			{
-				// Typical path uses when Substrate is not enabled
+				// Sky lighting is selected per family, but a mixed family can also contain Lumen views.
+				View.bToonSkyDiffuseExported = bSkyLight && bDynamicSkyLight
+					&& ViewPipelineState.DiffuseIndirectMethod != EDiffuseIndirectMethod::Lumen
+					&& SceneTextures.ToonSkyDiffuseBeforeAO && SceneTextures.ToonIndirectDiffuse;
 				AddSkyReflectionPass(
 					GraphBuilder,
 					View,

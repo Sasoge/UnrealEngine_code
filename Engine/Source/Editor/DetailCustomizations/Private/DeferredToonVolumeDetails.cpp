@@ -124,8 +124,8 @@ void FDeferredToonVolumeDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBu
     .WholeRowContent()
     [
         SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(bChinese
-            ? TEXT("自动选择有效来源：Lumen 短程 AO / 普通天光综合遮蔽。50 查看原始遮蔽，54 查看来源，51 查看遮蔽二分。二分 AO 独立作用于直接与间接漫反射，间接光强度为 0 时仍生效；高光、反射、自发光不受此 AO 压暗。统一强度和旧分路仍只调整间接光。")
-            : TEXT("Auto source: Lumen short-range AO / dynamic sky occlusion. View 50: raw AO; 54: source; 51: AO two-tone mask. AO Two-Tone independently attenuates direct + indirect diffuse, even at zero indirect intensity. Specular, reflections and emission are excluded. Unified strength and legacy controls still affect indirect only.")))
+            ? TEXT("普通动态天光可用时，50 查看综合遮蔽，54 查看来源，51 查看分档。实时 AO 生效时，51 显示实时遮罩，55 查看原生 SSAO。二分遮蔽只压暗直接和间接漫反射。")
+            : TEXT("For dynamic SkyLight occlusion, views 50 and 54 show visibility and availability. View 51 shows the active band, including real-time SSAO when enabled. View 55 shows raw SSAO. Two-tone AO affects direct and indirect diffuse only.")))
     ];
     DetailBuilder.EditCategory(TEXT("Toon Material AO")).AddCustomRow(FText::FromString(TEXT("Material AO 材质遮蔽")))
     .WholeRowContent()

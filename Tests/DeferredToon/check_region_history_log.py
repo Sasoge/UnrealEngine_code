@@ -72,8 +72,9 @@ for name, result in results.items():
 assert not errors, errors
 required = {'compatible-style', 'compatible-style-return', 'ao-unshared', 'ao-shared',
             'reflection-unshared', 'reflection-shared'}
-if 'ao-source-on' in results:
-    required.update({'ao-contact-on', 'ao-contact-controls', 'ao-contact-off', 'ao-filter-restore'})
+native_gi = phases['initial']['expected']['AO'] == 'absent'
+if not native_gi:
+    required.update({'ao-filter-change', 'ao-filter-restore'})
 assert required <= results.keys(), required - results.keys()
-assert len(results) in (26, 32), len(results)
+assert len(results) == (26 if native_gi else 28), len(results)
 print(f'PASS: {len(results)} history transition phases; CPU acceptance/reset only')

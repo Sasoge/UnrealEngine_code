@@ -215,12 +215,12 @@ FText SToonLightingDebugger::Status() const
 FText SToonLightingDebugger::Description() const
 {
     if (!bPreviewActive) { return T(TEXT("单击视图按钮开始。只接管显示，不写入组件或全局 CVar。关闭面板／退出调试将恢复原设置。"), TEXT("Click a view to preview. Component properties and global CVars stay untouched. Close the tab or release preview to restore original settings.")); }
-    if (CurrentIndex == 51) { return T(TEXT("二分 AO：白为无遮挡，黑为遮蔽。先看 53 确认数据有效，再看 54 判断来源；下方可以切换滤波与历史诊断。"), TEXT("Binary AO: white = unoccluded, black = occluded. Check availability in 53 and provider in 54. Filter/history diagnostics are below.")); }
-    if (CurrentIndex == 54) { return T(TEXT("来源：青色 = Lumen 短程 AO；橙色 = 普通天光综合遮蔽；黑色 = 没有受支持的数据。"), TEXT("Provider: cyan = Lumen short AO; orange = dynamic sky occlusion; black = no supported input.")); }
-    if (CurrentIndex == 41 || CurrentIndex == 53 || CurrentIndex == 62 || CurrentIndex == 72 || CurrentIndex == 81 || CurrentIndex == 91)
+    if (CurrentIndex == 51) { return T(TEXT("分档遮罩中白色为无遮挡，黑色为遮蔽。实时 AO 输入见 55，普通天光遮蔽的有效性见 53。"), TEXT("White is unoccluded. View 55 shows raw SSAO. View 53 reports sky occlusion availability.")); }
+    if (CurrentIndex == 54) { return T(TEXT("橙色表示普通天光综合遮蔽可用，黑色表示不可用。实时 AO 请查看 55 和 51。"), TEXT("Orange indicates available dynamic sky occlusion. Black indicates no sky split. For SSAO use 55 and 51.")); }
+    if (CurrentIndex == 41 || CurrentIndex == 53 || CurrentIndex == 62 || CurrentIndex == 81 || CurrentIndex == 91)
         return T(TEXT("数据有效性：白为已提供，黑为未提供。有效的光照仍可能是黑色，不能用 RGB 是否明亮判断接口有效。"), TEXT("Availability: white = provided, black = unavailable. Valid lighting can still be black; RGB brightness is not a validity test."));
-    if (CurrentIndex == 50 || CurrentIndex == 55 || CurrentIndex == 61 || CurrentIndex == 71)
-        return T(TEXT("原始可见度：白为无遮挡，暗色为遮蔽。Lumen 与普通天光走不同来源；空白不能单独证明无遮挡，请同时检查对应有效性视图。"), TEXT("Raw visibility: white = unoccluded, dark = occluded. Lumen and sky use different providers. Inspect availability before interpreting an empty view."));
+    if (CurrentIndex == 50 || CurrentIndex == 55 || CurrentIndex == 61)
+        return T(TEXT("原始可见度中白色为无遮挡，暗色为遮蔽。55 查看 SSAO，50 和 61 查看天光遮蔽。"), TEXT("White indicates full visibility. View 55 shows SSAO. Views 50 and 61 show sky occlusion."));
     if (CurrentIndex == 42) { return T(TEXT("整层间接漫反射的明暗二分，包含照明与材质响应；它不是 51 的 AO 二分。"), TEXT("Two-tone selection of the entire indirect diffuse layer, including lighting/material response. This is not the AO mask in 51.")); }
     if (CurrentIndex == 22) { return T(TEXT("直接漫反射所选明暗档位：0 为最暗、1 为最亮。使用有效受光响应选择，不是材质底色亮度。"), TEXT("Selected direct-light band: 0 = darkest, 1 = brightest. Selected from effective illumination, not base-color brightness.")); }
     if (CurrentIndex == 80) { return T(TEXT("原生环境镜面反射颜色，保留当前路径的材质和遮蔽响应；不是直接光源高光。81 用于确认导出有效性。"), TEXT("Native environment reflection color with material/occlusion response. This is separate from direct highlights. View 81 checks availability.")); }
@@ -270,7 +270,7 @@ void SToonLightingDebugger::Build()
         {0,TEXT("00 · 输出与盒体"),TEXT("00 · Output / volume")},{1,TEXT("10 · 表面数据"),TEXT("10 · Surface")},
         {2,TEXT("20 · 直接漫反射"),TEXT("20 · Direct diffuse")},{3,TEXT("30 · 直接高光"),TEXT("30 · Direct specular")},
         {4,TEXT("40 · 间接漫反射"),TEXT("40 · Indirect diffuse")},{5,TEXT("50 · 综合遮蔽"),TEXT("50 · Occlusion")},
-        {6,TEXT("60 · 天光遮蔽"),TEXT("60 · Sky occlusion")},{7,TEXT("70 · Lumen 短程 AO"),TEXT("70 · Lumen short AO")},
+        {6,TEXT("60 · 天光遮蔽"),TEXT("60 · Sky occlusion")},
         {8,TEXT("80 · 环境反射"),TEXT("80 · Reflections")},{9,TEXT("90 · 自发光"),TEXT("90 · Emission")},
         {10,TEXT("100 · 阴影输入"),TEXT("100 · Shadow inputs")},{11,TEXT("110 · 实验分层"),TEXT("110 · Style layers")},{12,TEXT("120 · 描边"),TEXT("120 · Outlines")}, {13, TEXT("130 · 描边扩展与稳定"), TEXT("130 · Outline Extras and Stability")}};
     for (const FGroup& G : Groups)

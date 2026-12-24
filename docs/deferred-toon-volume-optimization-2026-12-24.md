@@ -1,5 +1,6 @@
 # 关闭 Lumen 后，Toon 盒体的 GPU 时间花在哪儿？
 
+> 本文记录 2026-12-24 的性能基线。旧 Lumen 接触暗块实验已移除，当前 AO 调度与耗时见[帧流程第 4 节](deferred-toon-frame-walkthrough.md)。
 2026-12-24 · `Level_Day_Kogecha` · 基线 `cd289f2` → 优化版 `bc20b7c`
 
 [一帧的渲染流程](deferred-toon-frame-walkthrough.md) · [盒体合批](deferred-toon-volume-batching.md) · [区域着色](deferred-toon-region-shading-architecture.md)
@@ -129,7 +130,6 @@ r.SSR.Quality 3
 r.DistanceFieldAO 0
 r.AmbientOcclusionLevels -1
 r.Toon.DeferredVolumes.AOFilterRadius 8
-r.Toon.DeferredVolumes.AOContact 0
 r.RDG.Events 3
 r.VSync 0
 t.MaxFPS 120

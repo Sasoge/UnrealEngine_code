@@ -19,7 +19,9 @@ v.set_edge_falloff(0)
 v.set_box_extent(unreal.Vector(100000,100000,100000))
 v.set_world_scale3d(unreal.Vector(1,1,1))
 v.set_world_location(unreal.Vector(0,0,0),False,False)
-position,rotation=editor.get_level_viewport_camera_info()
+# Pin the wall and its filtering support region independent of the user's viewport.
+position=unreal.Vector(-443.674251,-4919.226602,236.955125)
+rotation=unreal.Rotator(pitch=-7.399901,yaw=218.950320,roll=0)
 unreal.log('CITY_AO_CAMERA: '+str(position)+' '+str(rotation))
 out=Path(unreal.Paths.project_saved_dir())/'Automation/DeferredToonAOCity'
 out.mkdir(parents=True,exist_ok=True)
@@ -33,8 +35,11 @@ def pose(n):
     editor.set_level_viewport_camera_info(position+offsets[n],rotation)
 for s in ['r.AntiAliasingMethod 0','r.ScreenPercentage 100','ShowFlag.Tonemapper 0','ShowFlag.Bloom 0',
           'r.EyeAdaptation.PreExposureOverride 1','r.Toon.DeferredVolumes.AOFilterConservatism 0.5',
-          'r.Toon.DeferredVolumes.AOFilterDebug 0']:
+          'r.Toon.SSAO -1','r.DynamicGlobalIlluminationMethod 0','r.Lumen.DiffuseIndirect.Allow 0',
+          'r.DistanceFieldAO 0','r.Toon.DeferredVolumes.AOFilterDebug 0']:
     command(s)
+pose(0)
+v.set_indirect_occlusion_threshold(.8)
 phases=[]
 for method,r,c in [('raw',0,0),('filtered',8,0),('clean',8,1)]:
     for i in range(5):

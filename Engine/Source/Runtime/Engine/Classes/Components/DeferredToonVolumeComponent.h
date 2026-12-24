@@ -159,9 +159,9 @@ UENUM(BlueprintType)
 enum class EDeferredToonIndirectOcclusionMode : uint8
 {
     Native = 0 UMETA(DisplayName="Native (No Adjustment)"),
-    Unified = 1 UMETA(DisplayName="Unified (Automatic Source)"),
-    Legacy = 2 UMETA(DisplayName="Legacy Separate Settings"),
-    HardTwoTone = 3 UMETA(DisplayName="AO Two-Tone (Automatic Source)"),
+    Unified = 1 UMETA(DisplayName="Unified (SkyLight)"),
+    Legacy = 2 UMETA(DisplayName="Legacy Sky Settings"),
+    HardTwoTone = 3 UMETA(DisplayName="AO Two-Tone (SkyLight)"),
 };
 
 // [DeferredToon] Explicit values are permanent serialized/shader IDs, NOT console indices.
@@ -205,20 +205,20 @@ enum class EDeferredToonDebugView : uint8
     IndirectDiffuseCoverage = 26 UMETA(DisplayName="41 - Indirect Diffuse Availability"),
     IndirectDiffuseBand = 37 UMETA(DisplayName="42 - Indirect Diffuse Two-Tone Mask"),
     // Occlusion / 综合遮蔽
-    IndirectOcclusion = 33 UMETA(DisplayName="50 - Indirect Diffuse Occlusion (Automatic)"),
+    IndirectOcclusion = 33 UMETA(DisplayName="50 - Indirect Diffuse Occlusion (SkyLight)"),
     IndirectOcclusionBand = 38 UMETA(DisplayName="51 - AO Two-Tone Mask (White = Unoccluded)"),
-    IndirectDiffuseBeforeOcclusion = 34 UMETA(DisplayName="52 - Indirect Diffuse Before Occlusion (Automatic)"),
+    IndirectDiffuseBeforeOcclusion = 34 UMETA(DisplayName="52 - Indirect Diffuse Before Occlusion (SkyLight)"),
     IndirectOcclusionCoverage = 35 UMETA(DisplayName="53 - Indirect Occlusion Availability"),
-    IndirectOcclusionSource = 36 UMETA(DisplayName="54 - AO Source (Cyan=Lumen, Orange=Sky, Black=None)"),
+    IndirectOcclusionSource = 36 UMETA(DisplayName="54 - AO Source (Orange=Sky, Black=None)"),
     AmbientOcclusion = 9 UMETA(DisplayName="55 - Screen Space AO"),
     // Sky / 非 Lumen 天光
     SkyDiffuseBeforeAO = 27 UMETA(DisplayName="60 - Sky Diffuse Before AO"),
     SkyOcclusion = 28 UMETA(DisplayName="61 - Sky Combined AO (White = Unoccluded)"),
     SkyOcclusionCoverage = 29 UMETA(DisplayName="62 - Sky AO Split Availability"),
-    // Lumen short AO / Lumen 短程 AO
-    LumenDiffuseBeforeShortAO = 31 UMETA(DisplayName="70 - Lumen Diffuse Before Short Range AO"),
-    LumenShortRangeAO = 30 UMETA(DisplayName="71 - Lumen Short Range AO (White = Unoccluded)"),
-    LumenShortRangeAOCoverage = 32 UMETA(DisplayName="72 - Lumen Short Range AO Availability"),
+    // Serialization only. Retired views load as selected output. Do not reuse IDs 30-32.
+    LumenDiffuseBeforeShortAO = 31 UMETA(Hidden),
+    LumenShortRangeAO = 30 UMETA(Hidden),
+    LumenShortRangeAOCoverage = 32 UMETA(Hidden),
     // Reflections / 环境镜面反射
     IndirectSpecular = 41 UMETA(DisplayName="80 - Indirect Specular (Environment Reflections)"),
     IndirectSpecularCoverage = 42 UMETA(DisplayName="81 - Indirect Specular Availability"),
@@ -524,7 +524,7 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Screen Space AO", meta=(DisplayName="Real-Time AO Strength", DisplayPriority="2", ClampMin="0.0", ClampMax="1.0", EditCondition="ScreenSpaceAOMode != EDeferredToonScreenSpaceAOMode::Disabled && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Attenuate graded direct and indirect diffuse in occluded areas. 0.35 keeps 65 percent. Does not darken highlights, reflections or emission."))
     float ScreenSpaceAOStrength = 0.35f;
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Occlusion", meta=(DisplayName="Occlusion Control", DisplayPriority="0", EditCondition="OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Unified automatically uses Lumen short-range AO or dynamic SkyLight occlusion. Native disables this combined AO adjustment; Material AO has separate controls. Legacy preserves older separate settings."))
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Occlusion", meta=(DisplayName="Occlusion Control", DisplayPriority="0", EditCondition="OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Adjust dynamic SkyLight occlusion when available. Real-Time AO takes precedence when active. Material AO is independent. Lumen GI retains native occlusion."))
     EDeferredToonIndirectOcclusionMode IndirectOcclusionMode = EDeferredToonIndirectOcclusionMode::Native;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Material AO", meta=(DisplayName="Material AO Mode", DisplayPriority="0", EditCondition="OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Adds an independent artistic attenuation from the material Ambient Occlusion input to graded direct + indirect diffuse and direct highlights, including material highlight endpoints. Works at zero indirect intensity. Native GI/reflection AO is retained, so enabling this can add darkening. No real-time AO filtering/history is used. Unsupported surfaces are neutral. Views 14/15/16 show raw input/applied attenuation/availability."))
@@ -556,14 +556,6 @@ public:
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Occlusion", AdvancedDisplay, meta=(DisplayName="Color Replacement", ClampMin="0.0", ClampMax="1.0", EditCondition="IndirectOcclusionMode == EDeferredToonIndirectOcclusionMode::Legacy && bOverrideSkyOcclusion && bOverrideIndirectDiffuse && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="0 preserves graded indirect color. 1 applies Occlusion Color weighted by native combined sky occlusion and Occlusion Strength. White AO pixels remain unchanged."))
     float SkyOcclusionColorReplaceWeight = 0.0f;
-
-    // [DeferredToon] Stage one: native visibility preview and strength only.
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Occlusion", AdvancedDisplay, meta=(DisplayName="Adjust Lumen Short Range AO", EditCondition="IndirectOcclusionMode == EDeferredToonIndirectOcclusionMode::Legacy && bOverrideIndirectDiffuse && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Enable independent indirect diffuse first. Controls only Lumen's separate short-range diffuse AO; traced GI shadows, direct light and specular remain unchanged."))
-    bool bOverrideLumenShortRangeAO = false;
-
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Occlusion", AdvancedDisplay, meta=(DisplayName="Short Range AO Strength", ClampMin="0.0", ClampMax="1.0", EditCondition="IndirectOcclusionMode == EDeferredToonIndirectOcclusionMode::Legacy && bOverrideLumenShortRangeAO && bOverrideIndirectDiffuse && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="1 preserves the native result; 0 removes only the separate short-range diffuse AO. Missing data preserves the original lighting. Indirect color replacement at 1 hides the lighting difference."))
-    float LumenShortRangeAOStrength = 1.0f;
-
 
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Textures", meta=(DisplayName="Shadow Texture (2D)", DisplayPriority="0", EditCondition="(OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade || OutputMode == EDeferredToonVolumeOutputMode::ToonRecompose) || OutputMode == EDeferredToonVolumeOutputMode::NativeComposite", EditConditionHides, ToolTip="Optional box-local triplanar texture. Each band controls its texture influence; in two-band mode it affects the shadow region."))
@@ -688,8 +680,6 @@ public:
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetSkyOcclusionStrength(float NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetSkyOcclusionColor(FLinearColor NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetSkyOcclusionColorReplaceWeight(float NewValue);
-    UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetOverrideLumenShortRangeAO(bool NewValue);
-    UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetLumenShortRangeAOStrength(float NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetShadowTexture(UTexture2D* NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetShadowTextureWeight(float NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetShadowTextureTiling(FVector2D NewValue);

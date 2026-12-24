@@ -1,6 +1,6 @@
 # 盒体调试视图：分组索引与兼容性
 
-更新：2026-11-11（新增描边 120～124，保留所有已有编号与序列化 ID）。
+2026-12-25 更新。登记表现有 66 项，公开编号 70～72 已退役，其他索引及对应的内部编号保持不变。
 
 82 现同时显示网格 `ToonReflection` 标签与带标签投射贴花的覆盖：白色为完整接收，黑色为不接收，灰色为贴花部分透明。贴花的透明孔洞不应变成白色；具体用法见[反射接收标签](deferred-toon-reflection-receiver-tags.md)。
 
@@ -15,9 +15,9 @@
 | 20～29 | 直接漫反射 | 20 有效颜色；21 受光响应；22 明暗档位 |
 | 30～39 | 直接镜面高光 | 30 原生高光；31 硬边遮罩；32 加工后颜色 |
 | 40～49 | 间接漫反射 | 40 原生颜色；41 有效性；42 整层二分遮罩 |
-| 50～59 | 综合遮蔽 | 50 原始遮蔽；51 AO 二分；53 有效性；54 来源；55 屏幕 AO |
+| 50～59 | 综合遮蔽 | 50 天光可见度，51 当前遮罩，53 天光有效性，54 天光来源，55 原生 SSAO |
 | 60～69 | 非 Lumen 天光分路 | 60 AO 前漫反射；61 综合遮蔽；62 有效性 |
-| 70～79 | Lumen 短程 AO 分路 | 70 短程 AO 前漫反射；71 短程 AO；72 有效性 |
+| 70～79 | 保留 | 原短程 AO 预览 70～72 已移除，输入这些编号会回到正常输出 |
 | 80～89 | 环境镜面反射 | 80 原始颜色；81 有效性；82 接收标签；83 风格化颜色；84 亮度档位；85 历史接受范围 |
 | 90～99 | 材质自发光 | 90 颜色；91 有效性 |
 | 100～109 | 阴影输入与旧版诊断 | 100 原生遮挡；101 艺术阴影通道；102 组合遮罩 |
@@ -76,18 +76,15 @@ r.Toon.DeferredVolumes.DebugView 80
 | 40 | 间接漫反射 | `IndirectDiffuse` | 25 |
 | 41 | 间接漫反射数据有效性 | `IndirectDiffuseCoverage` | 26 |
 | 42 | 间接漫反射二分遮罩 | `IndirectDiffuseBand` | 37 |
-| 50 | 间接漫反射综合遮蔽（自动） | `IndirectOcclusion` | 33 |
+| 50 | 间接漫反射综合遮蔽（天光） | `IndirectOcclusion` | 33 |
 | 51 | 遮蔽二分遮罩（白为无遮挡） | `IndirectOcclusionBand` | 38 |
-| 52 | 遮蔽前间接漫反射（自动） | `IndirectDiffuseBeforeOcclusion` | 34 |
-| 53 | 综合遮蔽数据有效性 | `IndirectOcclusionCoverage` | 35 |
-| 54 | 遮蔽来源（青=Lumen，橙=天光，黑=无） | `IndirectOcclusionSource` | 36 |
+| 52 | 遮蔽前间接漫反射（天光） | `IndirectDiffuseBeforeOcclusion` | 34 |
+| 53 | 天光综合遮蔽数据有效性 | `IndirectOcclusionCoverage` | 35 |
+| 54 | 遮蔽来源（橙=天光，黑=无） | `IndirectOcclusionSource` | 36 |
 | 55 | 屏幕空间 AO | `AmbientOcclusion` | 9 |
 | 60 | 天光漫反射（AO 前） | `SkyDiffuseBeforeAO` | 27 |
 | 61 | 天光综合遮蔽（白为无遮挡） | `SkyOcclusion` | 28 |
 | 62 | 天光遮蔽数据有效性 | `SkyOcclusionCoverage` | 29 |
-| 70 | Lumen 漫反射（短程 AO 前） | `LumenDiffuseBeforeShortAO` | 31 |
-| 71 | Lumen 短程 AO（白为无遮挡） | `LumenShortRangeAO` | 30 |
-| 72 | Lumen 短程 AO 数据有效性 | `LumenShortRangeAOCoverage` | 32 |
 | 80 | 间接镜面反射（环境反射） | `IndirectSpecular` | 41 |
 | 81 | 间接镜面反射可用范围 | `IndirectSpecularCoverage` | 42 |
 | 82 | 反射接收标签（ToonReflection） | `ReflectionReceiver` | 50（新增） |
@@ -123,7 +120,7 @@ r.Toon.DeferredVolumes.DebugView 80
 
 2026-11-09：85 追加后 `Engine.DeferredToon.DebugViewIndices` 通过，覆盖 54 个视图；正常 PIE 帧验证了历史接受、切镜头拒绝和恢复。详细数值见[反射结果风格化优化记录 02](deferred-toon-reflection-result-style.md)。
 
-1. `EDeferredToonDebugView` 的枚举名称和显式数值保持原样，仅调整声明顺序与显示标签。已有场景、蓝图和组件保存的选择不需要重新设置；例如旧资产的 `IndirectSpecular = 41` 仍指向环境镜面反射，界面现在显示 80。
+1. 资产保存枚举名和内部 ID。例如 `IndirectSpecular = 41` 在界面仍显示 80。内部 30～32 仅保留隐藏枚举供旧资产反序列化，组件加载时回到默认合成。禁止将这三个值改作其他视图。
 2. 控制台数值采用新索引，旧的控制台配置、快捷键和外部脚本需要按表迁移。例如旧 `DebugView 38` 现在应写 `DebugView 51`；旧 `DebugView 41` 应写 `DebugView 80`。不根据数值猜测新旧版本，避免同号歧义。
 3. C++ / Python / Blueprint API 继续使用具名枚举（例如 `INDIRECT_SPECULAR`）。不要把新公开索引直接强制转换成组件枚举。枚举转整数得到的是稳定内部 ID。
 4. `DeferredToonDebugViews.h` 是公开索引、具名枚举、控制台帮助和中文显示名称的共享表。Renderer 只在读取全局 CVar 时转换一次；组件直接传稳定 ID。Shader 分支、AO 历史判断和后处理调试路径仍使用稳定 ID。

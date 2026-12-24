@@ -38,8 +38,16 @@ bool FDeferredToonDebugIndicesTest::RunTest(const FString& Parameters)
         PreviousPublic = Entry.PublicIndex;
         PreviousEnumIndex = EnumIndex;
     }
-    TestEqual(TEXT("All shader views represented"), StableIds.Num(), 69);
-    for (int32 Id = 0; Id <= 68; ++Id) { TestTrue(TEXT("Shader ID covered"), StableIds.Contains(Id)); }
+    TestEqual(TEXT("All shader views represented"), StableIds.Num(), 66);
+    for (int32 Id = 0; Id <= 68; ++Id)
+    {
+        const bool bRetired = Id >= 30 && Id <= 32;
+        TestEqual(TEXT("Only active IDs have render views"), StableIds.Contains(Id), !bRetired);
+        if (bRetired)
+        {
+            TestTrue(TEXT("Retired enum values hidden"), Enum->HasMetaData(TEXT("Hidden"), Enum->GetIndexByValue(Id)));
+        }
+    }
     TestEqual(TEXT("Outline history public index"), ToShaderId(132), 66);
     TestEqual(TEXT("OutlineMask public index"), ToShaderId(120), 54);
     TestEqual(TEXT("OutlineSilhouette public index"), ToShaderId(121), 55);
@@ -57,7 +65,7 @@ bool FDeferredToonDebugIndicesTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("Material weights public index"), ToShaderId(18), 68);
     TestEqual(TEXT("Material highlight color public index"), ToShaderId(33), 45);
     TestEqual(TEXT("Material highlight availability public index"), ToShaderId(34), 46);
-    for (int32 Invalid : {-1, 4, 9, 19, 29, 39, 49, 59, 69, 79, 89, 99, 109, 112, 255, 256, MAX_int32})
+    for (int32 Invalid : {-1, 4, 9, 19, 29, 39, 49, 59, 69, 70, 71, 72, 79, 89, 99, 109, 112, 255, 256, MAX_int32})
     {
         TestEqual(TEXT("Reserved/invalid index -> selected output"), ToShaderId(Invalid), 0);
     }

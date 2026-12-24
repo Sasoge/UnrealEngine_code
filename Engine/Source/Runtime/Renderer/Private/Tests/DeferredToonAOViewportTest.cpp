@@ -26,10 +26,8 @@ bool FDeferredToonAOViewportTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Horizontal output includes all vertical kernel taps"), R.Horizontal == FIntRect(336,178,864,522));
     TestTrue(TEXT("Seed always covers the entire view"), R.ForStage(0, FIntPoint::ZeroValue, View) == View);
     TestTrue(TEXT("Final history cannot advertise the incomplete work fringe"), R.ForStage(5, FIntPoint::ZeroValue, View) == R.Valid);
-    TestTrue(TEXT("Contact history excludes the one-pixel classification halo"), R.ForStage(7, FIntPoint::ZeroValue, View) == R.Valid);
-    TestTrue(TEXT("Contact grow taps cover the valid edge"), Expand(R.Valid, 1, 1, View) == FIntRect(339,189,861,511));
     const FWorkRects Full(View, View, 8);
-    for (int32 Stage = 0; Stage < 8; ++Stage)
+    for (int32 Stage = 0; Stage < 7; ++Stage)
     {
         TestTrue(TEXT("Full coverage and diagnostics are unchanged"), Full.ForStage(Stage, FIntPoint(1,0), View) == View);
     }

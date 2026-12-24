@@ -138,11 +138,9 @@ void Apply(bool bChinese)
         {TEXT("IndirectDiffuseStyle"), TEXT("着色方式"), TEXT("原有调色保留乘色与替换；严格二分只输出亮、暗两种颜色，不保留档内原生亮度渐变。")},
         {TEXT("IndirectDiffuseThreshold"), TEXT("明暗阈值"), TEXT("对去预曝光的间接漫反射亮度做硬切换，先于作者强度。遮蔽二分模式使用 AO 前光照分档，最后再施加独立 AO；其他遮蔽模式保持原调整顺序。数据含材质颜色，深色材质可能进入暗档；零光照始终为暗档。不是归一化数值，可大于 1。")},
         {TEXT("IndirectDiffuseDarkColor"), TEXT("暗部颜色"), TEXT("严格二分的固定暗色；上方颜色作为亮色。不乘材质底色，不应用颜色替换或旧天光渐变染色；最终仍经过 UE 曝光与抗锯齿。")},
-        {TEXT("IndirectOcclusionMode"), TEXT("遮蔽控制"), TEXT("统一控制会自动选择 Lumen 短程 AO 或普通天光综合遮蔽。原生模式关闭这一路综合遮蔽调整，材质遮蔽由独立参数控制；旧版分路模式保留旧资产效果。")},
+        {TEXT("IndirectOcclusionMode"), TEXT("遮蔽控制"), TEXT("调整普通动态天光的综合遮蔽。实时 AO 生效时优先使用实时 AO。材质遮蔽保持独立，Lumen GI 保留原生遮蔽。")},
         {TEXT("IndirectOcclusionStrength"), TEXT("遮蔽强度"), TEXT("遮蔽二分：在调色和分档后独立压暗直接与间接漫反射，1 使遮蔽区的漫反射归零，0 移除该 AO。间接强度或保留其他光照为 0、关闭间接调色时仍生效。高光、环境反射和自发光不乘此 AO。统一强度仍只调整原生间接光：1 保留原生 AO，0 恢复遮蔽前间接光。无有效 AO 数据时不压暗。")},
         {TEXT("IndirectOcclusionThreshold"), TEXT("遮蔽二分阈值"), TEXT("原生 AO 可见度低于阈值时进入遮蔽区，等于阈值为无遮挡。值越高遮蔽区越大。只把 AO 分成两档；先恢复 AO 前间接光，经过调色或分档后对直接与间接漫反射一起施加遮蔽。视图 51 查看黑白分区。")},
-        {TEXT("bOverrideLumenShortRangeAO"), TEXT("独立调整短程 AO"), TEXT("先启用独立调整间接漫反射。仅控制 Lumen 独立短程漫反射遮蔽；保留追踪形成的 GI 暗影、直接光和高光。")},
-        {TEXT("LumenShortRangeAOStrength"), TEXT("短程 AO 强度"), TEXT("1 保留原生结果；0 移除独立短程漫反射 AO。无有效数据时保持原结果。间接光颜色替换为 1 时，会覆盖这部分照明差异。")},
         {TEXT("bOverrideSkyOcclusion"), TEXT("独立调整天光遮蔽"), TEXT("先启用独立调整间接漫反射。仅支持普通动态 SkyLight；Lumen 和不支持的像素保持原结果。")},
         {TEXT("SkyOcclusionStrength"), TEXT("遮蔽强度"), TEXT("1 保留原生遮蔽；0 恢复局部 AO、弯曲法线和遮蔽染色应用前的天光漫反射。保留云遮蔽，不改变直接光阴影。")},
         {TEXT("SkyOcclusionColor"), TEXT("遮蔽颜色"), TEXT("遮蔽区域的线性替换色，只改变间接漫反射，不给直接光和反射染色。最终仍经过曝光与色调映射。")},
@@ -298,9 +296,9 @@ void Apply(bool bChinese)
     TranslateEnum(TEXT("/Script/Engine.EDeferredToonMaterialOcclusionMode"), MaterialOcclusionModes, bChinese);
     const FEnumText OcclusionModes[] = {
         {TEXT("Native"), TEXT("原生（不调整）")},
-        {TEXT("Unified"), TEXT("统一控制（自动来源）")},
-        {TEXT("Legacy"), TEXT("旧版分路设置（兼容）")},
-        {TEXT("HardTwoTone"), TEXT("遮蔽二分（自动来源）")},
+        {TEXT("Unified"), TEXT("统一控制（天光）")},
+        {TEXT("Legacy"), TEXT("旧版天光设置（兼容）")},
+        {TEXT("HardTwoTone"), TEXT("遮蔽二分（天光）")},
     };
     TranslateEnum(TEXT("/Script/Engine.EDeferredToonIndirectOcclusionMode"), OcclusionModes, bChinese);
     // [DeferredToon] Enum labels use the same editor-only language toggle.
@@ -350,8 +348,8 @@ void Apply(bool bChinese)
         {TEXT("IndirectDiffuse"), TEXT("间接漫反射")},
         {TEXT("SkyDiffuseBeforeAO"), TEXT("天光漫反射（AO 前）")}, // [DeferredToon]
         {TEXT("SkyOcclusion"), TEXT("天光综合遮蔽")},
-        {TEXT("IndirectOcclusion"), TEXT("间接漫反射综合遮蔽（自动）")},
-        {TEXT("IndirectDiffuseBeforeOcclusion"), TEXT("遮蔽前间接漫反射（自动）")},
+        {TEXT("IndirectOcclusion"), TEXT("间接漫反射综合遮蔽（天光）")},
+        {TEXT("IndirectDiffuseBeforeOcclusion"), TEXT("遮蔽前间接漫反射（天光）")},
         {TEXT("DeprecatedShadowBuffer"), TEXT("旧版阴影缓冲（已弃用）")},
     };
     TranslateEnum(TEXT("/Script/Engine.EDeferredToonStyleInputId"), Enum3, bChinese);

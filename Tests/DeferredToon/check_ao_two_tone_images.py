@@ -23,34 +23,33 @@ equal('missing-native','missing-hard')
 assert read('missing-valid').max()<5
 assert read('missing-mask').min()>250,'Unavailable AO must remain neutral white'
 box=read('box').mean(axis=2)>250
-for provider in ['lumen','sky']:
-    valid=(read(provider+'-valid').mean(axis=2)>100)&box
-    assert valid.mean()>.2
-    fractions=[]
-    for key in ['low','mid','high']:
-        mask=read(provider+'-mask-'+key).mean(axis=2)
-        mid=((mask>5)&(mask<250)&valid).sum()/valid.sum()
-        fraction=(mask[valid]<127).mean()
-        fractions.append(fraction)
-        print(provider,key,'intermediate fraction',mid,'occluded fraction',fraction)
-        assert mid<.001,'AO mask contains smooth transitions'
-    assert fractions[0]<=fractions[1]<=fractions[2]
-    assert fractions[2]-fractions[0]>.001,'AO threshold does not affect coverage'
-    mask=read(provider+'-mask-mid').mean(axis=2)
-    lit=interior(valid&(mask>250))
-    dark=interior(valid&(mask<5))
-    assert lit.sum()>1000 and dark.sum()>20,'Missing measurable lit/dark interiors'
-    before=read(provider+'-before'); hard=read(provider+'-hard'); half=read(provider+'-half')
-    unchanged=float(np.abs(before[lit]-hard[lit]).mean())
-    print(provider,'unoccluded GI MAE',unchanged,'dark mean',hard[dark].mean())
-    assert unchanged<3,'Unoccluded GI was recolored or double-occluded'
-    assert hard[dark].mean()<5,'Hard AO region did not darken'
-    assert before[dark].mean()>half[dark].mean()>hard[dark].mean(), 'AO strength ordering broken'
-    # GI must retain its spatial variation in unoccluded regions; it is not a
-    # two-color replacement. Evaluate a robust dynamic range, not noise count.
-    light=hard[lit].mean(axis=1)
-    span=float(np.percentile(light,90)-np.percentile(light,10))
-    print(provider,'preserved GI range',span)
-    assert span>10,'GI was flattened along with AO'
+valid=(read('sky-valid').mean(axis=2)>100)&box
+assert valid.mean()>.2
+fractions=[]
+for key in ['low','mid','high']:
+    mask=read('sky-mask-'+key).mean(axis=2)
+    mid=((mask>5)&(mask<250)&valid).sum()/valid.sum()
+    fraction=(mask[valid]<127).mean()
+    fractions.append(fraction)
+    print('sky',key,'intermediate fraction',mid,'occluded fraction',fraction)
+    assert mid<.001,'AO mask contains smooth transitions'
+assert fractions[0]<=fractions[1]<=fractions[2]
+assert fractions[2]-fractions[0]>.001,'AO threshold does not affect coverage'
+mask=read('sky-mask-mid').mean(axis=2)
+lit=interior(valid&(mask>250))
+dark=interior(valid&(mask<5))
+assert lit.sum()>1000 and dark.sum()>20,'Missing measurable lit/dark interiors'
+before=read('sky-before'); hard=read('sky-hard'); half=read('sky-half')
+unchanged=float(np.abs(before[lit]-hard[lit]).mean())
+print('sky','unoccluded GI MAE',unchanged,'dark mean',hard[dark].mean())
+assert unchanged<3,'Unoccluded GI was recolored or double-occluded'
+assert hard[dark].mean()<5,'Hard AO region did not darken'
+assert before[dark].mean()>half[dark].mean()>hard[dark].mean(), 'AO strength ordering broken'
+# GI must retain its spatial variation in unoccluded regions; it is not a
+# two-color replacement. Evaluate a robust dynamic range, not noise count.
+light=hard[lit].mean(axis=1)
+span=float(np.percentile(light,90)-np.percentile(light,10))
+print('sky','preserved GI range',span)
+assert span>10,'GI was flattened along with AO'
 assert read('sky-mask-tsr').shape==read('sky-mask-mid').shape
 print('AO_TWO_TONE_IMAGE_PASS')

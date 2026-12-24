@@ -1,4 +1,6 @@
-# Lumen 短程 AO 独立控制（第一阶段）
+# 归档 · Lumen 短程 AO 独立控制
+
+> 2026-12-25 已移除自定义分路。下文记录旧版算法与测量，旧参数、预览和脚本不再可用。引擎原生 Lumen 短程 AO 保留。当前入口见[天光与 SSAO](deferred-toon-unified-occlusion.md)。
 
 > 调试编号说明（2026-10-26）：本文保留当时的旧编号，运行命令和界面请按[新版索引对照表](deferred-toon-debug-view-indices.md)换算；`AOFilterDebug` 子模式编号不变。
 
@@ -31,7 +33,7 @@ Bent Normal 模式取 `saturate(length(UnpackScreenBentNormal(...)))`；scalar �
 
 资源 `FSceneTextures::ToonLumenDiffuseBeforeShortAO` 为 RGBA16F，只在场景有盒体、正常 Lumen 渲染且原生合成阶段提供独立短程 AO 时分配。每帧首次分配全尺寸清为 `(0,0,0,-1)`；所有盒体共享。RDG 显式跟踪 UAV 写入、SRV 读取；没有改变 Pass 顺序。1920×1080 约增加 15.8 MiB，加一次清理和导出/采样。尚无专项 GPU 性能测量。
 
-## 操作
+## 历史操作（已失效）
 
 1. 输出模式选择“直接光调色 / Direct Light Grade”。
 2. 在“间接漫反射”启用“独立调整间接漫反射”。观察 AO 时使用强度 1、白色、颜色替换 0；颜色替换 1 会覆盖间接照明差异。
@@ -62,7 +64,7 @@ AdjustedIndirect = max(E + (max(U, 0) - max(N, 0)) * K * (1-strength), 0)
 
 此处保留既有对雾、透明等后续合成的残差预算限制，并非对这些复杂合成精确逆运算。
 
-## 验证
+## 历史验证（旧脚本已移除）
 
 `Tests/DeferredToon/verify_indirect_diffuse_editor.py -ToonLumenShortAO` 在临时、不保存的场景中覆盖：中性兼容、0/0.5/1 强度、真实 AO 空间变化、曝光、强制 copy 合成、直接分档隔离、TSR 降分辨率、Bent Normal/scalar 两种编码、关闭 AO、提前积分模式及非 Lumen 回退、模式恢复。图像断言见 `check_lumen_short_ao_images.py`。
 

@@ -53,20 +53,16 @@ inline constexpr FEntry Entries[] =
     {41, EDeferredToonDebugView::IndirectDiffuseCoverage, TEXT("IndirectDiffuseCoverage"), TEXT("Indirect Diffuse Availability"), TEXT("间接漫反射数据有效性"), false},
     {42, EDeferredToonDebugView::IndirectDiffuseBand, TEXT("IndirectDiffuseBand"), TEXT("Indirect Diffuse Two-Tone Mask"), TEXT("间接漫反射二分遮罩"), false},
     // Occlusion / 综合遮蔽
-    {50, EDeferredToonDebugView::IndirectOcclusion, TEXT("IndirectOcclusion"), TEXT("Indirect Diffuse Occlusion (Automatic)"), TEXT("间接漫反射综合遮蔽（自动）"), false},
+    {50, EDeferredToonDebugView::IndirectOcclusion, TEXT("IndirectOcclusion"), TEXT("Indirect Diffuse Occlusion (SkyLight)"), TEXT("间接漫反射综合遮蔽（天光）"), false},
     {51, EDeferredToonDebugView::IndirectOcclusionBand, TEXT("IndirectOcclusionBand"), TEXT("AO Two-Tone Mask (White = Unoccluded)"), TEXT("遮蔽二分遮罩（白为无遮挡）"), false},
-    {52, EDeferredToonDebugView::IndirectDiffuseBeforeOcclusion, TEXT("IndirectDiffuseBeforeOcclusion"), TEXT("Indirect Diffuse Before Occlusion (Automatic)"), TEXT("遮蔽前间接漫反射（自动）"), false},
+    {52, EDeferredToonDebugView::IndirectDiffuseBeforeOcclusion, TEXT("IndirectDiffuseBeforeOcclusion"), TEXT("Indirect Diffuse Before Occlusion (SkyLight)"), TEXT("遮蔽前间接漫反射（天光）"), false},
     {53, EDeferredToonDebugView::IndirectOcclusionCoverage, TEXT("IndirectOcclusionCoverage"), TEXT("Indirect Occlusion Availability"), TEXT("综合遮蔽数据有效性"), false},
-    {54, EDeferredToonDebugView::IndirectOcclusionSource, TEXT("IndirectOcclusionSource"), TEXT("AO Source (Cyan=Lumen, Orange=Sky, Black=None)"), TEXT("遮蔽来源（青=Lumen，橙=天光，黑=无）"), false},
+    {54, EDeferredToonDebugView::IndirectOcclusionSource, TEXT("IndirectOcclusionSource"), TEXT("AO Source (Orange=Sky, Black=None)"), TEXT("遮蔽来源（橙=天光，黑=无）"), false},
     {55, EDeferredToonDebugView::AmbientOcclusion, TEXT("AmbientOcclusion"), TEXT("Screen Space AO"), TEXT("屏幕空间 AO"), false},
     // Sky / 非 Lumen 天光
     {60, EDeferredToonDebugView::SkyDiffuseBeforeAO, TEXT("SkyDiffuseBeforeAO"), TEXT("Sky Diffuse Before AO"), TEXT("天光漫反射（AO 前）"), false},
     {61, EDeferredToonDebugView::SkyOcclusion, TEXT("SkyOcclusion"), TEXT("Sky Combined AO (White = Unoccluded)"), TEXT("天光综合遮蔽（白为无遮挡）"), false},
     {62, EDeferredToonDebugView::SkyOcclusionCoverage, TEXT("SkyOcclusionCoverage"), TEXT("Sky AO Split Availability"), TEXT("天光遮蔽数据有效性"), false},
-    // Lumen short AO / Lumen 短程 AO
-    {70, EDeferredToonDebugView::LumenDiffuseBeforeShortAO, TEXT("LumenDiffuseBeforeShortAO"), TEXT("Lumen Diffuse Before Short Range AO"), TEXT("Lumen 漫反射（短程 AO 前）"), false},
-    {71, EDeferredToonDebugView::LumenShortRangeAO, TEXT("LumenShortRangeAO"), TEXT("Lumen Short Range AO (White = Unoccluded)"), TEXT("Lumen 短程 AO（白为无遮挡）"), false},
-    {72, EDeferredToonDebugView::LumenShortRangeAOCoverage, TEXT("LumenShortRangeAOCoverage"), TEXT("Lumen Short Range AO Availability"), TEXT("Lumen 短程 AO 数据有效性"), false},
     // Reflections / 环境镜面反射
     {80, EDeferredToonDebugView::IndirectSpecular, TEXT("IndirectSpecular"), TEXT("Indirect Specular (Environment Reflections)"), TEXT("间接镜面反射（环境反射）"), false},
     {81, EDeferredToonDebugView::IndirectSpecularCoverage, TEXT("IndirectSpecularCoverage"), TEXT("Indirect Specular Availability"), TEXT("间接镜面反射可用范围"), false},
@@ -118,7 +114,7 @@ inline const TCHAR* GetConsoleHelp()
     {
         FString Result(TEXT("Deferred toon grouped debug indices (not serialized enum IDs).\n"
             "0-3 output; 10s surface; 20s direct diffuse; 30s direct specular; 40s indirect diffuse;\n"
-            "50s occlusion; 60s sky; 70s Lumen short AO; 80s reflections; 90s emission; 100s shadow inputs; 110s style layers; 120s outlines.\n"
+            "50s occlusion; 60s sky; 80s reflections; 90s emission; 100s shadow inputs; 110s style layers; 120s outlines.\n"
             "Unused or invalid indices select output 0. Per-volume selections override this CVar.\n"));
         for (const FEntry& Entry : Entries)
         {

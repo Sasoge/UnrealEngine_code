@@ -84,8 +84,8 @@ phases = [
     ('motion-accepted', 4, lambda: debug(4), True),
     ('cut-accepted', 1, lambda: (debug(4), pc.player_camera_manager.set_game_camera_cut_this_frame()), False),
     ('recovered', 2, lambda: debug(4), False),
-    ('source-disabled', 2, lambda: (debug(4), cmd('r.Lumen.ScreenProbeGather.ShortRangeAO 0')), False),
-    ('source-restored', 2, lambda: cmd('r.Lumen.ScreenProbeGather.ShortRangeAO 1'), False),
+    ('source-disabled', 2, lambda: (cmd('ShowFlag.SkyLighting 0'), cmd('r.Toon.DeferredVolumes.DebugView 53')), False),
+    ('source-restored', 2, lambda: (cmd('ShowFlag.SkyLighting 1'), cmd('r.Toon.DeferredVolumes.DebugView 51')), False),
     ('tsr', 12, lambda: (debug(0), cmd('r.AntiAliasingMethod 4'), cmd('r.ScreenPercentage 67')), True),
     ('tsr-accepted', 2, lambda: debug(4), False),
     ('tsr-static-off', 24, lambda: (debug(0), hysteresis(0)), False),
@@ -131,6 +131,10 @@ def tick(delta):
                       'r.Toon.DeferredVolumes.DebugView 51', 'r.Toon.DeferredVolumes.AOFilterDebug 0',
                       't.IdleWhenNotForeground 0', 'r.Toon.DeferredVolumes.AOFilterRadius 8']:
                 cmd(s)
+            cmd('r.Toon.SSAO -1')
+            cmd('r.DistanceFieldAO 1')
+            cmd('r.DynamicGlobalIlluminationMethod 0')
+            sky_only()
             unreal.log('AO_TEMPORAL_PIE: ' + str(position) + ' ' + str(rotation))
         if pending is not None:
             if not pending.exists():

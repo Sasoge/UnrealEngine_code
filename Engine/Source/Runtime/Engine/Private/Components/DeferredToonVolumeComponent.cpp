@@ -67,9 +67,16 @@ void UDeferredToonVolumeComponent::Serialize(FArchive& Ar)
 void UDeferredToonVolumeComponent::PostLoad()
 {
     Super::PostLoad();
-    // [DeferredToon] Unequal per-path settings cannot be losslessly merged into one slider.
+    // Legacy short-AO debug enums are retained only for deserializing existing maps.
+    if (DebugView == EDeferredToonDebugView::LumenDiffuseBeforeShortAO ||
+        DebugView == EDeferredToonDebugView::LumenShortRangeAO ||
+        DebugView == EDeferredToonDebugView::LumenShortRangeAOCoverage)
+    {
+        DebugView = EDeferredToonDebugView::NativeComposite;
+    }
+    // Older sky-only overrides keep their independent controls.
     if (GetLinkerCustomVersion(DeferredToonOcclusionVersion::GUID) < DeferredToonOcclusionVersion::UnifiedControls
-        && (bOverrideSkyOcclusion || bOverrideLumenShortRangeAO))
+        && bOverrideSkyOcclusion)
     {
         IndirectOcclusionMode = EDeferredToonIndirectOcclusionMode::Legacy;
     }
@@ -356,8 +363,6 @@ void UDeferredToonVolumeComponent::SetIndirectOcclusionThreshold(float NewValue)
 void UDeferredToonVolumeComponent::SetOverrideSkyOcclusion(bool NewValue) { SetIndirectOcclusionMode(EDeferredToonIndirectOcclusionMode::Legacy); DTOON_SET(bOverrideSkyOcclusion, NewValue, MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetSkyOcclusionStrength(float NewValue) { SetIndirectOcclusionMode(EDeferredToonIndirectOcclusionMode::Legacy); DTOON_SET(SkyOcclusionStrength, FMath::Clamp(NewValue, 0.0f, 1.0f), MarkRenderStateDirty()); }
 // [DeferredToon] Update renderer on Blueprint/runtime authoring changes.
-void UDeferredToonVolumeComponent::SetOverrideLumenShortRangeAO(bool NewValue) { SetIndirectOcclusionMode(EDeferredToonIndirectOcclusionMode::Legacy); DTOON_SET(bOverrideLumenShortRangeAO, NewValue, MarkRenderStateDirty()); }
-void UDeferredToonVolumeComponent::SetLumenShortRangeAOStrength(float NewValue) { SetIndirectOcclusionMode(EDeferredToonIndirectOcclusionMode::Legacy); DTOON_SET(LumenShortRangeAOStrength, FMath::Clamp(NewValue, 0.0f, 1.0f), MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetSkyOcclusionColor(FLinearColor NewValue) { SetIndirectOcclusionMode(EDeferredToonIndirectOcclusionMode::Legacy); DTOON_SET(SkyOcclusionColor, NewValue, MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetSkyOcclusionColorReplaceWeight(float NewValue) { SetIndirectOcclusionMode(EDeferredToonIndirectOcclusionMode::Legacy); DTOON_SET(SkyOcclusionColorReplaceWeight, FMath::Clamp(NewValue, 0.0f, 1.0f), MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetShadowTexture(UTexture2D* NewValue) { DTOON_SET(ShadowTexture, NewValue, MarkRenderStateDirty()); }
