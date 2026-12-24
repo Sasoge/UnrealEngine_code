@@ -48,7 +48,6 @@ Texture2D SkyDiffuseBeforeAOTexture;
 // [DeferredToon] Raw short-range visibility is dimensionless; RGB is pre-exposed.
 Texture2D LumenDiffuseBeforeShortAOTexture;
 Texture2D AOGeometryTexture;
-float3 ToonSSAOParams; // Mode, visibility threshold, diffuse attenuation. Shared across a batch.
 // [DeferredToon] Semantic bindings are packed in fixed-size arrays.  The
 // registry can add providers without changing this shader's parameter layout.
 // [DeferredToon] Keep the HLSL declaration explicitly packed as four float4
@@ -134,6 +133,7 @@ float SkyOcclusionColorReplaceWeight;
 uint bLumenShortAOAvailable;
 uint bOverrideLumenShortRangeAO;
 float LumenShortRangeAOStrength;
+float3 ToonSSAOParams; // Mode, visibility threshold and diffuse attenuation for this slot.
 uint bHardIndirectOcclusion;
 float IndirectOcclusionThreshold;
 Texture2D AOMomentsTexture;
@@ -988,6 +988,11 @@ void ComposeDeferredToonStyleLayers(
 // four quadrants gives 1/9 per texel, including replicated viewport borders.
 float ToonSSAOBand(float2 UV)
 {
+    [branch] if (ToonSSAOParams.x == 3)
+    {
+        // Sign encodes the discrete decision. Never interpolate it across surfaces.
+        return step(0.0f, SampleVolumeAOMaskTexture(UV, 0).r);
+    }
     const float Threshold = ToonSSAOParams.y;
     [branch] if (ToonSSAOParams.x < 2)
     {
@@ -1012,7 +1017,6 @@ float ToonSSAOBand(float2 UV)
 
 struct FToonPixelInputs
 {
-    float SSAOBand;
 #if TOON_STRUCTURE_LIGHTING
     FToonStructureResult Structure;
 #endif
@@ -1195,7 +1199,15 @@ void EvaluateToonVolume(
     const bool bValidLumenShortAO = bValidIndirect && bLumenShortAOAvailable != 0u && LumenBeforeShortAO.a >= 0.0f; // [DeferredToon]
     FDeferredToonOcclusion Occlusion = ResolveDeferredToonOcclusion(SkyBeforeAO, LumenBeforeShortAO, bValidIndirect); // [DeferredToon]
     if (FarRegion) { Occlusion.HardVisibility = 1.0f; }
-    else if (ToonSSAOParams.x > 0) { Occlusion.HardVisibility = Cached.SSAOBand; }
+    else if (ToonSSAOParams.x > 0)
+    {
+        Occlusion.HardVisibility = 1.0f;
+        [branch] if ((Weight > 0 || DebugView != 0u) && GBufferData.ShadingModelID != SHADINGMODELID_UNLIT
+            && GBufferData.ShadingModelID != SHADINGMODELID_SINGLELAYERWATER)
+        {
+            Occlusion.HardVisibility = ToonSSAOBand(UV);
+        }
+    }
     else if (bFilteredAOAvailable != 0u && Occlusion.Source != 0u)
     {
         Occlusion.HardVisibility = SampleVolumeAOMaskTexture(UV, 0).r;
@@ -1923,14 +1935,8 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, FStereoVSOutput Ste
     Cached.Effective = EffectiveLightBufferTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
     Cached.Emissive = EmissiveTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
     Cached.MaterialHighlight = SceneTexturesStruct.GBufferDTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
-    Cached.SSAOBand = 1.0f;
     [branch] if (NeedsNear)
     {
-        [branch] if (ToonSSAOParams.x > 0 && Surface.ShadingModelID != SHADINGMODELID_UNLIT
-            && Surface.ShadingModelID != SHADINGMODELID_SINGLELAYERWATER)
-        {
-            Cached.SSAOBand = ToonSSAOBand(UV);
-        }
         Cached.Indirect = IndirectDiffuseTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
         Cached.Environment = IndirectSpecularTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
         Cached.Sky = SkyDiffuseBeforeAOTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);

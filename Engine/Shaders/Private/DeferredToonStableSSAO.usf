@@ -1,0 +1,93 @@
+// Native SSAO, once per distinct threshold per view. R is linear depth signed by the binary decision
+// (negative for occluded), G is the continuous estimate for the next frame.
+#include "Common.ush"
+#include "DeferredShadingCommon.ush"
+#include "PostProcessCommon.ush"
+#include "ScreenPass.ush"
+
+SCREEN_PASS_TEXTURE_VIEWPORT(Input)
+Texture2D PreviousSSAO;
+uint HasPreviousSSAO;
+float Threshold;
+
+float SpatialVisibility(float2 UV)
+{
+    // [1 2 2 2 1] / 8 covers the four phases of the SSAO rotation tile
+    // equally on each axis. The two offset taps use hardware interpolation.
+    float Sum = 0;
+    [unroll] for (int y = -1; y <= 1; ++y)
+    {
+        [unroll] for (int x = -1; x <= 1; ++x)
+        {
+            const float2 Offset = float2(x, y) * (4.0f / 3.0f) * Input_ExtentInverse;
+            const float2 Tap = clamp(UV + Offset, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax);
+            const float Weight = (x == 0 ? 0.25f : 0.375f) * (y == 0 ? 0.25f : 0.375f);
+            Sum += Weight * SceneTexturesStruct.ScreenSpaceAOTexture.SampleLevel(GlobalBilinearClampedSampler, Tap, 0).r;
+        }
+    }
+    return Sum;
+}
+
+// Return weighted visibility, signed vote and weight. Zero weight starts fresh.
+float3 ReprojectSSAO(float2 UV, float DeviceZ)
+{
+    const float2 Screen = (UV - View.ScreenPositionScaleBias.wz) / View.ScreenPositionScaleBias.xy;
+    const float4 PrevClip = mul(float4(Screen, DeviceZ, 1), View.ClipToPrevClipWithAA);
+    if (PrevClip.w <= 0) { return 0; }
+    float3 Prev = PrevClip.xyz / PrevClip.w;
+    const float4 Encoded = SceneTexturesStruct.GBufferVelocityTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
+    if (Encoded.x > 0)
+    {
+        const float3 Velocity = DecodeVelocityFromTexture(Encoded);
+        const float2 OldScreen = Screen - View.TemporalAAJitter.xy - Velocity.xy + View.TemporalAAJitter.zw;
+#if VELOCITY_ENCODE_DEPTH
+        Prev = float3(OldScreen, DeviceZ - Velocity.z);
+#else
+        // Without depth velocity a moving surface cannot validate its old depth.
+        if (any(abs(OldScreen - Prev.xy) * Input_ViewportSize > 0.5f)) { return 0; }
+#endif
+    }
+    if (Prev.z <= 0 || any(abs(Prev.xy) > 1)) { return 0; }
+    const float Depth = ConvertFromDeviceZ(Prev.z);
+    const float Tolerance = clamp(Depth * 0.003f, 0.5f, 4.0f);
+    const float2 Pixel = (Prev.xy * View.ScreenPositionScaleBias.xy + View.ScreenPositionScaleBias.wz) * Input_Extent - 0.5f;
+    const int2 Base = int2(floor(Pixel));
+    const float2 F = frac(Pixel);
+    float3 Acc = 0;
+    [unroll] for (int i = 0; i < 4; ++i)
+    {
+        const int2 Corner = int2(i & 1, i >> 1);
+        const int2 Tap = clamp(Base + Corner, int2(Input_ViewportMin), int2(Input_ViewportMax) - 1);
+        const float2 Old = PreviousSSAO.Load(int3(Tap, 0)).rg;
+        const float2 W = lerp(1.0f - F, F, float2(Corner));
+        if (Old.r != 0 && abs(abs(Old.r) - Depth) < Tolerance)
+        {
+            Acc += float3(Old.g, sign(Old.r), 1) * (W.x * W.y);
+        }
+    }
+    return Acc;
+}
+
+void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition : SV_POSITION, out float2 OutState : SV_Target0)
+{
+    const float2 UV = UVAndScreenPos.xy;
+    const float DeviceZ = SceneTexturesStruct.SceneDepthTexture.Load(int3(SvPosition.xy, 0)).r;
+    if (DeviceZ <= 0) { OutState = float2(0, 1); return; }
+
+    const float Current = SpatialVisibility(UV);
+    float Stable = Current;
+    float Cut = Threshold;
+    // Reproject only where history can affect this decision. Stable interiors
+    // still supply valid current samples to newly exposed neighbors.
+    [branch] if (HasPreviousSSAO && abs(Current - Threshold) < 0.12f)
+    {
+        const float3 History = ReprojectSSAO(UV, DeviceZ);
+        const float2 Old = History.xy / max(History.z, 1e-5f);
+        const float Trust = saturate(2.0f * History.z) * (1 - smoothstep(0.035f, 0.11f, abs(Current - Old.x)));
+        Stable = lerp(Current, Old.x, 0.88f * Trust);
+        // Hysteresis applies only to the decision, never to the estimate.
+        Cut -= min(0.008f, min(Threshold, 1 - Threshold)) * Trust * Old.y;
+    }
+    const float Depth = clamp(ConvertFromDeviceZ(DeviceZ), 0.001f, 65000.0f);
+    OutState = float2(Stable < Cut ? -Depth : Depth, Stable);
+}

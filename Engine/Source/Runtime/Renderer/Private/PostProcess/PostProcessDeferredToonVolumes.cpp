@@ -41,11 +41,11 @@ namespace
     TAutoConsoleVariable<int32> CVarToonShareAO(TEXT("r.Toon.DeferredVolumes.ShareAO"), 1,
         TEXT("Share hard AO and per-view region history by threshold. 0 keeps separate evaluation per style or overlay."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonSSAO(TEXT("r.Toon.SSAO"), 0,
-        TEXT("Non-Lumen diffuse AO override: 0 authored AO, 1 threshold native SSAO, 2 threshold its 3x3 mean. DebugView 55 input / 51 band."), ECVF_RenderThreadSafe);
+        TEXT("Non-Lumen SSAO: 0 uses volume/profile settings, -1 bypasses toon SSAO, 1/2/3 force direct/soft/stable on all grades. DebugView 55 input / 51 band."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<float> CVarToonSSAOThreshold(TEXT("r.Toon.SSAO.Threshold"), 0.70f,
-        TEXT("Native visibility below this value enters the dark band (0-1)."), ECVF_RenderThreadSafe);
+        TEXT("Override threshold (0-1) for forced modes 1-3 only. Mode 0 uses the authored threshold."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<float> CVarToonSSAOStrength(TEXT("r.Toon.SSAO.Strength"), 0.35f,
-        TEXT("Dark band diffuse attenuation (0-1). Zero returns to authored AO."), ECVF_RenderThreadSafe);
+        TEXT("Override diffuse attenuation (0-1) for forced modes 1-3 only. Zero restores independent AO."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonAOContact(TEXT("r.Toon.DeferredVolumes.AOContact"), 0,
         TEXT("Experimental Lumen hard AO: 1 extracts 3x3 dark cores and reprojects only discrete decisions. 0 uses separable filtering and continuous history. AOFilterRadius=0 bypasses both."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonCullVolumes(TEXT("r.Toon.DeferredVolumes.CullVolumes"), 1,
@@ -177,14 +177,72 @@ namespace
     };
     IMPLEMENT_GLOBAL_SHADER(FDeferredToonAOContactCS, "/Engine/Private/DeferredToonAOFilter.usf", "ClassifyContactCS", SF_Compute);
 
+    class FToonStableSSAOPS : public FGlobalShader
+    {
+    public:
+        DECLARE_GLOBAL_SHADER(FToonStableSSAOPS);
+        SHADER_USE_PARAMETER_STRUCT(FToonStableSSAOPS, FGlobalShader);
+        static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+        {
+            return FDeferredToonAOFilterPS::ShouldCompilePermutation(Parameters);
+        }
+        BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+            SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
+            SHADER_PARAMETER_STRUCT(FScreenPassTextureViewportParameters, Input)
+            SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneTextureUniformParameters, SceneTextures)
+            SHADER_PARAMETER_RDG_TEXTURE(Texture2D, PreviousSSAO)
+            SHADER_PARAMETER(uint32, HasPreviousSSAO)
+            SHADER_PARAMETER(float, Threshold)
+            RENDER_TARGET_BINDING_SLOTS()
+        END_SHADER_PARAMETER_STRUCT()
+    };
+    IMPLEMENT_GLOBAL_SHADER(FToonStableSSAOPS, "/Engine/Private/DeferredToonStableSSAO.usf", "MainPS", SF_Pixel);
+
+    // Native SSAO is view-wide. Use the unowned non-region slot and only State
+    // (signed linear depth, continuous visibility), never a volume's AO history.
+    static FRDGTextureRef AddToonStableSSAO(FRDGBuilder& GraphBuilder, const FViewInfo& View,
+        const FScreenPassTexture& Input, TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures, float Threshold)
+    {
+        const FDeferredToonAOHistoryKey Key{FDeferredToonHistoryKey{}, Threshold};
+        const FIntPoint Extent = Input.Texture->Desc.Extent;
+        const auto& PP = View.FinalPostProcessSettings;
+        const FVector4f Settings(PP.AmbientOcclusionIntensity, PP.AmbientOcclusionRadius, PP.AmbientOcclusionPower, PP.AmbientOcclusionBias);
+        const auto* Entry = View.PrevViewInfo.DeferredToonAOHistories.Find(Key);
+        const FDeferredToonAOHistory* Prev = Entry ? Entry->Get() : nullptr;
+        const bool bValid = !View.bCameraCut && !View.bPrevTransformsReset && Prev && Prev->State && !Prev->Visibility
+            && Prev->ViewRect == Input.ViewRect && Prev->FilterSettings == Settings
+            && Prev->State->GetDesc().Extent == Extent && Prev->State->GetDesc().Format == PF_G16R16F;
+        const FScreenPassTextureViewport Viewport(Input);
+        FRDGTextureRef State = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(Extent, PF_G16R16F,
+            FClearValueBinding::None, TexCreate_ShaderResource | TexCreate_RenderTargetable), TEXT("DeferredToon.StableSSAO"));
+        auto* P = GraphBuilder.AllocParameters<FToonStableSSAOPS::FParameters>();
+        P->View = View.ViewUniformBuffer;
+        P->Input = GetScreenPassTextureViewportParameters(Viewport);
+        P->SceneTextures = SceneTextures;
+        P->PreviousSSAO = bValid ? GraphBuilder.RegisterExternalTexture(Prev->State) : GSystemTextures.GetBlackDummy(GraphBuilder);
+        P->HasPreviousSSAO = bValid;
+        P->Threshold = Threshold;
+        P->RenderTargets[0] = FRenderTargetBinding(State, ERenderTargetLoadAction::ENoAction);
+        TShaderMapRef<FToonStableSSAOPS> Shader(View.ShaderMap);
+        AddDrawScreenPass(GraphBuilder, RDG_EVENT_NAME("DeferredToon Stable SSAO"), View, Viewport, Viewport, Shader, P);
+
+        if (View.ViewState && !View.bStatePrevViewInfoIsReadOnly)
+        {
+            auto Next = MakeShared<FDeferredToonAOHistory>();
+            Next->ViewRect = Next->ValidRect = Input.ViewRect;
+            Next->FilterSettings = Settings;
+            View.ViewState->PrevFrameViewInfo.DeferredToonAOHistories.Add(Key, Next);
+            GraphBuilder.QueueTextureExtraction(State, &Next->State);
+        }
+        return State;
+    }
+
     struct FDeferredToonAOTextures
     {
         FRDGTextureRef Geometry = nullptr;
         FRDGTextureRef Moments = nullptr;
         DeferredToonAOViewport::FWorkRects WorkRects;
         bool bContact = false;
-        // Resolved once per view. Identical for all draws and packed volume slots.
-        FVector3f SSAOParams = FVector3f::ZeroVector;
     };
 
     static FRDGTextureRef ClassifyAOContact(FRDGBuilder& GraphBuilder, const FViewInfo& View,
@@ -476,7 +534,7 @@ namespace
             SHADER_PARAMETER(uint32, StructureLocalCount)
             SHADER_PARAMETER(uint32, StructureMaxGrid)
             SHADER_PARAMETER(uint32, StructureSlots)
-            SHADER_PARAMETER_ARRAY(FVector4f, ToonVolumeData, [MaxBatchVolumes * 216])
+            SHADER_PARAMETER_ARRAY(FVector4f, ToonVolumeData, [MaxBatchVolumes * 217])
             SHADER_PARAMETER(uint32, ToonVolumeCount)
             SHADER_PARAMETER(uint32, bFirstVolumePass)
             SHADER_PARAMETER_RDG_TEXTURE_ARRAY(Texture2D, BatchShadowTexture, [MaxBatchVolumes])
@@ -703,6 +761,7 @@ namespace
     static FDeferredToonVolumePS::FParameters* PrepareVolume(
         FRDGBuilder& GraphBuilder, const FViewInfo& View, const FScreenPassTexture& Input,
         const FScreenPassTexture& OriginalSceneColor, const FDeferredToonVolumeSceneProxy& Volume,
+        const FVector3f& SSAOParams, TMap<float, FRDGTextureRef>& StableMasks,
         const FDeferredToonAOTextures& SharedAO, TArray<FSharedHardAO>& AOCache, FDeferredToonReflectionCache& ReflectionCache,
         const DeferredToonDebugPreview::FState& Preview,
         TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures,
@@ -833,8 +892,8 @@ namespace
         PassParameters->SkyDiffuseBeforeAOTexture = PassParameters->bSkyOcclusionAvailable ? SkySplitTexture : GSystemTextures.GetBlackDummy(GraphBuilder);
         // Recover the pre-occlusion sky diffuse through the existing hard AO path.
         // The mask itself comes from ScreenSpaceAO, even with zero indirect intensity.
-        PassParameters->ToonSSAOParams = SharedAO.SSAOParams;
-        const bool bUseSSAO = SharedAO.SSAOParams.X > 0.f;
+        PassParameters->ToonSSAOParams = SSAOParams;
+        const bool bUseSSAO = SSAOParams.X > 0.f;
         PassParameters->bOverrideSkyOcclusion = (bUseSSAO || Volume.bOverrideSkyOcclusion) ? 1u : 0u;
         PassParameters->SkyOcclusionStrength = Volume.SkyOcclusionStrength;
         PassParameters->SkyOcclusionColor = FVector4f(Volume.SkyOcclusionColor.R, Volume.SkyOcclusionColor.G, Volume.SkyOcclusionColor.B, 1);
@@ -849,11 +908,22 @@ namespace
         PassParameters->IndirectOcclusionThreshold = Volume.IndirectOcclusionThreshold;
         FRDGTextureRef HardMask = nullptr;
         FDeferredToonAOTextures VolumeAO = SharedAO;
-        if (!bFarOnly && SharedAO.Moments && NeedsHardAO(Volume, DebugView))
+        if (!bFarOnly && !bUseSSAO && SharedAO.Moments && NeedsHardAO(Volume, DebugView))
         {
             HardMask = AddAOHardMask(GraphBuilder, View, Input, SceneTextures, Volume, HistoryKey, VolumeAO, AOCache);
         }
         PassParameters->bFilteredAOAvailable = HardMask ? 1u : 0u;
+        // The provider filter and stable SSAO are exclusive per slot. Reuse its
+        // mask binding, keeping the provider diagnostics disabled for signed depth.
+        if (!bFarOnly && SSAOParams.X == 3.f)
+        {
+            FRDGTextureRef& Mask = StableMasks.FindOrAdd(SSAOParams.Y);
+            if (!Mask)
+            {
+                Mask = AddToonStableSSAO(GraphBuilder, View, OriginalSceneColor, SceneTextures, SSAOParams.Y);
+            }
+            HardMask = Mask;
+        }
         PassParameters->AOMaskTexture = HardMask ? HardMask : GSystemTextures.GetBlackDummy(GraphBuilder);
         PassParameters->AOMomentsTexture = VolumeAO.Moments ? VolumeAO.Moments : GSystemTextures.GetBlackDummy(GraphBuilder);
         PassParameters->AOGeometryTexture = SharedAO.Geometry ? SharedAO.Geometry : GSystemTextures.GetBlackDummy(GraphBuilder);
@@ -1160,27 +1230,34 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
         }
     }
     FDeferredToonAOTextures SharedAO;
-    const int32 SSAOMode = FMath::Clamp(CVarToonSSAO.GetValueOnRenderThread(), 0, 2);
-    const float SSAOStrength = FMath::Clamp(CVarToonSSAOStrength.GetValueOnRenderThread(), 0.f, 1.f);
+    // Keep console comparisons global. Returning to 0 restores all three
+    // authored values, including after experimenting with threshold/strength.
+    const int32 SSAOOverride = FMath::Clamp(CVarToonSSAO.GetValueOnRenderThread(), -1, 3);
+    const FVector3f ForcedSSAO(float(SSAOOverride),
+        FMath::Clamp(CVarToonSSAOThreshold.GetValueOnRenderThread(), 0.f, 1.f),
+        FMath::Clamp(CVarToonSSAOStrength.GetValueOnRenderThread(), 0.f, 1.f));
     const FRDGTextureRef NativeAO = View.GetSceneTextures().ScreenSpaceAO;
     // The scene uniform buffer can contain a white fallback even when an AO
     // allocation exists. Do not replace authored AO without an actual producer.
-    const bool bUseSSAO = SSAOMode != 0 && SSAOStrength > 0.f
+    const bool bValidSSAO = SSAOOverride >= 0
         && View.FinalPostProcessSettings.DynamicGlobalIlluminationMethod != EDynamicGlobalIlluminationMethod::Lumen
         && View.FinalPostProcessSettings.AmbientOcclusionIntensity > 0.f
         && NativeAO && HasBeenProduced(NativeAO) && Inputs.SceneTextures->GetContents()->ScreenSpaceAOTexture == NativeAO;
-    if (bUseSSAO)
+    const auto ResolveSSAO = [&](const FDeferredToonVolumeSceneProxy& Volume) -> FVector3f
     {
-        SharedAO.SSAOParams = FVector3f(float(SSAOMode), FMath::Clamp(CVarToonSSAOThreshold.GetValueOnRenderThread(), 0.f, 1.f), SSAOStrength);
-    }
+        const FVector3f Params = SSAOOverride > 0 ? ForcedSSAO : Volume.ScreenSpaceAO;
+        return bValidSSAO && Volume.OutputMode == 4u && Params.X > 0.f && Params.Z > 0.f
+            && FMath::IsFinite(Params.Y) && FMath::IsFinite(Params.Z) ? Params : FVector3f::ZeroVector;
+    };
+    TMap<float, FRDGTextureRef> StableMasks;
     FIntRect AOCoverage = OriginalSceneColor.ViewRect;
-    if (!bUseSSAO && bAllowRegions && CVarToonAORegionCull.GetValueOnRenderThread() != 0)
+    if (bAllowRegions && CVarToonAORegionCull.GetValueOnRenderThread() != 0)
     {
         FIntRect Union(OriginalSceneColor.ViewRect.Max, OriginalSceneColor.ViewRect.Min);
         bool bAny = false;
         for (const auto* Volume : AOCoverageVolumes)
         {
-            if (RegionPlan.FarRegions.Contains(Volume) || !NeedsHardAO(*Volume, 0u)) { continue; }
+            if (RegionPlan.FarRegions.Contains(Volume) || ResolveSSAO(*Volume).X > 0.f || !NeedsHardAO(*Volume, 0u)) { continue; }
             const FBox& Bounds = Volume->GetWorldBounds();
             const double MaxCoordinate = FMath::Max(Bounds.Min.GetAbsMax(), Bounds.Max.GetAbsMax());
             const FBox ConservativeBounds = Bounds.IsValid ? Bounds.ExpandBy(FMath::Max(1.0, MaxCoordinate * 2e-6)) : Bounds;
@@ -1193,11 +1270,12 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
         }
         if (bAny) { AOCoverage = Union; }
     }
-    // Inline SSAO needs neither the provider filter nor its per-volume history.
-    for (int32 Index = 0; !bUseSSAO && Index < Volumes.Num(); ++Index)
+    // Native SSAO needs neither the provider filter nor its per-volume history.
+    for (int32 Index = 0; Index < Volumes.Num(); ++Index)
     {
         const auto* Volume = Volumes[Index];
-        if (!RegionPlan.FarOnlyStyles.Contains(RegionPlan.StyleIndices[Index]) && Volume && NeedsHardAO(*Volume, IsDeferredToonOutlineDebug(ResolveDebugView(*Volume, Preview)) ? 0u : ResolveDebugView(*Volume, Preview)))
+        if (!RegionPlan.FarOnlyStyles.Contains(RegionPlan.StyleIndices[Index]) && Volume
+            && ResolveSSAO(*Volume).X == 0.f && NeedsHardAO(*Volume, IsDeferredToonOutlineDebug(ResolveDebugView(*Volume, Preview)) ? 0u : ResolveDebugView(*Volume, Preview)))
         {
             SharedAO = AddAOFilter(GraphBuilder, View, OriginalSceneColor, Inputs.SceneTextures, AOCoverage);
             if (SharedAO.Geometry && View.ViewState && !View.bStatePrevViewInfoIsReadOnly
@@ -1220,7 +1298,8 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
         TArray<FDeferredToonVolumePS::FParameters*, TInlineAllocator<MaxBatchVolumes>> Parameters;
         for (int32 Index = Start; Index < FMath::Min(Start + BatchSize, Volumes.Num()); ++Index)
         {
-            Parameters.Add(PrepareVolume(GraphBuilder, View, BatchInput, OriginalSceneColor, *Volumes[Index], SharedAO, AOCache, ReflectionCache,
+            Parameters.Add(PrepareVolume(GraphBuilder, View, BatchInput, OriginalSceneColor, *Volumes[Index],
+                ResolveSSAO(*Volumes[Index]), StableMasks, SharedAO, AOCache, ReflectionCache,
                 Preview, Inputs.SceneTextures, uint32(Index + 1),
                 RegionSelection, RegionPlan.StyleIndices[Index], RegionPlan.FarOnlyStyles.Contains(RegionPlan.StyleIndices[Index]), RegionPlan.DistanceProfile));
             Parameters.Last()->FarImageTexture = FarImage.Color ? FarImage.Color : GSystemTextures.GetBlackDummy(GraphBuilder);
@@ -1238,6 +1317,16 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
     if (bOutlineNeeded)
     {
         uint32 OutlineLayout = RegionPlan.LayoutHash;
+        // AO contours must not inherit the old band when switching a local
+        // mode, a profile or a temporary console override.
+        for (const auto* Volume : Volumes)
+        {
+            if ((Volume->AdditionalOutlineSources & 8u) != 0u)
+            {
+                const FVector3f Params = ResolveSSAO(*Volume);
+                OutlineLayout = FCrc::MemCrc32(&Params, sizeof(Params), OutlineLayout);
+            }
+        }
         if (FarImage.StructureMode) { OutlineLayout = HashCombineFast(OutlineLayout, FarImage.StructureHash); }
         Current = AddDeferredToonOutlinePasses(GraphBuilder, View, Current, Inputs.SceneTextures, OutlineFeatures, OutlineLayers, OutlineTexture, RegionPlan.TierTransition > 0.f ? RegionSelection : nullptr, Volumes, OutlineDebug, Inputs.OutlineInk,
             OutlineLayout, FarImage.Importance);

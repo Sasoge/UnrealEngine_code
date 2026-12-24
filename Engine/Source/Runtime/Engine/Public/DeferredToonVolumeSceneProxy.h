@@ -113,6 +113,8 @@ public:
     float IndirectDiffuseIntensity = 1.0f;
     FLinearColor IndirectDiffuseColor = FLinearColor::White;
     float IndirectDiffuseColorReplaceWeight = 0.0f;
+    // Mode, visibility threshold and diffuse attenuation. Zero mode uses the existing AO policy.
+    FVector3f ScreenSpaceAO = FVector3f::ZeroVector;
     // [DeferredToon] Optional sky split controls.
     bool bOverrideSkyOcclusion = false;
     float SkyOcclusionStrength = 1.0f;

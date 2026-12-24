@@ -202,6 +202,15 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Indirect", meta=(DisplayName="Dark Color", HideAlphaChannel, EditCondition="bOverrideIndirectDiffuse && IndirectDiffuseStyle == EDeferredToonIndirectDiffuseStyle::TwoTone && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Fixed scene-linear dark-band color. Existing Color supplies the lit band. Two-Tone ignores material color influence and color replacement; UE exposure and temporal antialiasing still apply."))
     FLinearColor IndirectDiffuseDarkColor = FLinearColor::Black;
 
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Screen Space AO", meta=(DisplayName="Real-Time AO Mode", DisplayPriority="0", EditCondition="OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", ToolTip="Stylize native SSAO on non-Lumen views. Disabled, zero strength or missing SSAO restores the independent AO settings. View 55 shows the input and 51 the resulting band."))
+    EDeferredToonScreenSpaceAOMode ScreenSpaceAOMode = EDeferredToonScreenSpaceAOMode::Disabled;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Screen Space AO", meta=(DisplayName="Real-Time AO Threshold", DisplayPriority="1", ClampMin="0.0", ClampMax="1.0", EditCondition="ScreenSpaceAOMode != EDeferredToonScreenSpaceAOMode::Disabled && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Lower visibility selects the dark band. Raise to grow its coverage. Stable masks with the same threshold share one history per view."))
+    float ScreenSpaceAOThreshold = 0.62f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Screen Space AO", meta=(DisplayName="Real-Time AO Strength", DisplayPriority="2", ClampMin="0.0", ClampMax="1.0", EditCondition="ScreenSpaceAOMode != EDeferredToonScreenSpaceAOMode::Disabled && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Attenuate graded direct and indirect diffuse in occluded areas. 0.35 keeps 65 percent. Does not darken highlights, reflections or emission."))
+    float ScreenSpaceAOStrength = 0.35f;
+
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Occlusion", meta=(DisplayName="Occlusion Control", DisplayPriority="0", EditCondition="OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Unified automatically uses Lumen short-range AO or dynamic SkyLight occlusion. Native disables this combined AO adjustment; Material AO has separate controls. Legacy preserves older separate settings."))
     EDeferredToonIndirectOcclusionMode IndirectOcclusionMode = EDeferredToonIndirectOcclusionMode::Native;
 

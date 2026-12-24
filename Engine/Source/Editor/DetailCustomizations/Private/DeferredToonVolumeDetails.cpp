@@ -86,6 +86,7 @@ void FDeferredToonVolumeDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBu
         {TEXT("Toon Emissive"), FText::FromString(bChinese ? TEXT("风格化 | 自发光") : TEXT("Toon | Emissive")), true},
         {TEXT("Toon Reflections"), FText::FromString(bChinese ? TEXT("风格化 | 环境镜面反射") : TEXT("Toon | Environment Reflections")), true},
         {TEXT("Toon Indirect"), FText::FromString(bChinese ? TEXT("风格化 | 间接漫反射") : TEXT("Toon | Indirect Diffuse")), true}, // [DeferredToon]
+        {TEXT("Toon Screen Space AO"), FText::FromString(bChinese ? TEXT("风格化 | 实时 AO（SSAO）") : TEXT("Toon | Real-Time AO (SSAO)")), true},
         {TEXT("Toon Occlusion"), FText::FromString(bChinese ? TEXT("风格化 | 独立遮蔽（AO）") : TEXT("Toon | Independent Occlusion (AO)")), true}, // [DeferredToon]
         {TEXT("Toon Material AO"), FText::FromString(bChinese ? TEXT("风格化 | 材质遮蔽（AO）") : TEXT("Toon | Material Occlusion (AO)")), true},
         {TEXT("Toon Textures"), FText::FromString(bChinese ? TEXT("风格化 | 纹理") : TEXT("Toon | Textures")), true},
@@ -94,6 +95,30 @@ void FDeferredToonVolumeDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBu
         {TEXT("Toon Advanced"), FText::FromString(bChinese ? TEXT("风格化 | 高级设置") : TEXT("Toon | Advanced")), true},
         {TEXT("Toon Style Lab"), FText::FromString(bChinese ? TEXT("风格化 | 实验分层") : TEXT("Toon | Experimental Layers")), true},
     };
+    // A positive override also replaces the sliders. Keep this visible in
+    // both the local component and the shared profile while comparing modes.
+    DetailBuilder.EditCategory(TEXT("Toon Screen Space AO")).AddCustomRow(FText::FromString(TEXT("SSAO 实时 AO")))
+    .Visibility(TAttribute<EVisibility>::CreateLambda([]()
+    {
+        const auto* Mode = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Toon.SSAO"));
+        return Mode && Mode->GetInt() != 0 ? EVisibility::Visible : EVisibility::Collapsed;
+    }))
+    .WholeRowContent()
+    [
+        SNew(SButton)
+        .Text(FText::FromString(bChinese
+            ? TEXT("控制台正在覆盖实时 AO，点击恢复盒体或共享设置")
+            : TEXT("Console overrides real-time AO. Click to restore volume or profile settings.")))
+        .OnClicked_Lambda([]()
+        {
+            if (auto* Mode = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Toon.SSAO")))
+            {
+                Mode->Set(0, ECVF_SetByConsole);
+                if (GEditor) { GEditor->RedrawAllViewports(); }
+            }
+            return FReply::Handled();
+        })
+    ];
     // [DeferredToon] Source preview reads real per-pixel provider validity, not project defaults.
     DetailBuilder.EditCategory(TEXT("Toon Occlusion")).AddCustomRow(FText::FromString(TEXT("AO Source 来源")))
     .WholeRowContent()

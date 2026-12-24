@@ -135,6 +135,16 @@ enum class EDeferredToonDirectSpecularColorMode : uint8
     FixedColor = 1 UMETA(DisplayName="Fixed Color Replacement"),
 };
 
+// Serialized values also select the non-Lumen SSAO shader path.
+UENUM(BlueprintType)
+enum class EDeferredToonScreenSpaceAOMode : uint8
+{
+    Disabled = 0 UMETA(DisplayName="Disabled (Use Independent AO)"),
+    DirectCut = 1 UMETA(DisplayName="Direct Cut"),
+    SoftBand = 2 UMETA(DisplayName="Soft Band (3x3)"),
+    StableBinary = 3 UMETA(DisplayName="Stable Hard Band"),
+};
+
 // [DeferredToon] Artistic material-input AO, separate from native GI and real-time AO.
 UENUM(BlueprintType)
 enum class EDeferredToonMaterialOcclusionMode : uint8
@@ -505,6 +515,15 @@ public:
 
 
     // [DeferredToon] One authoring interface, selected by actual per-pixel provider validity.
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Screen Space AO", meta=(DisplayName="Real-Time AO Mode", DisplayPriority="0", EditCondition="OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", ToolTip="Stylize native SSAO on non-Lumen views. Disabled, zero strength or missing SSAO restores the independent AO settings. View 55 shows the input and 51 the resulting band."))
+    EDeferredToonScreenSpaceAOMode ScreenSpaceAOMode = EDeferredToonScreenSpaceAOMode::Disabled;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Screen Space AO", meta=(DisplayName="Real-Time AO Threshold", DisplayPriority="1", ClampMin="0.0", ClampMax="1.0", EditCondition="ScreenSpaceAOMode != EDeferredToonScreenSpaceAOMode::Disabled && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Lower visibility selects the dark band. Raise to grow its coverage. Stable masks with the same threshold share one history per view."))
+    float ScreenSpaceAOThreshold = 0.62f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Screen Space AO", meta=(DisplayName="Real-Time AO Strength", DisplayPriority="2", ClampMin="0.0", ClampMax="1.0", EditCondition="ScreenSpaceAOMode != EDeferredToonScreenSpaceAOMode::Disabled && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Attenuate graded direct and indirect diffuse in occluded areas. 0.35 keeps 65 percent. Does not darken highlights, reflections or emission."))
+    float ScreenSpaceAOStrength = 0.35f;
+
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Occlusion", meta=(DisplayName="Occlusion Control", DisplayPriority="0", EditCondition="OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Unified automatically uses Lumen short-range AO or dynamic SkyLight occlusion. Native disables this combined AO adjustment; Material AO has separate controls. Legacy preserves older separate settings."))
     EDeferredToonIndirectOcclusionMode IndirectOcclusionMode = EDeferredToonIndirectOcclusionMode::Native;
 
@@ -656,6 +675,9 @@ public:
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetIndirectDiffuseColor(FLinearColor NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetIndirectDiffuseColorReplaceWeight(float NewValue);
     // [DeferredToon] Runtime authoring invalidates the scene proxy.
+    UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetScreenSpaceAOMode(EDeferredToonScreenSpaceAOMode NewValue);
+    UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetScreenSpaceAOThreshold(float NewValue);
+    UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetScreenSpaceAOStrength(float NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetIndirectOcclusionMode(EDeferredToonIndirectOcclusionMode NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetMaterialOcclusionMode(EDeferredToonMaterialOcclusionMode NewValue);
     UFUNCTION(BlueprintCallable, Category="Deferred Toon Volume") ENGINE_API void SetMaterialOcclusionStrength(float NewValue);

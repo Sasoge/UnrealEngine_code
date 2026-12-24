@@ -19,18 +19,19 @@ def check(folder, view):
 
     # The scene has subpixel jitter. Compare large differences, not raw hashes.
     base = frame('0')
-    for mode in ('1', '2'):
+    for mode in ('1', '2', '3'):
         delta = base.astype(np.int16) - frame(mode)
         assert (delta > 5).mean() > 0.015, (view, mode, 'no diffuse band')
         assert (delta < -5).mean() < 0.01, (view, mode, 'unexpected brightening')
-    for a, b in (('0', 'strength0'), ('2', 'single'), ('off0', 'off2')):
+    for a, b in (('0', 'strength0'), ('2', 'single'), ('off0', 'off2'),
+                 ('0', 'strength0_3'), ('3', 'single3'), ('off0', 'off3')):
         delta = cv2.absdiff(frame(a), frame(b))
         assert (delta > 5).mean() < 0.012, (view, a, b, 'fallback or batch mismatch')
 
     raw = frame('mask55_2')
     assert np.ptp(raw) > 50, (view, 'missing native SSAO')
     counts = []
-    for mode in ('1', '2'):
+    for mode in ('1', '2', '3'):
         mask = (frame('mask51_' + mode) < 128).astype(np.uint8)
         _, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
         tiny = int(np.count_nonzero(stats[1:, cv2.CC_STAT_AREA] <= 4))
@@ -38,12 +39,17 @@ def check(folder, view):
         assert 0.015 < mask.mean() < 0.15, (view, mode, mask.mean())
         print(f'{view} mode {mode} dark coverage {mask.mean():.2%}, tiny components {tiny}')
     assert counts[1] < counts[0] * 0.5, (view, 'mean filter ineffective', counts)
+    assert counts[2] <= counts[1], (view, 'stable mask fragmented', counts)
+    stable = frame('mask51_3')
+    # Allow the edge coverage produced by TSR.
+    assert ((stable > 5) & (stable < 236)).mean() < 0.012, (view, 'soft interiors')
 
 
 def check_rack(folder):
     # Static rack, pipes, drums and rear wall. Count large changes between
     # successive captures, including every jitter phase, in display units.
-    for label, threshold, limit in (('band', 64, 2400), ('beauty', 4, 1800)):
+    for label, threshold, limit in (('band', 64, 2400), ('beauty', 4, 1800),
+                                    ('binary', 64, 600), ('stable', 4, 800)):
         previous = None
         jumps = []
         for i in range(18):
@@ -51,7 +57,7 @@ def check_rack(folder):
             image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
             assert image is not None and image.shape == (1020, 2092), path
             roi = image[165:780, 490:1670]
-            if label == 'band':
+            if label in ('band', 'binary'):
                 assert 0.025 < (roi < 128).mean() < 0.10, (path, 'lost contact shadow')
             if previous is not None:
                 jumps.append(np.count_nonzero(cv2.absdiff(roi, previous) > threshold))
@@ -60,7 +66,35 @@ def check_rack(folder):
         assert np.mean(jumps) < limit, (label, 'unstable at threshold 0.65', jumps)
 
 
+def check_wall(folder):
+    def coverage(label):
+        image = cv2.imread(str(folder / f'{label}.png'), cv2.IMREAD_GRAYSCALE)
+        assert image is not None and image.shape == (1020, 2092), label
+        return (image < 128).mean()
+
+    # A camera cut and a threshold change must both discard stale decisions.
+    assert abs(coverage('cut') - coverage('settled')) < 0.01
+    assert abs(coverage('reset') - coverage('wall')) < 0.01
+    assert coverage('wall') > coverage('settled') + 0.01
+
+    def frame(label):
+        image = cv2.imread(str(folder / f'controls_{label}.png'), cv2.IMREAD_GRAYSCALE)
+        assert image is not None and image.shape == (730, 1306), label
+        return image.astype(np.int16)
+
+    for a, b in (('profile', 'forced'), ('profile', 'local'),
+                 ('off', 'zero'), ('off', 'low'), ('mixed', 'single')):
+        assert (np.abs(frame(a) - frame(b)) > 5).mean() < 0.012, (a, b)
+    assert (frame('off') - frame('profile') > 5).mean() > 0.012
+    for label, side in (('mixed', 0), ('reverse', 1)):
+        changed = frame('reference') - frame(label) > 5
+        counts = changed.reshape(730, 2, 653).sum(axis=(0, 2))
+        print(f'{label} darkened pixels, left and right: {counts}')
+        assert counts[side] > max(15000, counts[1 - side] * 4), label
+
+
 if __name__ == '__main__':
     for camera in ('corner', 'front'):
         check(Path(sys.argv[1]), camera)
     check_rack(Path(sys.argv[1]))
+    check_wall(Path(sys.argv[1]))

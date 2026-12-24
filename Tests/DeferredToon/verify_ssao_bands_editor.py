@@ -49,13 +49,15 @@ def capture():
         cam.camera_component.set_editor_property('field_of_view', float(fov))
         cam.set_actor_location_and_rotation(ue.Vector(*xyz), ue.Rotator(pitch=pitch, yaw=yaw), False, True)
         for label, mode, debug in (
-            ('0', 0, 0), ('1', 1, 0), ('2', 2, 0), ('mask55_2', 2, 55),
+            ('0', -1, 0), ('1', 1, 0), ('2', 2, 0), ('mask55_2', 2, 55),
             ('mask51_1', 1, 51), ('mask51_2', 2, 51), ('strength0', 2, 0),
-            ('single', 2, 0), ('off0', 0, 0), ('off2', 2, 0),
+            ('single', 2, 0), ('off0', -1, 0), ('off2', 2, 0),
+            ('3', 3, 0), ('mask51_3', 3, 51), ('single3', 3, 0),
+            ('strength0_3', 3, 0), ('off3', 3, 0),
         ):
             cmd('r.AmbientOcclusionLevels ' + ('0' if label.startswith('off') else '-1'))
-            cmd('r.Toon.DeferredVolumes.BatchVolumes ' + ('0' if label == 'single' else '1'))
-            cmd('r.Toon.SSAO.Strength ' + ('0' if label == 'strength0' else '0.35'))
+            cmd('r.Toon.DeferredVolumes.BatchVolumes ' + ('0' if label.startswith('single') else '1'))
+            cmd('r.Toon.SSAO.Strength ' + ('0' if label.startswith('strength0') else '0.35'))
             cmd(f'r.Toon.SSAO {mode}')
             cmd(f'r.Toon.DeferredVolumes.DebugView {debug}')
             pc.player_camera_manager.set_game_camera_cut_this_frame()
@@ -71,11 +73,12 @@ def capture():
     cmd('Toon.Test.ViewportSize 2092 1020')
     cmd('r.Toon.SSAO.Threshold 0.65')
     cmd('r.AmbientOcclusionLevels -1')
-    cmd('r.Toon.SSAO 2')
     cam.camera_component.set_editor_property('field_of_view', 90.0)
     cam.set_actor_location_and_rotation(ue.Vector(-37, -9146, 113),
                                        ue.Rotator(pitch=-8, yaw=181.5), False, True)
-    for label, debug in (('band', 51), ('beauty', 0)):
+    for label, mode, debug in (('band', 2, 51), ('beauty', 2, 0),
+                               ('binary', 3, 51), ('stable', 3, 0)):
+        cmd(f'r.Toon.SSAO {mode}')
         cmd(f'r.Toon.DeferredVolumes.DebugView {debug}')
         pc.player_camera_manager.set_game_camera_cut_this_frame()
         for _ in range(82):
@@ -88,6 +91,107 @@ def capture():
                 yield
             yield
             yield
+    # Cut directly from the rack into the wall. Keep history enabled and sample
+    # both the first frame and the converged mask, then change just the cut.
+    cmd('r.Toon.SSAO.Strength 0.60')
+    cmd('r.Toon.DeferredVolumes.DebugView 51')
+    for _ in range(60):
+        yield
+    cam.set_actor_location_and_rotation(ue.Vector(1207.287688, -6853.969581, 68.566835),
+                                       ue.Rotator(pitch=-1.25, yaw=9.425028), False, True)
+    pc.player_camera_manager.set_game_camera_cut_this_frame()
+    for label, delay in (('cut', 0), ('settled', 82), ('reset', 0), ('wall', 82)):
+        if label == 'reset':
+            cmd('r.Toon.SSAO.Threshold 0.70')
+        for _ in range(delay):
+            yield
+        path = out / f'{label}.png'
+        cmd(f'Shot filename="{path.as_posix()}" -nosuffix')
+        yield
+        while not path.exists():
+            yield
+
+    # Only modify PIE components and transient profile copies, never the project assets.
+    components = [a.get_component_by_class(ue.DeferredToonVolumeComponent)
+                  for a in ue.GameplayStatics.get_all_actors_of_class(world, ue.DeferredToonVolume)]
+    assert len(components) >= 2
+    mode = ue.DeferredToonScreenSpaceAOMode
+    profiles = {}
+    for c in components:
+        shared = c.get_editor_property('shared_shading_profile')
+        if shared:
+            if shared not in profiles:
+                profiles[shared] = ue.new_object(ue.DeferredToonShadingProfile)
+                profiles[shared].copy_from_volume(c)
+            c.set_shared_shading_profile(profiles[shared])
+    assert profiles
+
+    def apply(threshold, strength):
+        for profile in profiles.values():
+            profile.set_editor_property('screen_space_ao_mode', mode.STABLE_BINARY)
+            profile.set_editor_property('screen_space_ao_threshold', threshold)
+            profile.set_editor_property('screen_space_ao_strength', strength)
+        for c in components:
+            if not c.get_editor_property('shared_shading_profile'):
+                c.set_screen_space_ao_mode(mode.STABLE_BINARY)
+                c.set_screen_space_ao_threshold(threshold)
+                c.set_screen_space_ao_strength(strength)
+
+    def record(name, override=0, batch=1):
+        cmd(f'r.Toon.SSAO {override}')
+        cmd(f'r.Toon.DeferredVolumes.BatchVolumes {batch}')
+        pc.player_camera_manager.set_game_camera_cut_this_frame()
+        for _ in range(84):
+            yield
+        path = out / f'controls_{name}.png'
+        cmd(f'Shot filename="{path.as_posix()}" -nosuffix')
+        yield
+        while not path.exists():
+            yield
+
+    cmd('Toon.Test.ViewportSize 1306 730')
+    cmd('r.Toon.DeferredVolumes.DebugView 0')
+    for _ in range(60):
+        yield
+    yield from record('off', -1)
+    apply(0.70, 0.60)
+    yield from record('profile')
+    yield from record('forced', 3)
+    apply(0.70, 0)
+    yield from record('zero')
+    apply(0.70, 0.60)
+    for c in components:
+        c.make_shading_local()
+        assert c.get_editor_property('screen_space_ao_mode') == mode.STABLE_BINARY
+        assert abs(c.get_editor_property('screen_space_ao_threshold') - 0.70) < 1e-5
+        assert abs(c.get_editor_property('screen_space_ao_strength') - 0.60) < 1e-5
+    yield from record('local')
+    for c in components:
+        c.set_screen_space_ao_threshold(0.2)
+    yield from record('low')
+
+    # Two adjacent boxes in the same draw with different stable histories.
+    for c in components:
+        c.set_enabled(False)
+    for index, c in enumerate(components[:2]):
+        a = c.get_owner()
+        a.set_actor_location_and_rotation(ue.Vector(1207, -6800 + (-5000 if not index else 5000), 68),
+                                          ue.Rotator(), False, True)
+        a.set_actor_scale3d(ue.Vector(1, 1, 1))
+        c.set_box_extent(ue.Vector(5000, 5000, 5000))
+        c.set_edge_falloff(0.0)
+        c.set_blend_weight(1.0)
+        c.set_output_mode(ue.DeferredToonVolumeOutputMode.DIRECT_LIGHT_GRADE)
+        c.set_composition(ue.DeferredToonVolumeComposition.ORDERED_OVERLAY)
+        c.set_screen_space_ao_strength(0.85)
+        c.set_screen_space_ao_threshold(0.85 if not index else 0.2)
+        c.set_enabled(True)
+    yield from record('mixed')
+    yield from record('single', batch=0)
+    yield from record('reference', -1)
+    components[0].set_screen_space_ao_threshold(0.2)
+    components[1].set_screen_space_ao_threshold(0.85)
+    yield from record('reverse')
     cmd('Toon.Test.ViewportSize 0 0')
     ue.log(f'ToonSSAOBands captured in {out.as_posix()}')
 
