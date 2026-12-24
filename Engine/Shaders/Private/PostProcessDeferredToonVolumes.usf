@@ -986,11 +986,13 @@ void ComposeDeferredToonStyleLayers(
 // Evaluate once per near pixel, before the unrolled SM6 volume loop. At a
 // two-thirds texel offset the linear weights are 1/3 and 2/3. Averaging the
 // four quadrants gives 1/9 per texel, including replicated viewport borders.
-float ToonSSAOVisibility(float2 UV)
+float ToonSSAOBand(float2 UV)
 {
+    const float Threshold = ToonSSAOParams.y;
     [branch] if (ToonSSAOParams.x < 2)
     {
-        return SceneTexturesStruct.ScreenSpaceAOTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
+        const float Visibility = SceneTexturesStruct.ScreenSpaceAOTexture.SampleLevel(GlobalPointClampedSampler, UV, 0).r;
+        return step(Threshold, Visibility);
     }
     float Sum = 0;
     [unroll] for (int i = 0; i < 4; ++i)
@@ -999,7 +1001,13 @@ float ToonSSAOVisibility(float2 UV)
         const float2 Tap = clamp(UV + Offset, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax);
         Sum += SceneTexturesStruct.ScreenSpaceAOTexture.SampleLevel(GlobalBilinearClampedSampler, Tap, 0).r;
     }
-    return Sum * 0.25f;
+    const float Mean = Sum * 0.25f;
+    // Native SSAO rotates its sample pattern between frames. Only resolve
+    // fractional coverage close to the cut, keeping both plateaus flat.
+    // Limit the ramp at either endpoint so open sky stays fully visible.
+    const float HalfWidth = min(0.04f, min(Threshold, 1.0f - Threshold));
+    const float Coverage = saturate(0.5f + (Mean - Threshold) * (0.5f / max(HalfWidth, 1e-6f)));
+    return HalfWidth > 0.0f ? Coverage : step(Threshold, Mean);
 }
 
 struct FToonPixelInputs
@@ -1921,7 +1929,7 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, FStereoVSOutput Ste
         [branch] if (ToonSSAOParams.x > 0 && Surface.ShadingModelID != SHADINGMODELID_UNLIT
             && Surface.ShadingModelID != SHADINGMODELID_SINGLELAYERWATER)
         {
-            Cached.SSAOBand = step(ToonSSAOParams.y, ToonSSAOVisibility(UV));
+            Cached.SSAOBand = ToonSSAOBand(UV);
         }
         Cached.Indirect = IndirectDiffuseTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
         Cached.Environment = IndirectSpecularTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);

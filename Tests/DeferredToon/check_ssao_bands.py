@@ -40,6 +40,27 @@ def check(folder, view):
     assert counts[1] < counts[0] * 0.5, (view, 'mean filter ineffective', counts)
 
 
+def check_rack(folder):
+    # Static rack, pipes, drums and rear wall. Count large changes between
+    # successive captures, including every jitter phase, in display units.
+    for label, threshold, limit in (('band', 64, 2400), ('beauty', 4, 1800)):
+        previous = None
+        jumps = []
+        for i in range(18):
+            path = folder / f'rack_{label}_{i:02d}.png'
+            image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+            assert image is not None and image.shape == (1020, 2092), path
+            roi = image[165:780, 490:1670]
+            if label == 'band':
+                assert 0.025 < (roi < 128).mean() < 0.10, (path, 'lost contact shadow')
+            if previous is not None:
+                jumps.append(np.count_nonzero(cv2.absdiff(roi, previous) > threshold))
+            previous = roi
+        print(f'rack {label} mean changing pixels per pair: {np.mean(jumps):.1f}')
+        assert np.mean(jumps) < limit, (label, 'unstable at threshold 0.65', jumps)
+
+
 if __name__ == '__main__':
     for camera in ('corner', 'front'):
         check(Path(sys.argv[1]), camera)
+    check_rack(Path(sys.argv[1]))

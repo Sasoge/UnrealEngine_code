@@ -66,6 +66,28 @@ def capture():
             yield
             while not path.exists():
                 yield
+    # Use the same framing and exposure for every sample. Leave two intervening
+    # ticks so an editor redraw cannot consume the next PIE screenshot request.
+    cmd('Toon.Test.ViewportSize 2092 1020')
+    cmd('r.Toon.SSAO.Threshold 0.65')
+    cmd('r.AmbientOcclusionLevels -1')
+    cmd('r.Toon.SSAO 2')
+    cam.camera_component.set_editor_property('field_of_view', 90.0)
+    cam.set_actor_location_and_rotation(ue.Vector(-37, -9146, 113),
+                                       ue.Rotator(pitch=-8, yaw=181.5), False, True)
+    for label, debug in (('band', 51), ('beauty', 0)):
+        cmd(f'r.Toon.DeferredVolumes.DebugView {debug}')
+        pc.player_camera_manager.set_game_camera_cut_this_frame()
+        for _ in range(82):
+            yield
+        for i in range(18):
+            path = out / f'rack_{label}_{i:02d}.png'
+            cmd(f'Shot filename="{path.as_posix()}" -nosuffix')
+            yield
+            while not path.exists():
+                yield
+            yield
+            yield
     cmd('Toon.Test.ViewportSize 0 0')
     ue.log(f'ToonSSAOBands captured in {out.as_posix()}')
 
