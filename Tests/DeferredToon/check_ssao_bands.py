@@ -41,6 +41,21 @@ def check(folder, view):
     assert counts[1] < counts[0] * 0.5, (view, 'mean filter ineffective', counts)
     assert counts[2] <= counts[1], (view, 'stable mask fragmented', counts)
     stable = frame('mask51_3')
+    # Compare against the same stable filter fed by the native dual-level signal.
+    # Explicit AO levels must win even with SingleLevel enabled.
+    reference = frame('native_levels') < 128
+    manual = frame('explicit_two') < 128
+    optimized = stable < 128
+    error = (reference != optimized).mean()
+    overlap = (reference & optimized).sum() / max(1, (reference | optimized).sum())
+    print(f'{view} single-level changed {error:.2%}, mask IoU {overlap:.3f}')
+    assert (reference != manual).mean() < 0.001, (view, 'explicit AO levels ignored')
+    assert (optimized != (frame('automatic') < 128)).mean() < 0.001, (view, 'automatic stable mode')
+    assert error < 0.012 and overlap > 0.80, (view, 'contact footprint changed')
+    assert abs(reference.mean() - optimized.mean()) < 0.007, (view, 'dark area drift')
+    native = frame('native_color')
+    assert (cv2.absdiff(native, frame('automatic_off')) > 5).mean() < 0.012, (view, 'automatic bypass')
+    assert (cv2.absdiff(native, base) > 5).mean() < 0.015, (view, 'ungraded lighting drift')
     # Allow the edge coverage produced by TSR.
     assert ((stable > 5) & (stable < 236)).mean() < 0.012, (view, 'soft interiors')
 

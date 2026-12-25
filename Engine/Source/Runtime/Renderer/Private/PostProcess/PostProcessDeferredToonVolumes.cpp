@@ -42,6 +42,8 @@ namespace
         TEXT("Share hard AO and per-view region history by threshold. 0 keeps separate evaluation per style or overlay."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<int32> CVarToonSSAO(TEXT("r.Toon.SSAO"), 0,
         TEXT("Non-Lumen SSAO: 0 uses volume/profile settings, -1 bypasses toon SSAO, 1/2/3 force direct/soft/stable on all grades. DebugView 55 input / 51 band."), ECVF_RenderThreadSafe);
+    TAutoConsoleVariable<int32> CVarToonSSAOSingleLevel(TEXT("r.Toon.SSAO.SingleLevel"), -1,
+        TEXT("Shared native SSAO at automatic medium quality. -1 single level for stable bands only, 0 native levels, 1 single level for Toon grading scenes even with bands off."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<float> CVarToonSSAOThreshold(TEXT("r.Toon.SSAO.Threshold"), 0.70f,
         TEXT("Override threshold (0-1) for forced modes 1-3 only. Mode 0 uses the authored threshold."), ECVF_RenderThreadSafe);
     TAutoConsoleVariable<float> CVarToonSSAOStrength(TEXT("r.Toon.SSAO.Strength"), 0.35f,
@@ -176,7 +178,8 @@ namespace
         const FDeferredToonAOHistoryKey Key{FDeferredToonHistoryKey{}, Threshold};
         const FIntPoint Extent = Input.Texture->Desc.Extent;
         const auto& PP = View.FinalPostProcessSettings;
-        const FVector4f Settings(PP.AmbientOcclusionIntensity, PP.AmbientOcclusionRadius, PP.AmbientOcclusionPower, PP.AmbientOcclusionBias);
+        const FVector4f Settings(PP.AmbientOcclusionIntensity, PP.AmbientOcclusionRadius * View.ToonSSAOSamplingScale.X,
+        PP.AmbientOcclusionPower, PP.AmbientOcclusionBias * View.ToonSSAOSamplingScale.Y);
         const auto* Entry = View.PrevViewInfo.DeferredToonAOHistories.Find(Key);
         const FDeferredToonAOHistory* Prev = Entry ? Entry->Get() : nullptr;
         const bool bValid = !View.bCameraCut && !View.bPrevTransformsReset && Prev && Prev->State && !Prev->Visibility
@@ -1032,6 +1035,39 @@ bool ShouldPresentDeferredToonDebugView(const FViewInfo& View)
         if (Preview.bActive) { return Preview.ShaderId != 0; }
     }
     return GetDeferredToonVolumeDebugView() != 0;
+}
+
+bool ShouldUseSingleLevelToonSSAO(const FViewInfo& View)
+{
+    const auto& PP = View.FinalPostProcessSettings;
+    const int32 SingleLevel = CVarToonSSAOSingleLevel.GetValueOnRenderThread();
+    if (SingleLevel == 0 || CVarDeferredToonVolumes.GetValueOnRenderThread() <= 0
+        || View.bIsSceneCapture || View.bIsReflectionCapture || !View.Family->EngineShowFlags.PostProcessing
+        || PP.DynamicGlobalIlluminationMethod == EDynamicGlobalIlluminationMethod::Lumen || PP.AmbientOcclusionRadiusInWS)
+    {
+        return false;
+    }
+    const FScene* Scene = View.Family->Scene ? View.Family->Scene->GetRenderScene() : nullptr;
+    if (!Scene || !Scene->HasAnyDeferredToonVolume()) { return false; }
+
+    // The input is shared with native lighting. Decide once for the scene, independent of
+    // culling, so a camera pan cannot switch the entire view between different AO radii.
+    const int32 Override = FMath::Clamp(CVarToonSSAO.GetValueOnRenderThread(), -1, 3);
+    if (SingleLevel < 0 && Override != 0 && (Override != 3 || CVarToonSSAOStrength.GetValueOnRenderThread() <= 0.f))
+    {
+        return false;
+    }
+    bool bStable = false;
+    for (const auto* Volume : Scene->DeferredToonVolumes)
+    {
+        if (!Volume || !Volume->IsEnabled() || Volume->BlendWeight <= 0.f || Volume->OutputMode != 4u) { continue; }
+        if (SingleLevel > 0 || Override == 3) { return true; }
+        const FVector3f& AO = Volume->ScreenSpaceAO;
+        if (AO.X <= 0.f || AO.Z <= 0.f || !FMath::IsFinite(AO.Y) || !FMath::IsFinite(AO.Z)) { continue; }
+        if (AO.X != 3.f) { return false; } // In automatic mode keep native levels for mixed consumers.
+        bStable = true;
+    }
+    return bStable;
 }
 
 bool NeedsDeferredToonReflectionReceiverMask(const FViewInfo& View, const FScene& Scene)

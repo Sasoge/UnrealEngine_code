@@ -37,6 +37,8 @@ def capture():
     pc.set_view_target_with_blend(cam, 0)
     for command in ('Toon.Test.ViewportSize 2564 1344', 'r.AntiAliasingMethod 4',
                     'r.ScreenPercentage 61.8', 'r.TSR.History.ScreenPercentage 100',
+                    'r.AmbientOcclusion.Compute 0', 'r.AmbientOcclusion.Method 0',
+                    'r.AmbientOcclusionMaxQuality -50', 'r.Toon.SSAO.SingleLevel 1',
                     'r.Toon.SSAO.Threshold 0.70', 't.IdleWhenNotForeground 0',
                     'ShowFlag.MotionBlur 0', 'r.Test.OverrideTimeMaterialExpressions 0'):
         cmd(command)
@@ -54,8 +56,13 @@ def capture():
             ('single', 2, 0), ('off0', -1, 0), ('off2', 2, 0),
             ('3', 3, 0), ('mask51_3', 3, 51), ('single3', 3, 0),
             ('strength0_3', 3, 0), ('off3', 3, 0),
+            ('native_levels', 3, 51), ('explicit_two', 3, 51), ('automatic', 3, 51),
+            ('native_color', -1, 0), ('automatic_off', -1, 0),
         ):
-            cmd('r.AmbientOcclusionLevels ' + ('0' if label.startswith('off') else '-1'))
+            levels = 0 if label.startswith('off') else 2 if label == 'explicit_two' else -1
+            cmd(f'r.AmbientOcclusionLevels {levels}')
+            policy = {'native_levels': 0, 'native_color': 0, 'automatic': -1, 'automatic_off': -1}
+            cmd(f'r.Toon.SSAO.SingleLevel {policy.get(label, 1)}')
             cmd('r.Toon.DeferredVolumes.BatchVolumes ' + ('0' if label.startswith('single') else '1'))
             cmd('r.Toon.SSAO.Strength ' + ('0' if label.startswith('strength0') else '0.35'))
             cmd(f'r.Toon.SSAO {mode}')
@@ -73,6 +80,7 @@ def capture():
     cmd('Toon.Test.ViewportSize 2092 1020')
     cmd('r.Toon.SSAO.Threshold 0.65')
     cmd('r.AmbientOcclusionLevels -1')
+    cmd('r.Toon.SSAO.SingleLevel 1')
     cam.camera_component.set_editor_property('field_of_view', 90.0)
     cam.set_actor_location_and_rotation(ue.Vector(-37, -9146, 113),
                                        ue.Rotator(pitch=-8, yaw=181.5), False, True)

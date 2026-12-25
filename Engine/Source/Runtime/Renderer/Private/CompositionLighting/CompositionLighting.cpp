@@ -8,6 +8,7 @@
 #include "ScenePrivate.h"
 #include "SceneProxies/SkyLightSceneProxy.h"
 #include "PostProcess/PostProcessing.h"
+#include "PostProcess/PostProcessDeferredToonVolumes.h"
 #include "CompositionLighting/PostProcessAmbientOcclusion.h"
 #include "CompositionLighting/PostProcessDeferredDecals.h"
 #include "PostProcess/PostProcessSubsurface.h"
@@ -511,7 +512,8 @@ void FCompositionLighting::TryInit()
 
 	for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ++ViewIndex)
 	{
-		const FViewInfo& View = Views[ViewIndex];
+		FViewInfo& View = Views[ViewIndex];
+		View.ToonSSAOSamplingScale = FVector2f(1.0f, 1.0f);
 
 		FAOConfig& ViewConfig = ViewAOConfigs[ViewIndex];
 
@@ -529,6 +531,18 @@ void FCompositionLighting::TryInit()
 
 		if (ViewConfig.GTAOType == EGTAOType::EOff && ViewConfig.Levels > 0)
 		{
+			// [DeferredToon] Only fold the automatic two-level PS path. Keep the full-res
+			// sample pattern and honor explicit level overrides (including disabled AO).
+			if (ViewConfig.Levels == 2 && FSSAOHelper::GetNumAmbientOcclusionLevels() < 0
+				&& FSSAOHelper::GetAmbientOcclusionShaderLevel(View) == 2 && ShouldUseSingleLevelToonSSAO(View))
+			{
+				const auto& PP = View.FinalPostProcessSettings;
+				// Approximate the missing broad lobe and its doubled depth bias. Empirical
+				// weights preserve contact coverage without changing the authored threshold.
+				const float Blend = PP.AmbientOcclusionMipBlend;
+				View.ToonSSAOSamplingScale = FVector2f(FMath::Lerp(1.f, PP.AmbientOcclusionMipScale, 0.40f * Blend), 1.f + 0.75f * Blend);
+				ViewConfig.Levels = 1;
+			}
 			ViewConfig.bSSAOAsync = FSSAOHelper::IsAmbientOcclusionAsyncCompute(View, ViewConfig.Levels);
 
 			ViewConfig.SSAOLocation = IsHZBValid(View, EHZBType::FurthestHZB) && (ViewConfig.bSSAOAsync || bForwardShading)

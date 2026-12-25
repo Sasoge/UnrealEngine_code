@@ -1189,6 +1189,9 @@ public:
 	// [DeferredToon] A shared texture clear is not evidence this view wrote sky diffuse.
 	bool bToonSkyDiffuseExported = false;
 
+	// [DeferredToon] Effective radius / bias multipliers shared by the SSAO producer and history validation.
+	FVector2f ToonSSAOSamplingScale = FVector2f(1.0f, 1.0f);
+
 	/* Final position of the view in the final render target (in pixels), potentially scaled by ScreenPercentage */
 	FIntRect ViewRect;
 

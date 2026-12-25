@@ -355,7 +355,9 @@ static FSSAOShaderParameters GetSSAOShaderParameters(
 
 	FIntRect ViewRect = FIntRect::DivideAndRoundUp(View.ViewRect, ScaleToFullRes);
 
-	float AORadiusInShader = Settings.AmbientOcclusionRadius;
+	// [DeferredToon] Identity for native views and all multi-level paths.
+	const FVector2f SamplingScale = AOTechnique == EAOTechnique::SSAO ? View.ToonSSAOSamplingScale : FVector2f(1.f, 1.f);
+	float AORadiusInShader = Settings.AmbientOcclusionRadius * SamplingScale.X;
 	float ScaleRadiusInWorldSpace = 1.0f;
 
 	if (!Settings.AmbientOcclusionRadiusInWS)
@@ -393,7 +395,7 @@ static FSSAOShaderParameters GetSSAOShaderParameters(
 	FSSAOShaderParameters Result{};
 
 	// /1000 to be able to define the value in that distance
-	Result.ScreenSpaceAOParams[0] = FVector4f(Settings.AmbientOcclusionPower, Settings.AmbientOcclusionBias / 1000.0f, InvAmbientOcclusionDistance, Settings.AmbientOcclusionIntensity);
+	Result.ScreenSpaceAOParams[0] = FVector4f(Settings.AmbientOcclusionPower, Settings.AmbientOcclusionBias * SamplingScale.Y / 1000.0f, InvAmbientOcclusionDistance, Settings.AmbientOcclusionIntensity);
 	Result.ScreenSpaceAOParams[1] = FVector4f(ViewportUVToRandomUV.X, ViewportUVToRandomUV.Y, AORadiusInShader, Ratio);
 	Result.ScreenSpaceAOParams[2] = FVector4f(ScaleToFullRes, Settings.AmbientOcclusionMipThreshold / ScaleToFullRes, ScaleRadiusInWorldSpace, Settings.AmbientOcclusionMipBlend);
 	Result.ScreenSpaceAOParams[3] = FVector4f(TemporalOffset.X, TemporalOffset.Y, StaticFraction, InvTanHalfFov);
