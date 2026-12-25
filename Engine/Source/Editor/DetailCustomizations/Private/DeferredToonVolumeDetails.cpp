@@ -83,6 +83,50 @@ namespace
         Screen.AddPropertyRow(Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, ScreenSpaceAODeepColor)))
             .DisplayName(Label(TEXT("最深暗色"), TEXT("Deep Color")));
 
+        // Edit the same bit as Additional Boundaries, preserving all other bits per object.
+        const auto Sources = Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, AdditionalOutlineSources));
+        const auto Outline = Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, bEnableOutline));
+        const auto Output = Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, OutputMode));
+        const auto Mode = Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, ScreenSpaceAOMode));
+        const auto SkyMode = Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, IndirectOcclusionMode));
+        constexpr int32 AOFlag = int32(EDeferredToonOutlineSource::RealtimeAO);
+        Screen.AddPropertyRow(Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, OutlineRealtimeAOStrength)))
+            .DisplayName(Label(TEXT("色块描边强度"), TEXT("Band Outline Strength")))
+            .ToolTip(Label(
+                TEXT("勾选同步到“附加描边来源”中的“实时 AO”。沿用总描边的颜色和线宽。备用天光二分遮蔽共用此项。调试视图 128 显示未衰减的边界。"),
+                TEXT("Toggles Realtime AO in Additional Boundaries. Uses the common ink and width. Also applies to the hard SkyLight fallback. View 128 shows the unscaled contour.")))
+            .Visibility(TAttribute<EVisibility>::CreateLambda([Outline, Output, Mode, SkyMode]()
+            {
+                bool bEnabled = false;
+                uint8 OutputValue = 0, ModeValue = 0, SkyValue = 0;
+                const bool bActive = (Mode->GetValue(ModeValue) == FPropertyAccess::Success && ModeValue != uint8(EDeferredToonScreenSpaceAOMode::Disabled))
+                    || (SkyMode->GetValue(SkyValue) == FPropertyAccess::Success && SkyValue == uint8(EDeferredToonIndirectOcclusionMode::HardTwoTone));
+                return bActive && Outline->GetValue(bEnabled) == FPropertyAccess::Success && bEnabled
+                    && Output->GetValue(OutputValue) == FPropertyAccess::Success && OutputValue == uint8(EDeferredToonVolumeOutputMode::DirectLightGrade)
+                    ? EVisibility::Visible : EVisibility::Collapsed;
+            }))
+            .EditCondition(TAttribute<bool>::CreateLambda([Sources]()
+            {
+                bool bAllEnabled = Sources->IsValidHandle() && Sources->GetNumPerObjectValues() > 0;
+                Sources->EnumerateConstRawData([&bAllEnabled](const void* Data, int32, int32)
+                {
+                    bAllEnabled = Data && (*static_cast<const int32*>(Data) & AOFlag) != 0;
+                    return bAllEnabled;
+                });
+                return bAllEnabled;
+            }), FOnBooleanValueChanged::CreateLambda([Sources](bool bEnabled)
+            {
+                TArray<FString> Values;
+                if (Sources->GetPerObjectValues(Values) != FPropertyAccess::Success) { return; }
+                for (FString& Value : Values)
+                {
+                    int32 Mask;
+                    if (!LexTryParseString(Mask, *Value)) { return; }
+                    Value = FString::FromInt(bEnabled ? Mask | AOFlag : Mask & ~AOFlag);
+                }
+                Sources->SetPerObjectValues(Values);
+            }));
+
         IDetailGroup& Material = AO.AddGroup(TEXT("ToonMaterialAO"), MaterialTitle, false, true);
         Material.HeaderProperty(Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, MaterialOcclusionMode)))
             .DisplayName(MaterialTitle).ToolTip(Label(

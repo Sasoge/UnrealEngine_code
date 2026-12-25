@@ -354,6 +354,7 @@ void UDeferredToonVolumeComponent::SetScreenSpaceAOMode(EDeferredToonScreenSpace
 void UDeferredToonVolumeComponent::SetScreenSpaceAOThreshold(float NewValue) { DTOON_SET(ScreenSpaceAOThreshold, FMath::IsFinite(NewValue) ? FMath::Clamp(NewValue, 0.0f, 1.0f) : 0.62f, MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetScreenSpaceAOColorWeight(float NewValue) { DTOON_SET(ScreenSpaceAOColorWeight, FMath::IsFinite(NewValue) ? FMath::Clamp(NewValue, 0.0f, 1.0f) : 0.0f, MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetScreenSpaceAODeepColor(FLinearColor NewValue) { DTOON_SET(ScreenSpaceAODeepColor, NewValue, MarkRenderStateDirty()); }
+void UDeferredToonVolumeComponent::SetOutlineRealtimeAOStrength(float NewValue) { DTOON_SET(OutlineRealtimeAOStrength, FMath::IsFinite(NewValue) ? FMath::Clamp(NewValue, 0.0f, 1.0f) : 1.0f, MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetScreenSpaceAOStrength(float NewValue) { DTOON_SET(ScreenSpaceAOStrength, FMath::IsFinite(NewValue) ? FMath::Clamp(NewValue, 0.0f, 1.0f) : 0.35f, MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetIndirectOcclusionMode(EDeferredToonIndirectOcclusionMode NewValue) { DTOON_SET(IndirectOcclusionMode, NewValue, MarkRenderStateDirty()); }
 void UDeferredToonVolumeComponent::SetMaterialOcclusionMode(EDeferredToonMaterialOcclusionMode NewValue) { DTOON_SET(MaterialOcclusionMode, NewValue, MarkRenderStateDirty()); }

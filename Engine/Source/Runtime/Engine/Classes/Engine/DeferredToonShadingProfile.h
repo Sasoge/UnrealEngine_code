@@ -217,6 +217,9 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Screen Space AO", meta=(DisplayName="Deep AO Color", DisplayPriority="4", HideAlphaChannel, EditCondition="ScreenSpaceAOColorWeight > 0.0 && ScreenSpaceAOMode != EDeferredToonScreenSpaceAOMode::Disabled && OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Scene-linear contact shadow target shared by all material classes in the darkest band. The result is limited to avoid brightening the surface."))
     FLinearColor ScreenSpaceAODeepColor = FLinearColor(0.010f, 0.008f, 0.024f, 1.0f);
 
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Screen Space AO", meta=(DisplayName="Realtime AO Outline Strength", DisplayPriority="5", ClampMin="0.0", ClampMax="1.0", Delta="0.01", ToolTip="Coverage of the Realtime AO outline source, including the hard SkyLight fallback. Uses the common outline width and ink. Does not change AO shading or material AO."))
+    float OutlineRealtimeAOStrength = 1.0f;
+
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Toon Occlusion", meta=(DisplayName="Occlusion Control", DisplayPriority="0", EditCondition="OutputMode == EDeferredToonVolumeOutputMode::DirectLightGrade", EditConditionHides, ToolTip="Adjust dynamic SkyLight occlusion when available. Real-Time AO takes precedence when active. Material AO is independent. Lumen GI retains native occlusion."))
     EDeferredToonIndirectOcclusionMode IndirectOcclusionMode = EDeferredToonIndirectOcclusionMode::Native;
 

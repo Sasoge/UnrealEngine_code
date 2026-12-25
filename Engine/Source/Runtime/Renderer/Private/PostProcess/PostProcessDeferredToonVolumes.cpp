@@ -1269,7 +1269,7 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
         // mode, a profile or a temporary console override.
         for (const auto* Volume : Volumes)
         {
-            if ((Volume->AdditionalOutlineSources & 8u) != 0u)
+            if (OutlineDebug == 62u || (Volume->AdditionalOutlineSources & 8u) != 0u)
             {
                 const FVector3f Params = ResolveSSAO(*Volume);
                 OutlineLayout = FCrc::MemCrc32(&Params, sizeof(Params), OutlineLayout);

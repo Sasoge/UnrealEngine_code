@@ -104,6 +104,7 @@ void Apply(bool bChinese)
         {TEXT("bEnableOutline"), TEXT("启用描边"), TEXT("在盒体着色后绘制深度轮廓和所选风格化层的边界。勾选基础色交界可以描出印刷文字和图案。")},
         {TEXT("OutlineColor"), TEXT("描边颜色"), TEXT("使用 TSR 时，遮罩经时域重建后在后处理末尾叠加显示线性墨色；完整覆盖处纯黑不再被曝光、泛光或色调映射抬亮。其他抗锯齿方式沿用旧合成路径。")},
         {TEXT("AdditionalOutlineSources"), TEXT("附加描边来源"), TEXT("选择基础色或风格化着色层的交界。")},
+        {TEXT("OutlineRealtimeAOStrength"), TEXT("实时 AO 描边强度"), TEXT("只调整实时 AO 来源的描边，包含备用的天光二分遮蔽。沿用总描边的颜色和线宽，不改变色块本身或材质 AO。")},
         {TEXT("bStabilizeOutlines"), TEXT("稳定描边"), TEXT("主时域抗锯齿前的短历史重投影及邻域限制。关闭此项不会关闭主 TSR 的遮罩重建，也不会冻结持续变化的 AO 或倒影。")},
         {TEXT("OutlineBaseColorWidth"), TEXT("基础色描边线宽"), TEXT("基础色交界的线宽，单位为显示像素。零关闭此来源。")},
         {TEXT("OutlineBaseColorInkStrength"), TEXT("基础色墨色强度"), TEXT("1 保持原覆盖。提高时墨色集中在交界较暗的一侧，线宽继续控制采样半径。")},

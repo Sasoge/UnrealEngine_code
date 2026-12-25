@@ -1795,6 +1795,9 @@ void EvaluateToonVolume(
             const bool ProviderAO = bHardIndirectOcclusion != 0u && bOverrideSkyOcclusion != 0u
                 && SkyOcclusionStrength > 0.0f && Occlusion.bValidSky;
             const bool AOActive = !FarRegion && (ToonSSAOParams.x > 0 || ProviderAO);
+            // Soft SSAO is fractional for shading, but only its midpoint is a contour.
+            // Keep the existing binary and SkyLight labels, including the invalid sentinel below.
+            const float AORegion = ToonSSAOParams.x == 2 ? step(0.5f, Occlusion.HardVisibility) : Occlusion.HardVisibility;
             // Keep R discrete. Material AO in G is exactly -1, 0 or 1; its
             // fraction can carry the specular crossing without another target.
             float MaterialAORegion = Grade && !Simplified && bValidMaterialAO && MaterialOcclusionMode == 2u && MaterialOcclusionStrength > 0.0f ? MaterialAOMask : -1.0f;
@@ -1803,7 +1806,7 @@ void EvaluateToonVolume(
                 Grade && DetailTier != 2 && bStyleSpecular && DirectSpecularIntensity > 0.0f && (Simplified || MaterialAOAttenuation > 0.0f)
                     ? (bValidHighlight ? CoreHighlightWeight : SpecularBand.Level) : -1.0f,
                 MaterialAORegion,
-                Grade && AOActive ? Occlusion.HardVisibility : -1.0f,
+                Grade && AOActive ? AORegion : -1.0f,
                 Grade ? OutlineIndirectRegion : -1.0f);
             OutOutlineTexture = float4(ValidBand ? TextureGuide : -1.0f.xxx, Grade ? OutlineReflectionRegion : -1.0f);
 #endif

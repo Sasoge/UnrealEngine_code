@@ -117,6 +117,19 @@ def check_wall(folder):
     delta = (tinted - color('profile'))[:, :, 2]
     assert (delta[core] > 8).mean() > 0.20, 'missing deep AO endpoint'
     assert (np.abs(delta[outside]) > 8).mean() < 0.01, 'palette leaked out of AO'
+    # View 128 isolates the available AO line. Its strength affects the final
+    # image only at that line, before taking the maximum with other ink sources.
+    assert (contact != (frame('ink_mask') < 128)).mean() < 0.001
+    contour = frame('contour') > 36
+    assert contour.sum() > 500
+    changes = [(frame('palette') - frame(name))[contour].mean() for name in ('mute', 'light', 'ink')]
+    print('AO contour mean darkening, mute / light / full:', changes)
+    assert abs(changes[0]) < 1 and changes[0] + 1 < changes[1] < changes[2] - 1
+    away = cv2.dilate(contour.astype(np.uint8), kernel) == 0
+    assert (np.abs(frame('palette') - frame('ink'))[away] > 6).mean() < 0.01
+    for name in ('ink_single', 'ink_local'):
+        assert np.abs(frame(name) - frame('ink'))[contour].mean() < 3, name
+
     for label, side in (('mixed', 0), ('reverse', 1)):
         changed = frame('reference') - frame(label) > 5
         counts = changed.reshape(730, 2, 653).sum(axis=(0, 2))

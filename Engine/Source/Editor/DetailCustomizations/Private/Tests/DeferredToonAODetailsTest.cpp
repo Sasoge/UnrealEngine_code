@@ -4,6 +4,8 @@
 #include "Components/DeferredToonVolumeComponent.h"
 #include "Engine/DeferredToonShadingProfile.h"
 #include "Engine/DeferredToonVolume.h"
+#include "DetailWidgetRow.h"
+#include "IDetailPropertyRow.h"
 #include "IDetailTreeNode.h"
 #include "IPropertyRowGenerator.h"
 #include "Misc/AutomationTest.h"
@@ -29,7 +31,7 @@ bool FDeferredToonAODetailsTest::RunTest(const FString& Parameters)
     SetStyle(Local);
     SetStyle(Profile);
 
-    const auto Inspect = [&](const TArray<UObject*>& Objects, bool bFilter, const TArray<FName>& ExpectedFields, bool bShared = false)
+    const auto Inspect = [&](const TArray<UObject*>& Objects, bool bFilter, const TArray<FName>& ExpectedFields, bool bShared = false, bool bToggle = false)
     {
         auto Rows = Editor.CreatePropertyRowGenerator(FPropertyRowGeneratorArgs());
         Rows->SetObjects(Objects);
@@ -56,7 +58,22 @@ bool FDeferredToonAODetailsTest::RunTest(const FString& Parameters)
             Sources.Add(Group->GetNodeName());
             TArray<TSharedRef<IDetailTreeNode>> Children;
             Group->GetChildren(Children);
-            for (const auto& Child : Children) { Fields.Add(Child->GetNodeName()); }
+            for (const auto& Child : Children)
+            {
+                Fields.Add(Child->GetNodeName());
+                if (bToggle && Child->GetNodeName() == TEXT("OutlineRealtimeAOStrength"))
+                {
+                    FDetailWidgetRow Widgets;
+                    TSharedPtr<SWidget> Label, Slider;
+                    Child->GetRow()->GetDefaultWidgets(Label, Slider, Widgets);
+                    TestTrue(TEXT("AO source checkbox is bound"), Widgets.OnEditConditionValueChanged.IsBound());
+                    TestFalse(TEXT("Not all profiles request AO"), Widgets.EditConditionValue.Get(true));
+                    Widgets.OnEditConditionValueChanged.ExecuteIfBound(true);
+                    TestTrue(TEXT("All profiles request AO"), Widgets.EditConditionValue.Get(false));
+                    Widgets.OnEditConditionValueChanged.ExecuteIfBound(false);
+                    TestFalse(TEXT("AO source cleared"), Widgets.EditConditionValue.Get(true));
+                }
+            }
         }
         if (bShared)
         {
@@ -82,6 +99,24 @@ bool FDeferredToonAODetailsTest::RunTest(const FString& Parameters)
     Inspect({Volume}, true, PaletteFields);
     Profile->CopyFromVolume(Local);
     Inspect({Profile}, true, PaletteFields);
+    Local->bEnableOutline = true;
+    auto InkFields = PaletteFields;
+    InkFields.Insert(FName(TEXT("OutlineRealtimeAOStrength")), 4);
+    Inspect({Volume}, true, InkFields); // Checkbox accessible even before selecting this source.
+    Local->AdditionalOutlineSources = int32(EDeferredToonOutlineSource::RealtimeAO) | int32(EDeferredToonOutlineSource::MaterialAO);
+    Local->OutlineRealtimeAOStrength = 0.6f;
+    Profile->CopyFromVolume(Local);
+    TestEqual(TEXT("AO source flags copied"), Profile->AdditionalOutlineSources, Local->AdditionalOutlineSources);
+    TestEqual(TEXT("AO ink copied"), Profile->OutlineRealtimeAOStrength, 0.6f);
+    Inspect({Profile}, true, InkFields);
+    Inspect({Local}, false, InkFields);
+    auto* Other = NewObject<UDeferredToonShadingProfile>();
+    Other->CopyFromVolume(Local);
+    Other->AdditionalOutlineSources = int32(EDeferredToonOutlineSource::Highlight);
+    Inspect({Profile, Other}, true, InkFields, false, true);
+    TestEqual(TEXT("Keep material AO"), Profile->AdditionalOutlineSources, int32(EDeferredToonOutlineSource::MaterialAO));
+    TestEqual(TEXT("Keep highlight"), Other->AdditionalOutlineSources, int32(EDeferredToonOutlineSource::Highlight));
+    Local->bEnableOutline = false;
     Local->ScreenSpaceAOMode = EDeferredToonScreenSpaceAOMode::Disabled;
     Local->MaterialOcclusionMode = EDeferredToonMaterialOcclusionMode::Grayscale;
     Local->IndirectOcclusionMode = EDeferredToonIndirectOcclusionMode::HardTwoTone;

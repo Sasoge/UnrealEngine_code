@@ -225,6 +225,12 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
     bOutlineSilhouette = Style_bOutlineSilhouette;
     bOutlineDiffuseBands = Style_bOutlineDiffuseBands;
     AdditionalOutlineSources = uint32(Style_AdditionalOutlineSources) & 127u;
+    OutlineRealtimeAOStrength = FMath::IsFinite(Style_OutlineRealtimeAOStrength) ? FMath::Clamp(Style_OutlineRealtimeAOStrength, 0.0f, 1.0f) : 1.0f;
+    if (OutlineRealtimeAOStrength == 0.0f)
+    {
+        // A muted AO source must not request the optional layer targets on its own.
+        AdditionalOutlineSources &= ~uint32(EDeferredToonOutlineSource::RealtimeAO);
+    }
     bStabilizeOutlines = Style_bStabilizeOutlines;
     OutlineBaseColorWidth = FMath::IsFinite(Style_OutlineBaseColorWidth) ? FMath::Clamp(Style_OutlineBaseColorWidth, 0.0f, 4.0f) : 0.5f;
     OutlineBaseColorInkStrength = FMath::IsFinite(Style_OutlineBaseColorInkStrength) ? FMath::Clamp(Style_OutlineBaseColorInkStrength, 0.0f, 4.0f) : 1.0f;

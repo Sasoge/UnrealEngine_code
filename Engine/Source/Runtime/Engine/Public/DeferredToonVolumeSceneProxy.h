@@ -74,6 +74,7 @@ public:
     bool bOutlineSilhouette = true;
     bool bOutlineDiffuseBands = true;
     uint32 AdditionalOutlineSources = 0;
+    float OutlineRealtimeAOStrength = 1.0f;
     bool bStabilizeOutlines = true;
     float OutlineTextureContrast = 0.15f;
 

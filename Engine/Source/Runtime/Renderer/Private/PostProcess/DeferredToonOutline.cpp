@@ -187,7 +187,10 @@ FScreenPassTextureSlice AddDeferredToonOutlinePasses(
             Volume->bOutlineSilhouette ? 1.0f : 0.0f, Volume->bOutlineDiffuseBands ? 1.0f : 0.0f) : FVector4f(0, 0, 0, 0));
         uint32 Sources = Volume ? Volume->AdditionalOutlineSources : 0u;
         if (DebugView >= 59u && DebugView <= 64u) { Sources |= 1u << (DebugView - 59u); }
-        Styles.Add(FVector4f(float((Sources & 1u) != 0), float((Sources & 2u) != 0), float((Sources & 4u) != 0), float((Sources & 8u) != 0)));
+        // Source W scales just the AO contribution before ExtraBoundary takes the maximum.
+        // The isolated view still shows the available contour at full strength.
+        const float AOInk = DebugView == 62u ? 1.0f : (Volume && (Sources & 8u) ? Volume->OutlineRealtimeAOStrength : 0.0f);
+        Styles.Add(FVector4f(float((Sources & 1u) != 0), float((Sources & 2u) != 0), float((Sources & 4u) != 0), AOInk));
         Styles.Add(FVector4f(float((Sources & 16u) != 0), float((Sources & 32u) != 0),
             Volume ? Volume->OutlineTextureContrast : 0.15f, Volume && Volume->bStabilizeOutlines ? 1.0f : 0.0f));
         Styles.Add(FVector4f((Sources & 64u) && Volume ? Volume->OutlineBaseColorWidth : 0.0f,

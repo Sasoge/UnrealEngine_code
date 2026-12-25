@@ -60,7 +60,24 @@ def capture():
             c.set_shared_shading_profile(profiles[shared])
     assert profiles
 
-    # Isolate the original attenuation tests from the palette saved in the map.
+    def outline(strength):
+        # Change only the RealtimeAO bit. Preserve the other sources on each volume.
+        def mask(obj):
+            sources = obj.get_editor_property('additional_outline_sources')
+            return sources & ~8 if strength is None else sources | 8
+
+        amount = 1.0 if strength is None else strength
+        for profile in profiles.values():
+            profile.set_editor_property('additional_outline_sources', mask(profile))
+            profile.set_editor_property('outline_realtime_ao_strength', amount)
+        for c in components:
+            if not c.get_editor_property('shared_shading_profile'):
+                c.set_additional_outline_sources(mask(c))
+                c.set_outline_realtime_ao_strength(amount)
+
+    # Isolate the original attenuation tests from the palette and ink saved in the map.
+    outline(None)
+
     def palette(weight, deep):
         for profile in profiles.values():
             profile.set_editor_property('screen_space_ao_color_weight', weight)
@@ -184,6 +201,16 @@ def capture():
     cmd('r.Toon.DeferredVolumes.DebugView 0')
     yield from record('palette')
     yield from record('palette_single', batch=0)
+    for label, amount in (('mute', 0.0), ('light', 0.4), ('ink', 1.0)):
+        outline(amount)
+        yield from record(label)
+    yield from record('ink_single', batch=0)
+    cmd('r.Toon.DeferredVolumes.DebugView 51')
+    yield from record('ink_mask')
+    cmd('r.Toon.DeferredVolumes.DebugView 128')
+    yield from record('contour')
+    cmd('r.Toon.DeferredVolumes.DebugView 0')
+    outline(None)
     palette(0.0, pigment)
     yield from record('forced', 3)
     apply(0.70, 0)
@@ -198,6 +225,9 @@ def capture():
     # Local setters must match the shared-profile path.
     palette(1.0, pigment)
     yield from record('palette_local')
+    outline(1.0)
+    yield from record('ink_local')
+    outline(None)
     palette(0.0, pigment)
     for c in components:
         c.set_screen_space_ao_threshold(0.2)
