@@ -901,7 +901,7 @@ AO 按盒体投影范围的并集和滤波、历史保护边缘限制部分工�
 
 引用共享资产的盒体在该分类提供「打开共享风格」入口。编辑资产会影响所有引用它的盒体。多选的盒体使用不同来源时，请分别编辑。面板整理保留原有字段、枚举值和渲染路径，原生 SSAO 仍由项目和视图决定。
 
-`Level_Day_Kogecha` 中 `DeferredToonVolume` 和 `DeferredToonVolume2` 引用 `/Game/CartoonStreet/Toon/KogechaPalette/ToonShadingProfile_Kogecha_Palette`，修改该共享资产对两者同时生效。`DeferredToonVolume4` 和 `Toon_Kogecha_Pavement` 单独调本地参数。复制为本地设置会带上这三个值。运行时可调用 `SetScreenSpaceAOMode`、`SetScreenSpaceAOThreshold` 和 `SetScreenSpaceAOStrength` 修改本地盒体。共享配置优先。
+`Level_Day_Kogecha` 中 `DeferredToonVolume` 和 `DeferredToonVolume2` 引用 `/Game/CartoonStreet/Toon/KogechaPalette/ToonShadingProfile_Kogecha_AO`，修改该共享资产对两者同时生效。`DeferredToonVolume4` 和 `Toon_Kogecha_Pavement` 单独调本地参数。复制为本地设置会带上模式、阈值、强度、配色权重和最深暗色。运行时可调用 `SetScreenSpaceAOMode`、`SetScreenSpaceAOThreshold`、`SetScreenSpaceAOStrength`、`SetScreenSpaceAOColorWeight` 和 `SetScreenSpaceAODeepColor` 修改本地盒体。共享配置优先。
 
 | 命令 | 作用 |
 |---|---|
@@ -917,7 +917,7 @@ AO 按盒体投影范围的并集和滤波、历史保护边缘限制部分工�
 
 模式 1 和 2 无额外全屏 Pass 或历史。均值版沿每个轴取正负 2/3 纹素的偏移，四次双线性采样平均后，中心、四邻与四角各占 1/9。采样限制在当前视口的有效像素中心范围内。Unlit 和单层水保持中性，区域远档不叠加接触暗块，近景贡献沿原有层级权重淡出。
 
-有有效天空光分离数据时，恢复遮蔽前的间接漫反射再调色，以免重复衰减。最后把暗档乘到已调色的直接和间接漫反射之和。即使间接漫反射强度为零，直接漫反射也能显示接触阴影。材质 AO 保持独立。新增衰减不作用于高光、环境反射和自发光。实时 AO 描边沿用已有来源开关，测试关卡中关闭。
+有有效天空光分离数据时，恢复遮蔽前的间接漫反射再调色，以免重复衰减。在已调色的直接和间接漫反射之和上按遮罩混入 AO 目标色，配色权重为零时沿用乘法压暗。即使间接漫反射强度为零，直接漫反射也能显示接触阴影。材质 AO 保持独立。新增衰减不作用于高光、环境反射和自发光。实时 AO 描边沿用已有来源开关，测试关卡中关闭。
 
 **初版硬分档 GPU 对照（`78b1b50`）。** RTX 4060 Laptop、Win64 Development、D3D12 SM6 离屏 PIE，1585×831 内部渲染，2564×1344 输出，TSR 历史 100%。商店、沿街和俯视各取三个轮次，第二次独立启动反转测试顺序。每段 190 帧，取下标 80 到 179 的 100 帧，共 54 段、5,400 帧。每帧有一次 `DeferredToonVolumes` 主合成、原生 SSAO 和 SSR，未执行旧 Toon AO 阶段或反射稳定化。
 
@@ -977,6 +977,20 @@ $frames = Get-ChildItem Project/test/Saved/Automation/ToonSSAOBands -Directory |
 python Tests/DeferredToon/check_ssao_bands.py $frames.FullName
 ```
 
+#### 4.4.3 实时 AO 按材质和光照分档配色
+
+**调参。** 在实时 AO 下调「配色权重」。0 保留黑色压暗，所有旧资产默认为 0。调高后可选择「最深暗色」，设为 1 时完整采用两端点确定的目标色。实时 AO 的「强度」决定遮蔽区中有多少漫反射被替换，阈值仍只决定范围。若要比较配色，请保持强度、阈值和相机相同，只切换配色权重。
+
+**关卡。** `Level_Day_Kogecha` 的四个盒体采用稳定硬边，阈值 0.62128、强度 0.35、配色权重 1，最深暗色为线性 RGB (0.016, 0.004, 0.025)。两个共享盒体从原强度 0.16576 调至 0.35，另两个本地盒体从关闭改为开启。新配置从 `ToonShadingProfile_Kogecha_Palette` 复制而来，避免改变同样引用原资产的 `Level_Day_BalconyLOD`。本地盒体的数值各自保存，后续调共享资产不会同步它们。关卡和资产位于未纳入引擎 Git 的示例工程中。
+
+**取色和合成。** [渲染代理](../Engine/Source/Runtime/Engine/Private/DeferredToonVolumeSceneProxy.cpp) 沿用材质分类与已有的 `MaterialTints`。亮端使用盒体暗部端点与该材质阴影目标色按原权重混合的结果。没有分类或目标色权重为 0 时，亮端退回盒体暗部端点。取色在阴影纹理与空间颜色覆盖之前，不额外读取纹理。暗端由该风格的各类材质共用。
+
+1. [盒体着色](../Engine/Shaders/Private/PostProcessDeferredToonVolumes.usf) 用从暗到亮的档位序号除以档数减一，得到亮端占比。四档的占比分别为 0、1/3、2/3、1。未启用多档时用已有的二分明暗判断。分档边界沿用漫反射重建的相邻档覆盖率，细杆沿用两个可见面的混合比例及结构权重。
+2. 在场景线性空间插值暗端和亮端，对齐预曝光后限制目标亮度不超过原漫反射亮度，防止深色表面被提亮。设 `D` 为合成漫反射，`T` 为限制后的目标色，`A = (1 - 遮罩可见度) × 强度`，输出为 `D × (1 - A) + T × A × 配色权重`。随后再乘材质 AO。高光、环境反射、自发光以及原有描边来源的配置保持不变。
+3. [Renderer](../Engine/Source/Runtime/Renderer/Private/PostProcess/PostProcessDeferredToonVolumes.cpp) 只在实时 SSAO 生效时用 `ToonAOColor` 传最深暗色 RGB 和配色权重。其他路径仍用同一位置传旧版天光颜色。批量布局沿用索引 128，共 214 行。配色只在已有的盒体着色中计算，不增加全屏 Pass、渲染目标或历史，不改变同阈值遮罩的共享条件。
+
+**复测。** Win64 Development 和四槽布局检查通过。用 4.4.2 的脚本复测配色开关、遮罩一致性、共享与本地参数、批量与单盒体结果。另在 1920 × 1080、TSR 输入 67% 的水管机位对比配色权重 0 和 1。暗区内部的显示 RGB 通道中位数从 (33, 47, 96) 变成 (44, 50, 106)。两次截取的调试视图 51 按红通道 128 分界，有 16 个像素分类不同。另做两轮端点测试，切换最深暗色时，水管暗档接触区的最大通道差中位数为 139 级，路牌机位亮档接触区为 1 级。固定最深暗色、临时切换材质阴影目标色时，街道机位最亮档中，已分类材质的接触区为 96 级，无遮挡区为 1 级。上述差值按 8 位截图逐像素取 RGB 绝对差的最大值，再对远离边界的像素取中位数。测试色未写入资产。本次未单独测量配色的 GPU 增量，上文时间属于配色接入前的测量。
+
 ### 4.5 移除自定义 Lumen 短程 AO 分路（2026-12-25）
 
 **数据流。** `DiffuseIndirectComposite.usf` 继续让原生 Lumen 处理短程遮蔽，保留含遮蔽的间接漫反射和环境反射导出。移除专用的遮蔽前 RGBA16F 纹理、清屏、UAV 写入、盒体采样、接触暗块分类及其历史分支。移除批量参数中的可用标记、独立开关和强度，每盒少 3 个 float4，四槽共少 192 字节。没有修改项目 GI、反射或关卡配置。
@@ -1009,7 +1023,7 @@ python Tests/DeferredToon/check_ssao_bands.py $frames.FullName
 
 ### 4.6 单层 SSAO 的采样与开销（2026-12-25）
 
-**先看实际启用了哪一层。** 本次读取的 `Level_Day_Kogecha` 有 4 个盒体，两个使用共享配色，两个使用本地设置。保存的实时 AO 模式全部关闭。关闭分档只省去 Toon 处理，原生光照仍使用整张 `ScreenSpaceAO`。所以在 [原生 SSAO 调度](../Engine/Source/Runtime/Renderer/Private/CompositionLighting/CompositionLighting.cpp) 减少重复采样，保留原生合成、材质 AO 和稳定硬边的独立控制。
+**先看实际启用了哪一层。** 下表采集时 `Level_Day_Kogecha` 有 4 个盒体，两个使用共享配色，两个使用本地设置。采集时四处实时 AO 模式全部关闭，后续配色版本见 4.4.3。关闭分档只省去 Toon 处理，原生光照仍使用整张 `ScreenSpaceAO`。所以在 [原生 SSAO 调度](../Engine/Source/Runtime/Renderer/Private/CompositionLighting/CompositionLighting.cpp) 减少重复采样，保留原生合成、材质 AO 和稳定硬边的独立控制。
 
 | `r.Toon.SSAO.SingleLevel` | 生效条件 |
 |---|---|
@@ -1051,7 +1065,7 @@ BiasScale   = 1 + 0.75 × MipBlend
 
 启用仅标签反射时，接收标记与贴花遮罩生成另一套 16×16 分块。计算保留相邻一像素的历史采样边界，空块跳过稳定化绘制。它和第 3 节的区域候选分块回答不同的问题：前者筛选哪里需要倒影历史，后者筛选哪里可能属于哪个盒体。这个机位的倒影分块加稳定化约 **0.35 ms**；原生 `LumenReflections` 仍另有成本。全屏倒影诊断和未限制接收者的模式可走全视口路径。[倒影分档](../Engine/Shaders/Private/DeferredToonReflectionStyle.ush) · [历史兼容与分块调度](../Engine/Source/Runtime/Renderer/Private/PostProcess/DeferredToonReflectionStabilization.cpp)
 
-**近景合成时，直接漫反射按受光响应调色。** 在“直接光调色”模式，着色器从原始 HDR 颜色中扣出将被独立加工的原生分量，限制在可用的剩余能量内，再按设定加入处理后的漫反射、高光、倒影及自发光。实时 AO 衰减漫反射，材质 AO 还可衰减直接高光；环境倒影和自发光有各自的合成路径。只有被接收遮罩允许的倒影才加回。最后按盒体覆盖权重与当前场景混合。改变扣除或加回顺序时，重点检查重叠区重复加光、未标记墙面漏反射及间接漫反射强度为零时的 AO。[主合成着色器](../Engine/Shaders/Private/PostProcessDeferredToonVolumes.usf)
+**近景合成时，直接漫反射按受光响应调色。** 在“直接光调色”模式，着色器从原始 HDR 颜色中扣出将被独立加工的原生分量，限制在可用的剩余能量内，再按设定加入处理后的漫反射、高光、倒影及自发光。实时 AO 在接触区域压暗漫反射并可按光照档位配色，材质 AO 还可衰减直接高光；环境倒影和自发光有各自的合成路径。只有被接收遮罩允许的倒影才加回。最后按盒体覆盖权重与当前场景混合。改变扣除或加回顺序时，重点检查重叠区重复加光、未标记墙面漏反射及间接漫反射强度为零时的 AO。[主合成着色器](../Engine/Shaders/Private/PostProcessDeferredToonVolumes.usf)
 
 **间接漫反射强度为零。** 勾选覆盖且强度为零时，仍从原始场景的剩余能量扣除已提取的间接光。此时跳过 AO 前颜色恢复、调色、分档、写入间接光描边标签和加回步骤。直接漫反射仍接受 AO。关闭覆盖时保留原生间接光路径。启用二分配色且强度大于零时，同一档位同时用于配色和判定描边标签。
 

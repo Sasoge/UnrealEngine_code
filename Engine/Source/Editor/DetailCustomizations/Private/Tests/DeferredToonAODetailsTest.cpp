@@ -70,11 +70,18 @@ bool FDeferredToonAODetailsTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("Only the active AO controls appear, in the expected order"), Fields == ExpectedFields);
     };
     const TArray<FName> BinaryFields{TEXT("ScreenSpaceAOThreshold"), TEXT("ScreenSpaceAOStrength"),
+        TEXT("ScreenSpaceAOColorWeight"),
         TEXT("MaterialOcclusionThreshold"), TEXT("MaterialOcclusionStrength")};
     Inspect({Volume}, true, BinaryFields);
     Inspect({Local}, false, BinaryFields);
     Inspect({Local}, true, BinaryFields);
     Inspect({Profile}, true, BinaryFields);
+    auto PaletteFields = BinaryFields;
+    PaletteFields.Insert(FName(TEXT("ScreenSpaceAODeepColor")), 3);
+    Local->ScreenSpaceAOColorWeight = 1.0f;
+    Inspect({Volume}, true, PaletteFields);
+    Profile->CopyFromVolume(Local);
+    Inspect({Profile}, true, PaletteFields);
     Local->ScreenSpaceAOMode = EDeferredToonScreenSpaceAOMode::Disabled;
     Local->MaterialOcclusionMode = EDeferredToonMaterialOcclusionMode::Grayscale;
     Local->IndirectOcclusionMode = EDeferredToonIndirectOcclusionMode::HardTwoTone;

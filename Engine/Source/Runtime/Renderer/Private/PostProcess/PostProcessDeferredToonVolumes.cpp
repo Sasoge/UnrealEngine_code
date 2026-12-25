@@ -565,7 +565,7 @@ namespace
 			SHADER_PARAMETER(uint32, bSkyOcclusionAvailable)
 			SHADER_PARAMETER(uint32, bOverrideSkyOcclusion)
 			SHADER_PARAMETER(float, SkyOcclusionStrength)
-			SHADER_PARAMETER(FVector4f, SkyOcclusionColor)
+			SHADER_PARAMETER(FVector4f, ToonAOColor)
 			SHADER_PARAMETER(float, SkyOcclusionColorReplaceWeight)
 			SHADER_PARAMETER(uint32, bHardIndirectOcclusion)
             SHADER_PARAMETER(float, IndirectOcclusionThreshold)
@@ -814,7 +814,9 @@ namespace
         const bool bUseSSAO = SSAOParams.X > 0.f;
         PassParameters->bOverrideSkyOcclusion = (bUseSSAO || Volume.bOverrideSkyOcclusion) ? 1u : 0u;
         PassParameters->SkyOcclusionStrength = Volume.SkyOcclusionStrength;
-        PassParameters->SkyOcclusionColor = FVector4f(Volume.SkyOcclusionColor.R, Volume.SkyOcclusionColor.G, Volume.SkyOcclusionColor.B, 1);
+        // These providers are mutually exclusive. Keep the same float4 and batch stride.
+        PassParameters->ToonAOColor = bUseSSAO ? Volume.ScreenSpaceAOPalette
+            : FVector4f(Volume.SkyOcclusionColor.R, Volume.SkyOcclusionColor.G, Volume.SkyOcclusionColor.B, 0);
         PassParameters->SkyOcclusionColorReplaceWeight = bUseSSAO ? 0.f : Volume.SkyOcclusionColorReplaceWeight;
         // [DeferredToon] Both resource presence and pixel alpha are required.
         PassParameters->bHardIndirectOcclusion = (bUseSSAO || Volume.bHardIndirectOcclusion) ? 1u : 0u;

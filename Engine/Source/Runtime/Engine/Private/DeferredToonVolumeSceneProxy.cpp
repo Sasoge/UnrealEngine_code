@@ -152,6 +152,8 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
         Style_ScreenSpaceAOMode <= EDeferredToonScreenSpaceAOMode::StableBinary ? float(Style_ScreenSpaceAOMode) : 0.f,
         FMath::IsFinite(Style_ScreenSpaceAOThreshold) ? FMath::Clamp(Style_ScreenSpaceAOThreshold, 0.f, 1.f) : 0.62f,
         FMath::IsFinite(Style_ScreenSpaceAOStrength) ? FMath::Clamp(Style_ScreenSpaceAOStrength, 0.f, 1.f) : 0.35f);
+    const FLinearColor& Deep = Style_ScreenSpaceAODeepColor;
+    ScreenSpaceAOPalette = FVector4f(ChannelValue(Deep.R), ChannelValue(Deep.G), ChannelValue(Deep.B), Unit(Style_ScreenSpaceAOColorWeight));
     bOverrideSkyOcclusion = Style_bOverrideSkyOcclusion;
     SkyOcclusionStrength = FMath::Clamp(Style_SkyOcclusionStrength, 0.0f, 1.0f);
     SkyOcclusionColor = Style_SkyOcclusionColor;

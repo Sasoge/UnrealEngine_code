@@ -78,6 +78,10 @@ namespace
                 TEXT("Uses SSAO for diffuse shading without Lumen. SkyLight AO takes over when disabled, at zero strength or without SSAO.\nView 55 shows raw SSAO. View 51 shows the band mask.")));
         Screen.AddPropertyRow(Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, ScreenSpaceAOThreshold))).DisplayName(Threshold);
         Screen.AddPropertyRow(Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, ScreenSpaceAOStrength))).DisplayName(Strength);
+        Screen.AddPropertyRow(Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, ScreenSpaceAOColorWeight)))
+            .DisplayName(Label(TEXT("配色权重"), TEXT("Palette Weight")));
+        Screen.AddPropertyRow(Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, ScreenSpaceAODeepColor)))
+            .DisplayName(Label(TEXT("最深暗色"), TEXT("Deep Color")));
 
         IDetailGroup& Material = AO.AddGroup(TEXT("ToonMaterialAO"), MaterialTitle, false, true);
         Material.HeaderProperty(Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, MaterialOcclusionMode)))

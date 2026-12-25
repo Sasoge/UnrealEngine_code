@@ -44,6 +44,34 @@ def capture():
         cmd(command)
     for _ in range(240):
         yield
+    # Only modify PIE components and transient profile copies, never the project assets.
+    components = [a.get_component_by_class(ue.DeferredToonVolumeComponent)
+                  for a in ue.GameplayStatics.get_all_actors_of_class(world, ue.DeferredToonVolume)]
+    assert len(components) >= 2
+    ao_mode = ue.DeferredToonScreenSpaceAOMode
+    profiles = {}
+    for c in components:
+        shared = c.get_editor_property('shared_shading_profile')
+        if shared:
+            if shared not in profiles:
+                profiles[shared] = ue.new_object(ue.DeferredToonShadingProfile)
+                profiles[shared].copy_from_volume(c)
+                profiles[shared].set_editor_property('override_distance_tiers', shared.get_editor_property('override_distance_tiers'))
+            c.set_shared_shading_profile(profiles[shared])
+    assert profiles
+
+    # Isolate the original attenuation tests from the palette saved in the map.
+    def palette(weight, deep):
+        for profile in profiles.values():
+            profile.set_editor_property('screen_space_ao_color_weight', weight)
+            profile.set_editor_property('screen_space_ao_deep_color', deep)
+        for c in components:
+            if not c.get_editor_property('shared_shading_profile'):
+                c.set_screen_space_ao_color_weight(weight)
+                c.set_screen_space_ao_deep_color(deep)
+
+    pigment = ue.LinearColor(0.15, 0.002, 0.03, 1.0)
+    palette(0.0, pigment)
     for view, xyz, pitch, yaw, fov in (
         ('corner', (1150, -5240, 111), -8, -90, 75),
         ('front', (319.948135, -4360.346902, 180), -6, -52.2, 82),
@@ -119,29 +147,14 @@ def capture():
         while not path.exists():
             yield
 
-    # Only modify PIE components and transient profile copies, never the project assets.
-    components = [a.get_component_by_class(ue.DeferredToonVolumeComponent)
-                  for a in ue.GameplayStatics.get_all_actors_of_class(world, ue.DeferredToonVolume)]
-    assert len(components) >= 2
-    mode = ue.DeferredToonScreenSpaceAOMode
-    profiles = {}
-    for c in components:
-        shared = c.get_editor_property('shared_shading_profile')
-        if shared:
-            if shared not in profiles:
-                profiles[shared] = ue.new_object(ue.DeferredToonShadingProfile)
-                profiles[shared].copy_from_volume(c)
-            c.set_shared_shading_profile(profiles[shared])
-    assert profiles
-
     def apply(threshold, strength):
         for profile in profiles.values():
-            profile.set_editor_property('screen_space_ao_mode', mode.STABLE_BINARY)
+            profile.set_editor_property('screen_space_ao_mode', ao_mode.STABLE_BINARY)
             profile.set_editor_property('screen_space_ao_threshold', threshold)
             profile.set_editor_property('screen_space_ao_strength', strength)
         for c in components:
             if not c.get_editor_property('shared_shading_profile'):
-                c.set_screen_space_ao_mode(mode.STABLE_BINARY)
+                c.set_screen_space_ao_mode(ao_mode.STABLE_BINARY)
                 c.set_screen_space_ao_threshold(threshold)
                 c.set_screen_space_ao_strength(strength)
 
@@ -164,16 +177,28 @@ def capture():
     yield from record('off', -1)
     apply(0.70, 0.60)
     yield from record('profile')
+    cmd('r.Toon.DeferredVolumes.DebugView 51')
+    yield from record('mask_before')
+    palette(1.0, pigment)
+    yield from record('mask_after')
+    cmd('r.Toon.DeferredVolumes.DebugView 0')
+    yield from record('palette')
+    yield from record('palette_single', batch=0)
+    palette(0.0, pigment)
     yield from record('forced', 3)
     apply(0.70, 0)
     yield from record('zero')
     apply(0.70, 0.60)
     for c in components:
         c.make_shading_local()
-        assert c.get_editor_property('screen_space_ao_mode') == mode.STABLE_BINARY
+        assert c.get_editor_property('screen_space_ao_mode') == ao_mode.STABLE_BINARY
         assert abs(c.get_editor_property('screen_space_ao_threshold') - 0.70) < 1e-5
         assert abs(c.get_editor_property('screen_space_ao_strength') - 0.60) < 1e-5
     yield from record('local')
+    # Local setters must match the shared-profile path.
+    palette(1.0, pigment)
+    yield from record('palette_local')
+    palette(0.0, pigment)
     for c in components:
         c.set_screen_space_ao_threshold(0.2)
     yield from record('low')

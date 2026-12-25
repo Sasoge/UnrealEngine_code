@@ -126,7 +126,7 @@ float IndirectDiffuseColorReplaceWeight;
 uint bSkyOcclusionAvailable;
 uint bOverrideSkyOcclusion;
 float SkyOcclusionStrength;
-float4 SkyOcclusionColor;
+float4 ToonAOColor; // SSAO: deep RGB + palette weight. Otherwise legacy SkyLight RGB.
 float SkyOcclusionColorReplaceWeight;
 float3 ToonSSAOParams; // Mode, visibility threshold and diffuse attenuation for this slot.
 uint bHardIndirectOcclusion;
@@ -1255,8 +1255,9 @@ void EvaluateToonVolume(
         TextureGuide = ResolveShadowPalette(ShadowTexel, TexturePosition, ProjectionWeight,
             TextureDx, TextureDy, ShadowColorFootprint);
     }
-    float3 AuthoredShadowColor = max(ToonDarkColor.rgb, 0.0f);
-    AuthoredShadowColor = lerp(AuthoredShadowColor, max(ClassTint.rgb, 0), ClassTint.a);
+    // Keep the authored class endpoint independent of spatial shadow paint.
+    const float3 ClassShadowColor = lerp(max(ToonDarkColor.rgb, 0), max(ClassTint.rgb, 0), ClassTint.a);
+    float3 AuthoredShadowColor = ClassShadowColor;
     if (bShadowColorVolumeValid != 0u)
     {
         AuthoredShadowColor = lerp(AuthoredShadowColor, max(VolumeColor.rgb, 0.0f), saturate(ShadowColorVolumeWeight));
@@ -1680,11 +1681,11 @@ void EvaluateToonVolume(
                         {
                             GradedIndirect = lerp(NativeIndirect * Tint, Tint * AuthoredBase,
                                 saturate(IndirectDiffuseColorReplaceWeight)) * IndirectDiffuseIntensity * PrimaryView.PreExposure;
-                            if (bOverrideSkyOcclusion != 0u && Occlusion.bValidSky)
+                            if (ToonSSAOParams.x == 0 && bOverrideSkyOcclusion != 0u && Occlusion.bValidSky)
                             {
                                 const float OccludedWeight = (1.0f - saturate(SkyBeforeAO.a)) * saturate(SkyOcclusionStrength)
                                     * saturate(SkyOcclusionColorReplaceWeight);
-                                const float3 OcclusionReplacement = max(SkyOcclusionColor.rgb, 0.0f) * AuthoredBase
+                                const float3 OcclusionReplacement = max(ToonAOColor.rgb, 0.0f) * AuthoredBase
                                     * IndirectDiffuseIntensity * PrimaryView.PreExposure;
                                 GradedIndirect = lerp(GradedIndirect, OcclusionReplacement, OccludedWeight);
                             }
@@ -1697,7 +1698,27 @@ void EvaluateToonVolume(
             // Other Lighting Weight. Restore captured before-AO indirect above, then
             // attenuate graded direct + indirect diffuse exactly once. Keep native
             // residuals, environment reflections and emission outside this product.
-            DiffuseContribution *= ResolveDeferredToonFinalAO(Occlusion);
+            const float AOVisibility = ResolveDeferredToonFinalAO(Occlusion);
+            float3 OccludedDiffuse = DiffuseContribution * AOVisibility;
+            [branch] if (ToonSSAOParams.x > 0 && ToonAOColor.a > 0 && AOVisibility < 1)
+            {
+                // Interpolate the band index with the same edge and two-face coverage as direct diffuse.
+                // Binary fallback has no band table. Never sample an uninitialized slot.
+                float Position = 1.0 - ToonBinaryShadowMask;
+                if (LightBandCount >= 2u)
+                {
+                    float BandIndex = lerp(float(SelectedLightBand), float(BandEdge.Other), BandEdge.OtherCoverage);
+#if TOON_STRUCTURE_LIGHTING
+                    BandIndex = lerp(BandIndex, lerp(float(FaceBands.y), float(FaceBands.x), Bar.Ratio), BarBlend);
+#endif
+                    Position = saturate(BandIndex / float(LightBandCount - 1u));
+                }
+                float3 Target = lerp(ToonAOColor.rgb, ClassShadowColor, Position) * PrimaryView.PreExposure;
+                // A fixed pigment must never add light to an already darker surface.
+                const float RelativeLight = saturate(Luminance(max(DiffuseContribution, 0)) / max(Luminance(Target), 1e-8));
+                OccludedDiffuse += (1.0 - AOVisibility) * ToonAOColor.a * RelativeLight * Target;
+            }
+            DiffuseContribution = OccludedDiffuse;
             DiffuseContribution *= MaterialAOAttenuation;
             // Native highlights used to remain in OtherContribution. Allocate them
             // AFTER independent layers, preserving their budgets and the original

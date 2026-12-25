@@ -101,6 +101,22 @@ def check_wall(folder):
                  ('off', 'zero'), ('off', 'low'), ('mixed', 'single')):
         assert (np.abs(frame(a) - frame(b)) > 5).mean() < 0.012, (a, b)
     assert (frame('off') - frame('profile') > 5).mean() > 0.012
+
+    # The palette changes contact color, never the underlying mask.
+    contact = frame('mask_before') < 128
+    assert (contact != (frame('mask_after') < 128)).mean() < 0.001
+    def color(label):
+        return cv2.imread(str(folder / f'controls_{label}.png')).astype(np.int16)
+
+    tinted = color('palette')
+    for label in ('palette_single', 'palette_local'):
+        assert (np.abs(tinted - color(label)) > 6).mean() < 0.012, label
+    kernel = np.ones((7, 7), np.uint8)
+    core = cv2.erode(contact.astype(np.uint8), kernel) > 0
+    outside = cv2.dilate(contact.astype(np.uint8), kernel) == 0
+    delta = (tinted - color('profile'))[:, :, 2]
+    assert (delta[core] > 8).mean() > 0.20, 'missing deep AO endpoint'
+    assert (np.abs(delta[outside]) > 8).mean() < 0.01, 'palette leaked out of AO'
     for label, side in (('mixed', 0), ('reverse', 1)):
         changed = frame('reference') - frame(label) > 5
         counts = changed.reshape(730, 2, 653).sum(axis=(0, 2))

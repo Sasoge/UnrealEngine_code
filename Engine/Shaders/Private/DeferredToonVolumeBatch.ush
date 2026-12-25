@@ -55,7 +55,7 @@ static uint ToonVolumeIndex;
 #define bSkyOcclusionAvailable asuint(ToonVolumeData[ToonVolumeIndex*214+125].x)
 #define bOverrideSkyOcclusion asuint(ToonVolumeData[ToonVolumeIndex*214+126].x)
 #define SkyOcclusionStrength ToonVolumeData[ToonVolumeIndex*214+127].x
-#define SkyOcclusionColor ToonVolumeData[ToonVolumeIndex*214+128]
+#define ToonAOColor ToonVolumeData[ToonVolumeIndex*214+128]
 #define SkyOcclusionColorReplaceWeight ToonVolumeData[ToonVolumeIndex*214+129].x
 #define ToonSSAOParams ToonVolumeData[ToonVolumeIndex*214+213].xyz
 #define bHardIndirectOcclusion asuint(ToonVolumeData[ToonVolumeIndex*214+130].x)

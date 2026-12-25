@@ -115,6 +115,7 @@ public:
     float IndirectDiffuseColorReplaceWeight = 0.0f;
     // Mode, visibility threshold and diffuse attenuation. Zero mode uses the existing AO policy.
     FVector3f ScreenSpaceAO = FVector3f::ZeroVector;
+    FVector4f ScreenSpaceAOPalette = FVector4f(0, 0, 0, 0); // Deep endpoint RGB and palette weight.
     // [DeferredToon] Optional sky split controls.
     bool bOverrideSkyOcclusion = false;
     float SkyOcclusionStrength = 1.0f;
