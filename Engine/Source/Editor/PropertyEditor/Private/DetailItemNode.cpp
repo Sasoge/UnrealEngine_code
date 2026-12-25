@@ -751,6 +751,15 @@ static bool PassesAllFilters( FDetailItemNode* ItemNode, const FDetailLayoutCust
 			// The property node is visible (note categories are never visible unless they have a child that is visible )
 			bPassesAllFilters = bPassesSearchFilter && bPassesModifiedFilter && bPassesAllowListFilter && bPassesKeyableFilter && bPassesAnimatedFilter;
 		}
+		else if (InCustomization.HasGroup() && !bSearchFilterIsEmpty && !InFilter.bShowOnlyModified
+			&& !InFilter.bShowOnlyAllowed && !InFilter.bShowOnlyKeyable && !InFilter.bShowOnlyAnimated)
+		{
+			// A mode property can hide all its children. Keep the header searchable so it can be switched back on.
+			if (const TSharedPtr<FPropertyNode> Header = InCustomization.DetailGroup->GetHeaderPropertyNode())
+			{
+				bPassesAllFilters = Local::StringPassesFilter(InFilter, Header->GetDisplayName().ToString());
+			}
+		}
 		else if (InCustomization.HasCustomWidget())
 		{
 			const bool bPassesTextFilter = bPassesCategoryFilter || bPassesValueFilter || Local::StringPassesFilter(InFilter, InCustomization.WidgetDecl->FilterTextString.ToString());

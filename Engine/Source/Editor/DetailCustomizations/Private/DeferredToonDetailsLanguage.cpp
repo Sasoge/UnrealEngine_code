@@ -88,12 +88,12 @@ void Apply(bool bChinese)
         {TEXT("RegionTextureOrigin"), TEXT("区域纹理世界原点"), TEXT("区域模式的公共纹理中心，单位厘米。移动盒体只改变覆盖范围，不移动纹理；传统叠加仍使用盒体局部映射。")},
         {TEXT("RegionTextureRotation"), TEXT("区域纹理世界旋转"), TEXT("区域模式的公共投影方向，同时用于 2D 三平面和 3D 纹理。与盒体旋转无关。")},
         {TEXT("RegionTextureSize"), TEXT("区域纹理世界尺寸"), TEXT("区域模式中纹理平铺为 1 时的单次重复尺寸，单位厘米。2D 纹理循环；3D 体纹理以世界原点为中心覆盖此范围，范围外钳制边缘。")},
-        {TEXT("ScreenSpaceAOMode"), TEXT("实时 AO 模式"), TEXT("非 Lumen 视图使用原生 SSAO。关闭、强度为 0 或输入不可用时，沿用独立遮蔽设置。55 查看原始输入，51 查看分档遮罩。")},
+        {TEXT("ScreenSpaceAOMode"), TEXT("实时 AO 模式"), TEXT("非 Lumen 视图使用原生 SSAO。关闭、强度为 0 或输入不可用时，沿用天光 AO 设置。55 查看原始输入，51 查看分档遮罩。")},
         {TEXT("ScreenSpaceAOThreshold"), TEXT("实时 AO 阈值"), TEXT("可见度低于阈值时压暗。提高阈值会扩大暗区。阈值相同的稳定硬边遮罩共享计算与历史。")},
         {TEXT("ScreenSpaceAOStrength"), TEXT("实时 AO 强度"), TEXT("只压暗已调色的直接和间接漫反射。0.35 表示暗区保留 65% 的漫反射，不影响高光、反射和自发光。")},
-        {TEXT("MaterialOcclusionMode"), TEXT("材质遮蔽方式"), TEXT("材质环境遮蔽输入形成的独立艺术遮蔽层，作用于调色后的直接与间接漫反射，以及直接高光（包括材质高光目标色）。间接强度为 0 时仍可用。不经过实时 AO 滤波或历史累计。原生 GI 和反射中已有的材质 AO 保留，启用后可能叠加压暗。不支持的表面不压暗。14/15/16 查看原始值、实际衰减、有效性。")},
-        {TEXT("MaterialOcclusionStrength"), TEXT("材质遮蔽强度"), TEXT("0 不添加材质遮蔽；1 完整使用材质灰度或二分遮罩压暗漫反射和直接高光。高光选区与档位不变。不会移除原生 GI 中已有的材质 AO，也不压暗环境镜面反射和自发光。")},
-        {TEXT("MaterialOcclusionThreshold"), TEXT("材质遮蔽二分阈值"), TEXT("材质 AO 小于阈值时判为遮蔽，等于阈值时无遮挡。增大阈值扩大范围。明暗分界没有软过渡，遮蔽强度决定暗部亮度。")},
+        {TEXT("MaterialOcclusionMode"), TEXT("材质 AO 模式"), TEXT("材质环境遮蔽输入形成的独立艺术遮蔽层，作用于调色后的直接与间接漫反射，以及直接高光（包括材质高光目标色）。间接强度为 0 时仍可用。不经过实时 AO 滤波或历史累计。原生 GI 和反射中已有的材质 AO 保留，启用后可能叠加压暗。不支持的表面不压暗。14/15/16 查看原始值、实际衰减、有效性。")},
+        {TEXT("MaterialOcclusionStrength"), TEXT("材质 AO 强度"), TEXT("0 不添加材质遮蔽；1 完整使用材质灰度或二分遮罩压暗漫反射和直接高光。高光选区与档位不变。不会移除原生 GI 中已有的材质 AO，也不压暗环境镜面反射和自发光。")},
+        {TEXT("MaterialOcclusionThreshold"), TEXT("材质 AO 阈值"), TEXT("材质 AO 小于阈值时判为遮蔽，等于阈值时无遮挡。增大阈值扩大范围。明暗分界没有软过渡，遮蔽强度决定暗部亮度。")},
         {TEXT("bEnabled"), TEXT("启用风格化盒体"), TEXT("启用或停用此盒体的风格化效果。")},
         {TEXT("OutputMode"), TEXT("输出模式"), TEXT("直接光调色：处理原生有效直接漫反射；独立重组：输出色板与可选材质底色。整体染色与输入层预览用于辅助调试。")},
         {TEXT("BlendWeight"), TEXT("效果强度"), TEXT("0 保留原画面；1 在盒体内部完整应用效果。")},
@@ -138,9 +138,9 @@ void Apply(bool bChinese)
         {TEXT("IndirectDiffuseStyle"), TEXT("着色方式"), TEXT("原有调色保留乘色与替换；严格二分只输出亮、暗两种颜色，不保留档内原生亮度渐变。")},
         {TEXT("IndirectDiffuseThreshold"), TEXT("明暗阈值"), TEXT("对去预曝光的间接漫反射亮度做硬切换，先于作者强度。遮蔽二分模式使用 AO 前光照分档，最后再施加独立 AO；其他遮蔽模式保持原调整顺序。数据含材质颜色，深色材质可能进入暗档；零光照始终为暗档。不是归一化数值，可大于 1。")},
         {TEXT("IndirectDiffuseDarkColor"), TEXT("暗部颜色"), TEXT("严格二分的固定暗色；上方颜色作为亮色。不乘材质底色，不应用颜色替换或旧天光渐变染色；最终仍经过 UE 曝光与抗锯齿。")},
-        {TEXT("IndirectOcclusionMode"), TEXT("遮蔽控制"), TEXT("调整普通动态天光的综合遮蔽。实时 AO 生效时优先使用实时 AO。材质遮蔽保持独立，Lumen GI 保留原生遮蔽。")},
-        {TEXT("IndirectOcclusionStrength"), TEXT("遮蔽强度"), TEXT("遮蔽二分：在调色和分档后独立压暗直接与间接漫反射，1 使遮蔽区的漫反射归零，0 移除该 AO。间接强度或保留其他光照为 0、关闭间接调色时仍生效。高光、环境反射和自发光不乘此 AO。统一强度仍只调整原生间接光：1 保留原生 AO，0 恢复遮蔽前间接光。无有效 AO 数据时不压暗。")},
-        {TEXT("IndirectOcclusionThreshold"), TEXT("遮蔽二分阈值"), TEXT("原生 AO 可见度低于阈值时进入遮蔽区，等于阈值为无遮挡。值越高遮蔽区越大。只把 AO 分成两档；先恢复 AO 前间接光，经过调色或分档后对直接与间接漫反射一起施加遮蔽。视图 51 查看黑白分区。")},
+        {TEXT("IndirectOcclusionMode"), TEXT("天光 AO 模式"), TEXT("调整普通动态天光的综合遮蔽。实时 AO 生效时优先使用实时 AO。材质遮蔽保持独立，Lumen GI 保留原生遮蔽。")},
+        {TEXT("IndirectOcclusionStrength"), TEXT("天光 AO 强度"), TEXT("遮蔽二分：在调色和分档后独立压暗直接与间接漫反射，1 使遮蔽区的漫反射归零，0 移除该 AO。间接强度或保留其他光照为 0、关闭间接调色时仍生效。高光、环境反射和自发光不乘此 AO。统一强度仍只调整原生间接光：1 保留原生 AO，0 恢复遮蔽前间接光。无有效 AO 数据时不压暗。")},
+        {TEXT("IndirectOcclusionThreshold"), TEXT("天光 AO 阈值"), TEXT("原生 AO 可见度低于阈值时进入遮蔽区，等于阈值为无遮挡。值越高遮蔽区越大。只把 AO 分成两档；先恢复 AO 前间接光，经过调色或分档后对直接与间接漫反射一起施加遮蔽。视图 51 查看黑白分区。")},
         {TEXT("bOverrideSkyOcclusion"), TEXT("独立调整天光遮蔽"), TEXT("先启用独立调整间接漫反射。仅支持普通动态 SkyLight；Lumen 和不支持的像素保持原结果。")},
         {TEXT("SkyOcclusionStrength"), TEXT("遮蔽强度"), TEXT("1 保留原生遮蔽；0 恢复局部 AO、弯曲法线和遮蔽染色应用前的天光漫反射。保留云遮蔽，不改变直接光阴影。")},
         {TEXT("SkyOcclusionColor"), TEXT("遮蔽颜色"), TEXT("遮蔽区域的线性替换色，只改变间接漫反射，不给直接光和反射染色。最终仍经过曝光与色调映射。")},
@@ -282,23 +282,23 @@ void Apply(bool bChinese)
     };
     TranslateEnum(TEXT("/Script/Engine.EDeferredToonReflectionStyle"), ReflectionStyles, bChinese);
     const FEnumText ScreenSpaceAOModes[] = {
-        {TEXT("Disabled"), TEXT("关闭（沿用独立遮蔽）")},
+        {TEXT("Disabled"), TEXT("关闭")},
         {TEXT("DirectCut"), TEXT("直接二分")},
-        {TEXT("SoftBand"), TEXT("柔和分档（3×3）")},
+        {TEXT("SoftBand"), TEXT("柔和分档")},
         {TEXT("StableBinary"), TEXT("稳定硬边")},
     };
     TranslateEnum(TEXT("/Script/Engine.EDeferredToonScreenSpaceAOMode"), ScreenSpaceAOModes, bChinese);
     const FEnumText MaterialOcclusionModes[] = {
         {TEXT("Disabled"), TEXT("关闭")},
         {TEXT("Grayscale"), TEXT("材质灰度")},
-        {TEXT("HardTwoTone"), TEXT("严格二分（无渐变）")},
+        {TEXT("HardTwoTone"), TEXT("硬边二分")},
     };
     TranslateEnum(TEXT("/Script/Engine.EDeferredToonMaterialOcclusionMode"), MaterialOcclusionModes, bChinese);
     const FEnumText OcclusionModes[] = {
-        {TEXT("Native"), TEXT("原生（不调整）")},
-        {TEXT("Unified"), TEXT("统一控制（天光）")},
-        {TEXT("Legacy"), TEXT("旧版天光设置（兼容）")},
-        {TEXT("HardTwoTone"), TEXT("遮蔽二分（天光）")},
+        {TEXT("Native"), TEXT("原生")},
+        {TEXT("Unified"), TEXT("统一强度")},
+        {TEXT("Legacy"), TEXT("旧版设置")},
+        {TEXT("HardTwoTone"), TEXT("硬边二分")},
     };
     TranslateEnum(TEXT("/Script/Engine.EDeferredToonIndirectOcclusionMode"), OcclusionModes, bChinese);
     // [DeferredToon] Enum labels use the same editor-only language toggle.

@@ -20,6 +20,8 @@
 
 #include "Components/DeferredToonVolumeComponent.h"
 #include "DetailCategoryBuilder.h"
+#include "IDetailGroup.h"
+#include "Subsystems/AssetEditorSubsystem.h"
 #include "IDetailChildrenBuilder.h"
 #include "DetailLayoutBuilder.h"
 #include "IDetailPropertyRow.h"
@@ -27,6 +29,77 @@
 
 namespace
 {
+    // Keep native property rows so search, edit conditions, resets and multi-edit
+    // work identically on a component and its shared shading profile.
+    void AddToonAOControls(IDetailLayoutBuilder& Builder, bool bChinese)
+    {
+        IDetailCategoryBuilder& AO = Builder.EditCategory(TEXT("Toon AO"));
+        AO.AddCustomRow(FText::FromString(TEXT("SSAO 实时 AO 控制台 Console")))
+        .Visibility(TAttribute<EVisibility>::CreateLambda([]()
+        {
+            const auto* Mode = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Toon.SSAO"));
+            return Mode && Mode->GetInt() != 0 ? EVisibility::Visible : EVisibility::Collapsed;
+        }))
+        .NameContent()
+        [ SNew(STextBlock).Font(IDetailLayoutBuilder::GetDetailFont())
+            .Text(FText::FromString(bChinese ? TEXT("控制台覆盖实时 AO") : TEXT("Real-time AO override"))) ]
+        .ValueContent()
+        [
+            SNew(SButton)
+            .Text(FText::FromString(bChinese ? TEXT("恢复面板控制") : TEXT("Use authored settings")))
+            .ToolTipText(FText::FromString(bChinese
+                ? TEXT("将 r.Toon.SSAO 设为 0，重新使用盒体或共享风格中的参数。")
+                : TEXT("Set r.Toon.SSAO to 0 to use the volume or shared profile again.")))
+            .OnClicked_Lambda([]()
+            {
+                if (auto* Mode = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Toon.SSAO")))
+                {
+                    Mode->Set(0, ECVF_SetByConsole);
+                    if (GEditor) { GEditor->RedrawAllViewports(); }
+                }
+                return FReply::Handled();
+            })
+        ];
+
+        const auto Label = [bChinese](const TCHAR* Chinese, const TCHAR* English)
+        {
+            return FText::FromString(bChinese ? Chinese : English);
+        };
+        const FText Threshold = Label(TEXT("阈值"), TEXT("Threshold"));
+        const FText Strength = Label(TEXT("强度"), TEXT("Strength"));
+        const FText ScreenTitle = Label(TEXT("实时 AO（SSAO）"), TEXT("Real-time AO (SSAO)"));
+        const FText MaterialTitle = Label(TEXT("材质 AO"), TEXT("Material AO"));
+        const FText SkyTitle = Label(TEXT("天光 AO（备用）"), TEXT("SkyLight AO (fallback)"));
+
+        IDetailGroup& Screen = AO.AddGroup(TEXT("ToonScreenSpaceAO"), ScreenTitle, false, true);
+        Screen.HeaderProperty(Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, ScreenSpaceAOMode)))
+            .DisplayName(ScreenTitle).ToolTip(Label(
+                TEXT("非 Lumen 视图用屏幕空间遮蔽压暗漫反射。关闭、强度为 0 或输入不可用时，沿用天光 AO。\n调试视图 55 查看原生 SSAO，51 查看分档遮罩。"),
+                TEXT("Uses SSAO for diffuse shading without Lumen. SkyLight AO takes over when disabled, at zero strength or without SSAO.\nView 55 shows raw SSAO. View 51 shows the band mask.")));
+        Screen.AddPropertyRow(Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, ScreenSpaceAOThreshold))).DisplayName(Threshold);
+        Screen.AddPropertyRow(Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, ScreenSpaceAOStrength))).DisplayName(Strength);
+
+        IDetailGroup& Material = AO.AddGroup(TEXT("ToonMaterialAO"), MaterialTitle, false, true);
+        Material.HeaderProperty(Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, MaterialOcclusionMode)))
+            .DisplayName(MaterialTitle).ToolTip(Label(
+                TEXT("读取材质的 AO 输入，独立压暗漫反射和直接高光。与实时或天光 AO 叠加时可能更暗。\n调试视图 14 查看原值，15 查看衰减，16 查看有效性。"),
+                TEXT("Material AO independently darkens diffuse and direct highlights. It can stack with real-time or SkyLight AO.\nViews 14, 15 and 16 show input, attenuation and validity.")));
+        Material.AddPropertyRow(Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, MaterialOcclusionThreshold))).DisplayName(Threshold);
+        Material.AddPropertyRow(Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, MaterialOcclusionStrength))).DisplayName(Strength);
+
+        IDetailGroup& Sky = AO.AddGroup(TEXT("ToonSkyAO"), SkyTitle, false, true);
+        Sky.HeaderProperty(Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, IndirectOcclusionMode)))
+            .DisplayName(SkyTitle).ToolTip(Label(
+                TEXT("实时 AO 未生效时使用普通动态天光的综合遮蔽。Lumen GI 保留原生遮蔽。\n调试视图 50 查看综合遮蔽，54 查看来源，51 查看分档。"),
+                TEXT("Uses dynamic SkyLight occlusion when real-time AO is inactive. Lumen GI keeps native occlusion.\nViews 50, 54 and 51 show visibility, source and band mask.")));
+        Sky.AddPropertyRow(Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, IndirectOcclusionThreshold))).DisplayName(Threshold);
+        Sky.AddPropertyRow(Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, IndirectOcclusionStrength))).DisplayName(Strength);
+        Sky.AddPropertyRow(Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, bOverrideSkyOcclusion)));
+        Sky.AddPropertyRow(Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, SkyOcclusionStrength))).DisplayName(Strength);
+        Sky.AddPropertyRow(Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, SkyOcclusionColor)));
+        Sky.AddPropertyRow(Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, SkyOcclusionColorReplaceWeight)));
+    }
+
     void SetLanguageAndRefresh(bool bChinese)
     {
         DeferredToonDetailsLanguage::SetChinese(bChinese);
@@ -86,54 +159,13 @@ void FDeferredToonVolumeDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBu
         {TEXT("Toon Emissive"), FText::FromString(bChinese ? TEXT("风格化 | 自发光") : TEXT("Toon | Emissive")), true},
         {TEXT("Toon Reflections"), FText::FromString(bChinese ? TEXT("风格化 | 环境镜面反射") : TEXT("Toon | Environment Reflections")), true},
         {TEXT("Toon Indirect"), FText::FromString(bChinese ? TEXT("风格化 | 间接漫反射") : TEXT("Toon | Indirect Diffuse")), true}, // [DeferredToon]
-        {TEXT("Toon Screen Space AO"), FText::FromString(bChinese ? TEXT("风格化 | 实时 AO（SSAO）") : TEXT("Toon | Real-Time AO (SSAO)")), true},
-        {TEXT("Toon Occlusion"), FText::FromString(bChinese ? TEXT("风格化 | 独立遮蔽（AO）") : TEXT("Toon | Independent Occlusion (AO)")), true}, // [DeferredToon]
-        {TEXT("Toon Material AO"), FText::FromString(bChinese ? TEXT("风格化 | 材质遮蔽（AO）") : TEXT("Toon | Material Occlusion (AO)")), true},
+        {TEXT("Toon AO"), FText::FromString(bChinese ? TEXT("风格化 | 环境遮蔽（AO）") : TEXT("Toon | Ambient Occlusion (AO)")), true},
         {TEXT("Toon Textures"), FText::FromString(bChinese ? TEXT("风格化 | 纹理") : TEXT("Toon | Textures")), true},
         {TEXT("Toon Bounds"), FText::FromString(bChinese ? TEXT("风格化 | 盒体范围与混合") : TEXT("Toon | Box & Blending")), true},
         {TEXT("Toon Debug"), FText::FromString(bChinese ? TEXT("风格化 | 调试") : TEXT("Toon | Debug")), true},
         {TEXT("Toon Advanced"), FText::FromString(bChinese ? TEXT("风格化 | 高级设置") : TEXT("Toon | Advanced")), true},
         {TEXT("Toon Style Lab"), FText::FromString(bChinese ? TEXT("风格化 | 实验分层") : TEXT("Toon | Experimental Layers")), true},
     };
-    // A positive override also replaces the sliders. Keep this visible in
-    // both the local component and the shared profile while comparing modes.
-    DetailBuilder.EditCategory(TEXT("Toon Screen Space AO")).AddCustomRow(FText::FromString(TEXT("SSAO 实时 AO")))
-    .Visibility(TAttribute<EVisibility>::CreateLambda([]()
-    {
-        const auto* Mode = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Toon.SSAO"));
-        return Mode && Mode->GetInt() != 0 ? EVisibility::Visible : EVisibility::Collapsed;
-    }))
-    .WholeRowContent()
-    [
-        SNew(SButton)
-        .Text(FText::FromString(bChinese
-            ? TEXT("控制台正在覆盖实时 AO，点击恢复盒体或共享设置")
-            : TEXT("Console overrides real-time AO. Click to restore volume or profile settings.")))
-        .OnClicked_Lambda([]()
-        {
-            if (auto* Mode = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Toon.SSAO")))
-            {
-                Mode->Set(0, ECVF_SetByConsole);
-                if (GEditor) { GEditor->RedrawAllViewports(); }
-            }
-            return FReply::Handled();
-        })
-    ];
-    // [DeferredToon] Source preview reads real per-pixel provider validity, not project defaults.
-    DetailBuilder.EditCategory(TEXT("Toon Occlusion")).AddCustomRow(FText::FromString(TEXT("AO Source 来源")))
-    .WholeRowContent()
-    [
-        SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(bChinese
-            ? TEXT("普通动态天光可用时，50 查看综合遮蔽，54 查看来源，51 查看分档。实时 AO 生效时，51 显示实时遮罩，55 查看原生 SSAO。二分遮蔽只压暗直接和间接漫反射。")
-            : TEXT("For dynamic SkyLight occlusion, views 50 and 54 show visibility and availability. View 51 shows the active band, including real-time SSAO when enabled. View 55 shows raw SSAO. Two-tone AO affects direct and indirect diffuse only.")))
-    ];
-    DetailBuilder.EditCategory(TEXT("Toon Material AO")).AddCustomRow(FText::FromString(TEXT("Material AO 材质遮蔽")))
-    .WholeRowContent()
-    [
-        SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(bChinese
-            ? TEXT("仅使用材质的环境遮蔽输入，不经过实时 AO 降噪。14 查看原始值，15 查看实际衰减，16 查看有效性。独立压暗直接与间接漫反射及直接高光，间接强度为 0 时仍可用。环境反射与自发光不乘此遮蔽。原生 GI 与普通天光综合遮蔽中已有的材质 AO 保留，开启后可能叠加压暗。")
-            : TEXT("Uses the material Ambient Occlusion input, without real-time AO filtering. Views 14/15/16: raw/applied/availability. Attenuates direct + indirect diffuse and direct highlights, including at zero indirect intensity. Environment reflections and emission are excluded. Material AO already in native GI and combined sky occlusion is retained; enabling this can add darkening.")))
-    ];
     TArray<TPair<FName, FText>> SectionLabels;
     SectionLabels.Emplace(TEXT("Toon Language"), FText::FromString(TEXT("界面语言 / Language")));
     for (int32 Index = 0; Index < UE_ARRAY_COUNT(Sections); ++Index)
@@ -184,7 +216,11 @@ void FDeferredToonVolumeDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBu
             ? TEXT("预览所有区域层级（近：青　中：绿　远：橙　剪影：紫）")
             : TEXT("Preview all regions (near: cyan, middle: green, far: orange, silhouette: violet)"))) ]
     ];
-    if (Objects.Num() && Cast<UDeferredToonShadingProfile>(Objects[0].Get())) { return; }
+    if (Objects.Num() && Cast<UDeferredToonShadingProfile>(Objects[0].Get()))
+    {
+        AddToonAOControls(DetailBuilder, bChinese);
+        return;
+    }
     DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, SharedShadingProfile))
         ->SetOnPropertyValueChanged(FSimpleDelegate::CreateLambda([Utilities]() { Utilities->RequestRefresh(); }));
     // Profile edits can happen in a separate tab without rebuilding the component details.
@@ -287,8 +323,44 @@ void FDeferredToonVolumeDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBu
         for (const auto& Section : Sections)
         {
             const FString Name(Section.Name);
-            if (Name != TEXT("Toon Shared Style") && Name != TEXT("Toon Output") && Name != TEXT("Toon Bounds")
+            if (Name != TEXT("Toon AO") && Name != TEXT("Toon Shared Style") && Name != TEXT("Toon Output") && Name != TEXT("Toon Bounds")
                 && Name != TEXT("Toon Distance LOD") && Name != TEXT("Toon Debug") && Name != TEXT("Toon Advanced")) { DetailBuilder.HideCategory(Section.Name); }
+        }
+        // An AO search on a linked volume should lead to the effective parameters.
+        const auto* First = Cast<UDeferredToonVolumeComponent>(Objects[0].Get());
+        const TWeakObjectPtr<UDeferredToonShadingProfile> Profile = First ? First->SharedShadingProfile.Get() : nullptr;
+        const bool bSameProfile = Profile.IsValid() && !Objects.ContainsByPredicate([Profile](const auto& Object)
+        {
+            const auto* C = Cast<UDeferredToonVolumeComponent>(Object.Get());
+            return !C || C->SharedShadingProfile.Get() != Profile.Get();
+        });
+        auto& Link = DetailBuilder.EditCategory(TEXT("Toon AO")).AddCustomRow(FText::FromString(
+            TEXT("AO SSAO 环境遮蔽 实时 材质 天光 共享风格 Occlusion Material SkyLight Shared Profile")));
+        if (bSameProfile)
+        {
+            Link.NameContent()
+            [ SNew(STextBlock).Font(IDetailLayoutBuilder::GetDetailFont())
+                .Text(FText::FromString(bChinese ? TEXT("AO 由共享风格控制") : TEXT("AO uses a shared profile"))) ];
+            Link.ValueContent()
+            [
+                SNew(SButton)
+                .Text(FText::FromString(bChinese ? TEXT("打开共享风格") : TEXT("Open shared profile")))
+                .ToolTipText(FText::FromString(Profile->GetPathName()))
+                .OnClicked_Lambda([Profile]()
+                {
+                    if (GEditor && Profile.IsValid())
+                    {
+                        GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(Profile.Get());
+                    }
+                    return FReply::Handled();
+                })
+            ];
+        }
+        else
+        {
+            Link.WholeRowContent()[ SNew(STextBlock).Font(IDetailLayoutBuilder::GetDetailFont()).AutoWrapText(true)
+                .Text(FText::FromString(bChinese ? TEXT("所选盒体的 AO 来源不同，请分别编辑。")
+                    : TEXT("The selected volumes use different AO settings. Edit them separately."))) ];
         }
         SharedCategory.AddCustomRow(FText::FromString(TEXT("Shared settings 共享设置"))).WholeRowContent()
         [ SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(bChinese
@@ -296,6 +368,8 @@ void FDeferredToonVolumeDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBu
             : TEXT("Edit the profile to update every referencing volume. Edit mixed selections separately. Make Local Copy preserves the current style and detaches; clearing the reference restores the previous local settings."))) ];
         return;
     }
+
+    AddToonAOControls(DetailBuilder, bChinese);
 
     // [DeferredToon] Show controls if ANY selected component needs them. An
     // invalid band array falls back to binary shading, so its endpoints and
