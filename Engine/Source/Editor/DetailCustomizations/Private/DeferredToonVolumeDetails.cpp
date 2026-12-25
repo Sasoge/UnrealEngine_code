@@ -74,8 +74,8 @@ namespace
         IDetailGroup& Screen = AO.AddGroup(TEXT("ToonScreenSpaceAO"), ScreenTitle, false, true);
         Screen.HeaderProperty(Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, ScreenSpaceAOMode)))
             .DisplayName(ScreenTitle).ToolTip(Label(
-                TEXT("非 Lumen 视图用屏幕空间遮蔽压暗漫反射。关闭、强度为 0 或输入不可用时，沿用天光 AO。\n调试视图 55 查看原生 SSAO，51 查看分档遮罩。"),
-                TEXT("Uses SSAO for diffuse shading without Lumen. SkyLight AO takes over when disabled, at zero strength or without SSAO.\nView 55 shows raw SSAO. View 51 shows the band mask.")));
+                TEXT("双尺度硬边沿接缝画窄阴影，在深处保留大块遮蔽。仅适用于非 Lumen 视图。关闭、强度为 0 或输入不可用时，沿用天光 AO。\n调试视图 55 查看原生 SSAO，51 查看分档遮罩。"),
+                TEXT("Dual-scale uses narrow creases and broad contact shadows on non-Lumen views. SkyLight AO takes over when disabled, at zero strength or without SSAO.\nView 55 shows raw SSAO. View 51 shows the band mask.")));
         Screen.AddPropertyRow(Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, ScreenSpaceAOThreshold))).DisplayName(Threshold);
         Screen.AddPropertyRow(Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, ScreenSpaceAOStrength))).DisplayName(Strength);
         Screen.AddPropertyRow(Builder.GetProperty(GET_MEMBER_NAME_CHECKED(UDeferredToonVolumeComponent, ScreenSpaceAOColorWeight)))

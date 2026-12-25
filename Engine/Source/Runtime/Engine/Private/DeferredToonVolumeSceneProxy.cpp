@@ -149,7 +149,7 @@ FDeferredToonVolumeSceneProxy::FDeferredToonVolumeSceneProxy(const UDeferredToon
     IndirectDiffuseColorReplaceWeight = FMath::Clamp(Style_IndirectDiffuseColorReplaceWeight, 0.0f, 1.0f);
     // [DeferredToon] Bound runtime values before passing them to the shader.
     ScreenSpaceAO = FVector3f(
-        Style_ScreenSpaceAOMode <= EDeferredToonScreenSpaceAOMode::StableBinary ? float(Style_ScreenSpaceAOMode) : 0.f,
+        Style_ScreenSpaceAOMode <= EDeferredToonScreenSpaceAOMode::DualScale ? float(Style_ScreenSpaceAOMode) : 0.f,
         FMath::IsFinite(Style_ScreenSpaceAOThreshold) ? FMath::Clamp(Style_ScreenSpaceAOThreshold, 0.f, 1.f) : 0.62f,
         FMath::IsFinite(Style_ScreenSpaceAOStrength) ? FMath::Clamp(Style_ScreenSpaceAOStrength, 0.f, 1.f) : 0.35f);
     const FLinearColor& Deep = Style_ScreenSpaceAODeepColor;

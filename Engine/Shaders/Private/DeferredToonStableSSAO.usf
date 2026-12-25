@@ -1,5 +1,5 @@
-// Native SSAO, once per distinct threshold per view. R is linear depth signed by the binary decision
-// (negative for occluded), G is the continuous estimate for the next frame.
+// Native SSAO, once per mode and threshold per view. R is linear depth signed by the binary decision
+// (negative for occluded), abs(G) is the continuous estimate. Negative G marks a short crease.
 #include "Common.ush"
 #include "DeferredShadingCommon.ush"
 #include "PostProcessCommon.ush"
@@ -62,11 +62,70 @@ float3 ReprojectSSAO(float2 UV, float DeviceZ)
         const float2 W = lerp(1.0f - F, F, float2(Corner));
         if (Old.r != 0 && abs(abs(Old.r) - Depth) < Tolerance)
         {
-            Acc += float3(Old.g, sign(Old.r), 1) * (W.x * W.y);
+            Acc += float3(abs(Old.g), sign(Old.r), 1) * (W.x * W.y);
         }
     }
     return Acc;
 }
+
+#if TOON_AO_DUAL_SCALE
+float2 AxisOffset(int Index)
+{
+    return (Index < 2 ? float2(1, 0) : float2(0, 1)) * ((Index & 1) ? 1 : -1);
+}
+
+// A receiver next to a local depth step or a concave fold. Opposing
+// samples reject an ordinary depth slope and the receding side of a silhouette.
+float Crease(float2 Relief, float Span)
+{
+    float High = max(Relief.x, Relief.y);
+    float Bend = Relief.x + Relief.y;
+    return smoothstep(0.18f, 0.75f, min(High, Bend) / Span)
+        * (1.0f - smoothstep(9.0f + Span, 20.0f + Span, High));
+}
+
+float ContactSupport(float2 UV, float Depth)
+{
+    const float Radius = clamp(round(Input_ViewportSize.y / 210.0f), 2.0f, 7.0f);
+    const float Span = max(0.05f, (IsOrthoProjection() ? 1.0f : Depth) * 2.0f * Radius
+        / (Input_ViewportSize.y * abs(View.ViewToClip[1][1])));
+    float4 Relief;
+    [unroll] for (int i = 0; i < 4; ++i)
+    {
+        const float2 Axis = AxisOffset(i);
+        const float2 Tap = clamp(UV + Axis * Radius * Input_ExtentInverse, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax);
+        const float Z = SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler, Tap, 0).r;
+        Relief[i] = Z > 0 ? Depth - ConvertFromDeviceZ(Z) : -1e5f;
+    }
+    return max(Crease(Relief.xy, Span), Crease(Relief.zw, Span));
+}
+
+// Require a dark region to continue along at least one axis. Only lift
+// unsupported corners near the wide cutoff, before temporal accumulation.
+float SuppressIslands(float2 UV, float Visibility)
+{
+    const float Bias = min(0.064f, 0.30f * min(Threshold, 1.0f - Threshold));
+    [branch] if (abs(Visibility - Threshold) < 0.125f)
+    {
+        const float Radius = clamp(round(Input_ViewportSize.y / 27.0f), 8.0f, 60.0f);
+        float4 Surround;
+        [unroll] for (int i = 0; i < 4; ++i)
+        {
+            const float2 Axis = AxisOffset(i);
+            // Sample a 2x2 average per direction, symmetric about the receiver.
+            const float2 Offset = Axis * Radius + (Axis.x + Axis.y) * 0.5f;
+            const float2 Tap = clamp(UV + Offset * Input_ExtentInverse, Input_UVViewportBilinearMin, Input_UVViewportBilinearMax);
+            Surround[i] = SceneTexturesStruct.ScreenSpaceAOTexture.SampleLevel(GlobalBilinearClampedSampler, Tap, 0).r;
+        }
+        // Favor the brighter end of each pair so one dark tap cannot carry a whole edge.
+        const float2 Pair = lerp(min(Surround.xz, Surround.yw), max(Surround.xz, Surround.yw), 0.75f);
+        const float Unsupported = min(Pair.x, Pair.y);
+        Visibility += Bias * smoothstep(-0.014f, 0.074f, Unsupported - Threshold)
+            * (1.0f - smoothstep(0.015f, 0.125f, abs(Visibility - Threshold)));
+    }
+    return Visibility;
+}
+#endif
 
 void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition : SV_POSITION, out float2 OutState : SV_Target0)
 {
@@ -74,12 +133,15 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
     const float DeviceZ = SceneTexturesStruct.SceneDepthTexture.Load(int3(SvPosition.xy, 0)).r;
     if (DeviceZ <= 0) { OutState = float2(0, 1); return; }
 
-    const float Current = SpatialVisibility(UV);
+    float Current = SpatialVisibility(UV);
+#if TOON_AO_DUAL_SCALE
+    Current = SuppressIslands(UV, Current);
+#endif
     float Stable = Current;
     float Cut = Threshold;
     // Reproject only where history can affect this decision. Stable interiors
     // still supply valid current samples to newly exposed neighbors.
-    [branch] if (HasPreviousSSAO && abs(Current - Threshold) < 0.12f)
+    [branch] if (HasPreviousSSAO && abs(Current - Threshold) < (TOON_AO_DUAL_SCALE ? 0.22f : 0.12f))
     {
         const float3 History = ReprojectSSAO(UV, DeviceZ);
         const float2 Old = History.xy / max(History.z, 1e-5f);
@@ -89,5 +151,18 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
         Cut -= min(0.008f, min(Threshold, 1 - Threshold)) * Trust * Old.y;
     }
     const float Depth = clamp(ConvertFromDeviceZ(DeviceZ), 0.001f, 65000.0f);
+#if TOON_AO_DUAL_SCALE
+    const float Margin = min(Threshold, 1.0f - Threshold);
+    const float Extension = min(0.158f, Margin * 0.62f);
+    const bool Wide = Stable < Cut;
+    bool Narrow = false;
+    [branch] if (!Wide && Stable < Cut + Extension)
+    {
+        const float Support = ContactSupport(UV, Depth);
+        Narrow = Support > 0.25f && Stable < Cut + Extension * Support;
+    }
+    OutState = float2((Wide || Narrow) ? -Depth : Depth, Narrow ? -max(Stable, 0.0001f) : Stable);
+#else
     OutState = float2(Stable < Cut ? -Depth : Depth, Stable);
+#endif
 }

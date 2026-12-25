@@ -100,6 +100,7 @@ bool FDeferredToonAODetailsTest::RunTest(const FString& Parameters)
     Profile->CopyFromVolume(Local);
     Inspect({Profile}, true, PaletteFields);
     Local->bEnableOutline = true;
+    Local->ScreenSpaceAOMode = EDeferredToonScreenSpaceAOMode::DualScale;
     auto InkFields = PaletteFields;
     InkFields.Insert(FName(TEXT("OutlineRealtimeAOStrength")), 4);
     Inspect({Volume}, true, InkFields); // Checkbox accessible even before selecting this source.
@@ -107,6 +108,7 @@ bool FDeferredToonAODetailsTest::RunTest(const FString& Parameters)
     Local->OutlineRealtimeAOStrength = 0.6f;
     Profile->CopyFromVolume(Local);
     TestEqual(TEXT("AO source flags copied"), Profile->AdditionalOutlineSources, Local->AdditionalOutlineSources);
+    TestTrue(TEXT("Dual-scale AO copied"), Profile->ScreenSpaceAOMode == EDeferredToonScreenSpaceAOMode::DualScale);
     TestEqual(TEXT("AO ink copied"), Profile->OutlineRealtimeAOStrength, 0.6f);
     Inspect({Profile}, true, InkFields);
     Inspect({Local}, false, InkFields);

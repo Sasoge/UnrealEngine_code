@@ -143,6 +143,7 @@ enum class EDeferredToonScreenSpaceAOMode : uint8
     DirectCut = 1 UMETA(DisplayName="Direct Cut"),
     SoftBand = 2 UMETA(DisplayName="Soft Band (3x3)"),
     StableBinary = 3 UMETA(DisplayName="Stable Hard Band"),
+    DualScale = 4 UMETA(DisplayName="Dual-Scale Hard Band", ToolTip="Use short depth contacts along creases and broad stable SSAO in deeper recesses."),
 };
 
 // [DeferredToon] Artistic material-input AO, separate from native GI and real-time AO.

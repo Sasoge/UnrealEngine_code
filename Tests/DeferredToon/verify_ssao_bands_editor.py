@@ -255,6 +255,19 @@ def capture():
     components[0].set_screen_space_ao_threshold(0.2)
     components[1].set_screen_space_ao_threshold(0.85)
     yield from record('reverse')
+    # Debug view 51 inspects one source across the viewport. Exercise the
+    # actual per-volume composition to check coexistence at equal thresholds.
+    cmd('r.Toon.SSAO.Threshold 0.70')
+    cmd('r.Toon.SSAO.Strength 0.85')
+    for c in components[:2]:
+        c.set_screen_space_ao_threshold(0.70)
+    yield from record('stable_all', 3)
+    yield from record('dual_all', 4)
+    components[0].set_screen_space_ao_mode(ao_mode.DUAL_SCALE)
+    yield from record('dual_batch')
+    yield from record('dual_serial', batch=0)
+    components[1].set_screen_space_ao_mode(ao_mode.DUAL_SCALE)
+    yield from record('dual_local')
     cmd('Toon.Test.ViewportSize 0 0')
     ue.log(f'ToonSSAOBands captured in {out.as_posix()}')
 

@@ -102,6 +102,17 @@ def check_wall(folder):
         assert (np.abs(frame(a) - frame(b)) > 5).mean() < 0.012, (a, b)
     assert (frame('off') - frame('profile') > 5).mean() > 0.012
 
+    # Check which side changed against each uniform-mode reference. A cache
+    # keyed only by threshold would produce one of them across both boxes.
+    mixed = frame('dual_batch')
+    for a, b in (('dual_batch', 'dual_serial'), ('dual_all', 'dual_local')):
+        assert (np.abs(frame(a) - frame(b)) > 5).mean() < 0.002, (a, b)
+    for label, side in (('stable_all', 0), ('dual_all', 1)):
+        changed = np.abs(frame(label) - mixed) > 5
+        counts = changed.reshape(730, 2, 653).sum(axis=(0, 2))
+        print(f'{label} vs mixed modes, left and right: {counts}')
+        assert counts[side] > max(500, counts[1 - side] * 3), label
+
     # The palette changes contact color, never the underlying mask.
     contact = frame('mask_before') < 128
     assert (contact != (frame('mask_after') < 128)).mean() < 0.001

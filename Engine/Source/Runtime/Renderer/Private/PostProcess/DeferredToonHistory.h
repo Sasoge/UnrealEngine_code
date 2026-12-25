@@ -41,14 +41,15 @@ struct FDeferredToonAOHistoryKey
 {
     FDeferredToonHistoryKey Scope;
     float Threshold;
+    bool bDualScale = false;
 
     bool operator==(const FDeferredToonAOHistoryKey& Other) const
     {
-        return Scope == Other.Scope && Threshold == Other.Threshold;
+        return Scope == Other.Scope && Threshold == Other.Threshold && bDualScale == Other.bDualScale;
     }
     friend uint32 GetTypeHash(const FDeferredToonAOHistoryKey& Key)
     {
-        return HashCombineFast(GetTypeHash(Key.Scope), GetDeferredToonFloatHash(Key.Threshold));
+        return HashCombineFast(HashCombineFast(GetTypeHash(Key.Scope), GetDeferredToonFloatHash(Key.Threshold)), uint32(Key.bDualScale));
     }
 };
 

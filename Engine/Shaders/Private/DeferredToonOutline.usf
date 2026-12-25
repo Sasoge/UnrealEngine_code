@@ -126,7 +126,10 @@ float ExtraBoundary(float4 A, float4 B, float4 T, float4 U, float4 Sources, floa
         Texture = step(Extra.z, length(P - Q) / Scale);
     }
     float Material = DifferentBand(floor(A.g),floor(B.g)) * Sources.z;
-    float AO = DifferentBand(A.b,B.b) * Sources.w;
+    // 2 is a narrow contact, 0 a broad shadow, 1 clear. Do not ink the
+    // junction of the two shadow shapes or a transition to an invalid layer.
+    const bool ShortContact = max(A.b, B.b) > 1.5;
+    float AO = (ShortContact ? (min(A.b, B.b) == 1.0 ? 0.45 : 0.0) : DifferentBand(A.b,B.b)) * Sources.w;
     float Indirect = DifferentBand(A.a,B.a) * Extra.x;
     float Reflection = DifferentBand(T.a,U.a) * Extra.y;
     Texture *= NearWeight;

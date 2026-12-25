@@ -289,6 +289,7 @@ void Apply(bool bChinese)
         {TEXT("DirectCut"), TEXT("直接二分")},
         {TEXT("SoftBand"), TEXT("柔和分档")},
         {TEXT("StableBinary"), TEXT("稳定硬边")},
+        {TEXT("DualScale"), TEXT("双尺度硬边")},
     };
     TranslateEnum(TEXT("/Script/Engine.EDeferredToonScreenSpaceAOMode"), ScreenSpaceAOModes, bChinese);
     const FEnumText MaterialOcclusionModes[] = {
