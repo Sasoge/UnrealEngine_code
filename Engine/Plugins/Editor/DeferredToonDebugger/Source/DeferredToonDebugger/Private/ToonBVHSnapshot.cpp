@@ -528,7 +528,7 @@ static void BuildSnapshot(const TArray<FString>& Args, UWorld* World, bool bSurf
 static void Build(const TArray<FString>& Args, UWorld* World) { BuildSnapshot(Args, World, false); }
 static void BuildSurfaces(const TArray<FString>& Args, UWorld* World) { BuildSnapshot(Args, World, true); }
 static FAutoConsoleCommandWithWorldAndArgs BuildSurfaceCommand(
-    TEXT("Toon.SDF.Build"), TEXT("Bake shared static mesh UV0 and normals for SDF modes 12-17. [64|128|256|clear]"),
+    TEXT("Toon.SDF.Build"), TEXT("Bake shared static mesh UV0 and normals for SDF modes 12-17 and 19. [64|128|256|clear]"),
     FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&BuildSurfaces), ECVF_Cheat);
 static FAutoConsoleCommandWithWorldAndArgs BuildCommand(
     TEXT("Toon.BVH.Build"),

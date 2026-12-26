@@ -53,27 +53,92 @@ float3 ReadToonMaterial(uint4 Material, uint3 UVs, float2 Bary)
     return float3((Packed >> 24), (Packed >> 16) & 255u, (Packed >> 8) & 255u) / 255.0f;
 }
 
-// Positive = sampled, -1 miss (caller), -2 no candidate, -3 no binding,
-// -4 missed local segment, -5 visit cap, -6 unavailable material.
-float QueryToonSurface(float3 O, float3 D, FProbeHit Coarse, out float3 Base, out float3 MeshNormal)
+uint4 LoadToonCandidates(float3 UV, FGlobalDistanceFieldPage Page)
 {
-    Base = 0;
-    MeshNormal = 0;
-    const float Voxel = 2 * GlobalVolumeTranslatedCenterAndExtent[Coarse.Slot].w * GlobalVolumeTexelSize;
-    const float3 GridPosition = O + D * (Coarse.T + Coarse.Expansion);
-    const float3 UV = ComputeGlobalUV(GridPosition, Coarse.Slot);
-    const FGlobalDistanceFieldPage Page = GetGlobalDistanceFieldPage(UV, Coarse.Slot);
-    if (!Page.bValid) return -2;
     const uint3 Cell = frac(UV * GlobalDistanceFieldClipmapSizeInPages) * DISTANCE_FIELD_OBJECT_GRID_PAGE_RESOLUTION;
     const uint Address = DISTANCE_FIELD_OBJECT_GRID_PAGE_STRIDE * Page.PageIndex + ZOrder3DEncode(Cell, 2);
-    const uint4 Candidates = GlobalDistanceFieldPageObjectGridBuffer[Address];
-    const float StartT = max(0.0f, Coarse.T - Voxel);
+    return GlobalDistanceFieldPageObjectGridBuffer[Address];
+}
+
+// A grazing ray can enter a thickened facade several metres before the real wall.
+float ToonLocalReach(float Voxel)
+{
+    return min(14 * Voxel, 700.0f);
+}
+
+#if TOON_SDF_RETRY
+// Walk past a conservative silhouette on the same ray. A different cell alone is
+// insufficient: neighbouring cells often reference the very same instance.
+bool FindToonRetry(float3 O, float3 D, FProbeHit Coarse, inout uint4 Candidates,
+    inout float StartT, inout float EndT, out uint Steps)
+{
+    Steps = 0;
+    uint Clip = Coarse.Slot;
+    float4 Bounds = GlobalVolumeTranslatedCenterAndExtent[Clip];
+    float Voxel = 2 * Bounds.w * GlobalVolumeTexelSize;
+    float T = Coarse.T + Coarse.Expansion + Voxel;
+    const float Limit = min(Coarse.T + 3200.0f, 35000.0f);
+    uint4 Previous;
+    [unroll] for (uint J = 0; J < DISTANCE_FIELD_OBJECT_GRID_CELL_SIZE; ++J)
+    {
+        Previous[J] = UnpackObjectGridCellIndex(Candidates[J]).GPUSceneInstanceIndex;
+    }
+    [loop] for (uint I = 0; I < 20 && T < Limit; ++I)
+    {
+        const float3 Position = O + D * T;
+        // Never wrap a volume UV into the opposite side of the clipmap.
+        [loop] while (any(abs(Position - Bounds.xyz) >= Bounds.w - 0.5f * Voxel))
+        {
+            if (++Clip >= NumGlobalSDFClipmaps) return false;
+            Bounds = GlobalVolumeTranslatedCenterAndExtent[Clip];
+            Voxel = 2 * Bounds.w * GlobalVolumeTexelSize;
+        }
+        ++Steps;
+        const float3 UV = ComputeGlobalUV(Position, Clip);
+        const FGlobalDistanceFieldPage Page = GetGlobalDistanceFieldPage(UV, Clip);
+        const float Range = GLOBAL_DISTANCE_FIELD_INFLUENCE_RANGE_IN_VOXELS * Voxel;
+        // Match the primary GDF walk in empty space. The page atlas alone
+        // saturates at four voxels, too short to reach a street across the gap.
+        const float Mip = Texture3DSampleLevel(GlobalDistanceFieldMipTexture, GlobalDistanceFieldMipTextureSampler, ComputeGlobalMipUV(Position, Clip), 0).x;
+        float Distance = DecodeGlobalDistanceFieldPageDistance(Mip, GlobalDistanceFieldMipFactor * Range);
+        if (Page.bValid && Mip < GlobalDistanceFieldMipTransition)
+        {
+            const float3 PageUV = ComputeGlobalDistanceFieldPageUV(UV, Page);
+            const float Value = Texture3DSampleLevel(GlobalDistanceFieldPageAtlasTexture, GlobalDistanceFieldPageAtlasTextureSampler, PageUV, 0).x;
+            Distance = DecodeGlobalDistanceFieldPageDistance(Value, Range);
+            if (Distance < -Voxel) return false;
+            if (Distance < 0.75f * Voxel)
+            {
+                const uint4 Next = LoadToonCandidates(UV, Page);
+                bool Fresh = false;
+                [unroll] for (uint K = 0; K < DISTANCE_FIELD_OBJECT_GRID_CELL_SIZE; ++K)
+                {
+                    const FObjectGridCellIndex Entry = UnpackObjectGridCellIndex(Next[K]);
+                    Fresh = Fresh || (Entry.bValid && (T >= EndT || all(Previous != Entry.GPUSceneInstanceIndex)));
+                }
+                if (Fresh)
+                {
+                    Candidates = Next;
+                    StartT = max(Coarse.T, T - 2 * Voxel);
+                    EndT = min(Limit, T + ToonLocalReach(Voxel));
+                    return true;
+                }
+            }
+        }
+        T += max(1.5f * Voxel, Distance);
+    }
+    return false;
+}
+#endif
+
+// Positive = hit, -2 no candidate, -3 no binding, -4 local miss, -5 visit cap.
+float TraceToonCandidates(float3 O, float3 D, uint4 Candidates, float StartT, float EndT,
+    inout FProbeHit LocalHit, out uint HitInstanceId, out float3 Base)
+{
+    Base = 0;
+    HitInstanceId = 0;
     const float3 Start = O + D * StartT;
-    FProbeHit LocalHit = (FProbeHit)0;
-    uint HitInstanceId = 0;
-    // A grazing ray can enter a thickened facade several metres before the real wall.
-    // Keep the search in the same candidate set and bound its extent in world space.
-    LocalHit.T = Coarse.T - StartT + min(14 * Voxel, 700.0f);
+    LocalHit.T = EndT - StartT;
     uint NumValid = 0;
     uint NumBound = 0;
     [loop] for (uint K = 0; K < DISTANCE_FIELD_OBJECT_GRID_CELL_SIZE; ++K)
@@ -102,7 +167,42 @@ float QueryToonSurface(float3 O, float3 D, FProbeHit Coarse, out float3 Base, ou
         Base = float3(0.04f, 0.2f * NumBound, 0.18f);
         return 1;
     }
-    if (!LocalHit.Instance) return -4;
+    return LocalHit.Instance ? 1 : -4;
+}
+
+float QueryToonSurface(float3 O, float3 D, FProbeHit Coarse, out float3 Base, out float3 MeshNormal,
+    out float LocalT, out uint RetrySteps)
+{
+    Base = 0;
+    MeshNormal = 0;
+    LocalT = -1;
+    RetrySteps = 0;
+    const float Voxel = 2 * GlobalVolumeTranslatedCenterAndExtent[Coarse.Slot].w * GlobalVolumeTexelSize;
+    const float3 UV = ComputeGlobalUV(O + D * (Coarse.T + Coarse.Expansion), Coarse.Slot);
+    const FGlobalDistanceFieldPage Page = GetGlobalDistanceFieldPage(UV, Coarse.Slot);
+    if (!Page.bValid) return -2;
+    uint4 Candidates = LoadToonCandidates(UV, Page);
+    float StartT = max(0.0f, Coarse.T - Voxel);
+    float EndT = Coarse.T + ToonLocalReach(Voxel);
+    FProbeHit LocalHit = (FProbeHit)0;
+    uint HitInstanceId = 0;
+    // Only a complete miss of a bound mesh permits continuation. Share the
+    // 2048-node limit and keep the original miss on every failed second attempt.
+    [loop] for (uint Attempt = 0; Attempt < 2; ++Attempt)
+    {
+        const float Status = TraceToonCandidates(O, D, Candidates, StartT, EndT, LocalHit, HitInstanceId, Base);
+        if (Status > 0) break;
+#if TOON_SDF_RETRY
+        if (Attempt != 0) return -4;
+        if (Status != -4) return Status;
+        if (!FindToonRetry(O, D, Coarse, Candidates, StartT, EndT, RetrySteps)) return -4;
+#else
+        return Status;
+#endif
+    }
+    if (ProbeMode == 12) return 1;
+    LocalT = StartT + LocalHit.T;
+    if (ProbeMode == 19 || ProbeMode == 20) return 1;
     const uint4 Attributes = SurfaceAttributes[LocalHit.Triangle];
     if (ProbeMode == 15 || ProbeMode == 17 || ProbeMode == 18)
     {
@@ -111,7 +211,7 @@ float QueryToonSurface(float3 O, float3 D, FProbeHit Coarse, out float3 Base, ou
         if (ProbeMode != 15) return 1;
     }
     const uint4 Material = SurfaceBindings[LocalHit.Instance - 1 + LocalHit.Slot];
-    if (!Material.x) return -6;
+    if (!Material.x) return RetrySteps ? -4 : -6;
     if (ProbeMode == 13)
     {
         Base = 0.07f + 0.75f * frac(float3(0.41f,0.23f,0.67f) * Material.w + Material.z * 0.17f);

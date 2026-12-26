@@ -22,10 +22,14 @@ static TAutoConsoleVariable<int32> Mode(
 static TAutoConsoleVariable<int32> SDFMode(
     TEXT("r.Toon.SDF"), 0,
     TEXT("Editor global distance field probe. -1 maintain, 0 off, 1 mask, 2 clipmaps, 3 distance, 4 offscreen, 5 normals, 6 bands. ")
-    TEXT("Toon.SDF.Capture: 7 base color, 8 tinted bands, 9 validity. Toon.SDF.Build: 12 candidates, 13 local slot, 14 UV color, 15 vertex-normal bands, 16 validity, 17 world vertex normals. Positive modes override r.Toon.BVH."),
+    TEXT("Toon.SDF.Capture: 7 base color, 8 tinted bands, 9 validity. Toon.SDF.Build: 12 candidates, 13 local slot, 14 UV color, 15 vertex-normal bands, 16 validity, 17 world vertex normals, 19 retry (cyan recovered, yellow unresolved). Positive modes override r.Toon.BVH."),
+    ECVF_RenderThreadSafe);
+static TAutoConsoleVariable<int32> SDFRetry(
+    TEXT("r.Toon.SDF.Retry"), 1,
+    TEXT("Allow one bounded continuation after a local mesh miss in the editor SDF probe. 0 disables the extra search."),
     ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> ColorDump(TEXT("r.Toon.SDF.ColorDump"), 0,
-    TEXT("New positive id reads back linear RGB and validity in modes 7-9 or 12-16, or signed world normals and validity in mode 17, to Saved/ToonSDF."), ECVF_RenderThreadSafe);
+    TEXT("New positive id reads back linear RGB and validity in modes 7-9 or 12-16, signed world normals and validity in mode 17, or coarse cm, local cm, retry steps and validity in mode 19, to Saved/ToonSDF."), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> SDFDump(
     TEXT("r.Toon.SDF.Dump"), 0,
     TEXT("New positive id reads back distance, step index sum, offscreen flag, clipmap+1 in Saved/ToonSDF. Set r.Toon.BVH.Dump in the same frame for a paired capture."),
@@ -63,7 +67,7 @@ public:
 };
 static TGlobalResource<FStorage> Storage;
 static TGlobalResource<FStorage> SharedMeshes;
-static bool UsesMeshCache(int32 ModeValue) { return ModeValue >= 12 && ModeValue <= 17; }
+static bool UsesMeshCache(int32 ModeValue) { return (ModeValue >= 12 && ModeValue <= 17) || ModeValue == 19; }
 
 class FSurface : public FRenderResource
 {
@@ -89,7 +93,8 @@ class FTraceCS : public FGlobalShader
     class FUseGlobalSDF : SHADER_PERMUTATION_BOOL("TOON_USE_GLOBAL_SDF");
     class FUseSurface : SHADER_PERMUTATION_BOOL("TOON_USE_SURFACE_CACHE");
     class FUseMesh : SHADER_PERMUTATION_BOOL("TOON_USE_MESH_CACHE");
-    using FPermutationDomain = TShaderPermutationDomain<FUseGlobalSDF, FUseSurface, FUseMesh>;
+    class FRetry : SHADER_PERMUTATION_BOOL("TOON_SDF_RETRY");
+    using FPermutationDomain = TShaderPermutationDomain<FUseGlobalSDF, FUseSurface, FUseMesh, FRetry>;
     BEGIN_SHADER_PARAMETER_STRUCT(FParameters,)
         SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
         SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneUniformParameters, Scene)
@@ -122,6 +127,7 @@ class FTraceCS : public FGlobalShader
     {
         const FPermutationDomain Permutation(P.PermutationId);
         return IsFeatureLevelSupported(P.Platform, ERHIFeatureLevel::SM5) && IsPCPlatform(P.Platform) &&
+            (!Permutation.Get<FRetry>() || Permutation.Get<FUseMesh>()) &&
             (!Permutation.Get<FUseMesh>() || (Permutation.Get<FUseGlobalSDF>() && !Permutation.Get<FUseSurface>() &&
                 UseGPUScene(P.Platform, GetMaxSupportedFeatureLevel(P.Platform)))) &&
             (!Permutation.Get<FUseSurface>() || Permutation.Get<FUseGlobalSDF>()) &&
@@ -305,12 +311,14 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
     P->ProbeMin = Rect.Min;
     P->ProbeSize = Rect.Size();
     const bool bReadNormal = bReadColor && Setting == 17;
-    const uint32 ReadMode = bReadNormal ? 18u : (bReadColor ? 11u : 10u);
+    const bool bReadRetry = bReadColor && Setting == 19;
+    const uint32 ReadMode = bReadRetry ? 20u : (bReadNormal ? 18u : (bReadColor ? 11u : 10u));
     P->ProbeMode = bRead ? ReadMode : uint32((bSurface || bMesh) ? Setting : FMath::Min(Setting, 6));
     FTraceCS::FPermutationDomain Permutation;
     Permutation.Set<FTraceCS::FUseGlobalSDF>(bSDF);
     Permutation.Set<FTraceCS::FUseSurface>(bSurface);
     Permutation.Set<FTraceCS::FUseMesh>(bMesh);
+    Permutation.Set<FTraceCS::FRetry>(bMesh && Setting != 12 && SDFRetry.GetValueOnRenderThread() > 0);
     TShaderMapRef<FTraceCS> Shader(View.ShaderMap, Permutation);
     FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("Toon%s Mode%d %dx%d", bSDF ? TEXT("SDF") : TEXT("BVH"), P->ProbeMode, Rect.Width(), Rect.Height()),
                                  Shader, P, FComputeShaderUtils::GetGroupCount(Rect.Size(), FIntPoint(8, 8)));
@@ -320,12 +328,13 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
     }
     LastRequest = Request;
     AddReadbackTexturePass(
-        GraphBuilder, RDG_EVENT_NAME("ToonMirror.Readback"), Output, [Output, Rect, Request, bSDF, bReadColor, bReadNormal](FRHICommandListImmediate& RHICmdList) {
+        GraphBuilder, RDG_EVENT_NAME("ToonMirror.Readback"), Output, [Output, Rect, Request, bSDF, bReadColor, bReadNormal, bReadRetry](FRHICommandListImmediate& RHICmdList) {
             TArray<FFloat16Color> Pixels;
             RHICmdList.ReadSurfaceFloatData(Output->GetRHI(), Rect, Pixels, CubeFace_PosX, 0, 0);
             const FString File = FPaths::ProjectSavedDir() /
                                  FString::Printf(TEXT("Toon%s/%s_%d_%dx%d.rgba16f"), bSDF ? TEXT("SDF") : TEXT("BVH"),
-                                    bReadNormal ? TEXT("Normal") : (bReadColor ? TEXT("Color") : TEXT("Hit")), Request, Rect.Width(), Rect.Height());
+                                    bReadRetry ? TEXT("Retry") : (bReadNormal ? TEXT("Normal") : (bReadColor ? TEXT("Color") : TEXT("Hit"))),
+                                    Request, Rect.Width(), Rect.Height());
             if (Pixels.Num() != Rect.Width() * Rect.Height() ||
                 !FFileHelper::SaveArrayToFile(
                     TArrayView<const uint8>(reinterpret_cast<const uint8*>(Pixels.GetData()), Pixels.Num() * sizeof(FFloat16Color)),
