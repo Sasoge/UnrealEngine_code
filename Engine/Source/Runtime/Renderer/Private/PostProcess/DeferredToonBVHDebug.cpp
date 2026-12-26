@@ -11,6 +11,7 @@
 #include "RenderGraphUtils.h"
 #include "ScenePrivate.h"
 #include "SceneTextureParameters.h"
+#include "TextureResource.h"
 
 namespace ToonBVHDebug
 {
@@ -20,13 +21,16 @@ static TAutoConsoleVariable<int32> Mode(
     ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> SDFMode(
     TEXT("r.Toon.SDF"), 0,
-    TEXT("Editor global distance field probe. -1 maintain only, 0 off, 1 mask, 2 clipmaps, 3 distance, 4 offscreen, 5 normals, 6 bands. Positive modes take precedence over r.Toon.BVH."),
+    TEXT("Editor global distance field probe. -1 maintain, 0 off, 1 mask, 2 clipmaps, 3 distance, 4 offscreen, 5 normals, 6 bands. After Toon.SDF.Capture: 7 base color, 8 tinted bands, 9 validity. Positive modes override r.Toon.BVH."),
     ECVF_RenderThreadSafe);
+static TAutoConsoleVariable<int32> ColorDump(TEXT("r.Toon.SDF.ColorDump"), 0,
+    TEXT("New positive id reads back linear RGB and validity in modes 7-9 to Saved/ToonSDF."), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> SDFDump(
     TEXT("r.Toon.SDF.Dump"), 0,
     TEXT("New positive id reads back distance, step index sum, offscreen flag, clipmap+1 in Saved/ToonSDF. Set r.Toon.BVH.Dump in the same frame for a paired capture."),
     ECVF_RenderThreadSafe);
 static int32 LastSDFDump = 0;
+static int32 LastColorDump = 0;
 static TAutoConsoleVariable<int32> Dump(
     TEXT("r.Toon.BVH.Dump"), 0,
     TEXT("Change to a positive integer for one raw hit readback in Saved/ToonBVH. Exclude this frame from timings."),
@@ -54,12 +58,30 @@ public:
 };
 static TGlobalResource<FStorage> Storage;
 
+class FSurface : public FRenderResource
+{
+public:
+    FSceneInterface* Owner = nullptr;
+    FVector Origin = FVector::ZeroVector;
+    FBox Bounds{ForceInit};
+    FTextureRHIRef Color, Depth;
+    void Clear()
+    {
+        Owner = nullptr;
+        Color.SafeRelease();
+        Depth.SafeRelease();
+    }
+    virtual void ReleaseRHI() override { Clear(); }
+};
+static TGlobalResource<FSurface> Surface;
+
 class FTraceCS : public FGlobalShader
 {
     DECLARE_GLOBAL_SHADER(FTraceCS)
     SHADER_USE_PARAMETER_STRUCT(FTraceCS, FGlobalShader)
     class FUseGlobalSDF : SHADER_PERMUTATION_BOOL("TOON_USE_GLOBAL_SDF");
-    using FPermutationDomain = TShaderPermutationDomain<FUseGlobalSDF>;
+    class FUseSurface : SHADER_PERMUTATION_BOOL("TOON_USE_SURFACE_CACHE");
+    using FPermutationDomain = TShaderPermutationDomain<FUseGlobalSDF, FUseSurface>;
     BEGIN_SHADER_PARAMETER_STRUCT(FParameters,)
         SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
         SHADER_PARAMETER_STRUCT_INCLUDE(FGlobalDistanceFieldParameters2, GlobalDistanceFieldParameters)
@@ -67,6 +89,11 @@ class FTraceCS : public FGlobalShader
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, InputColor)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, ReceiverData)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, DecalCoverage)
+        SHADER_PARAMETER_TEXTURE(TextureCube, SurfaceColorCube)
+        SHADER_PARAMETER_TEXTURE(TextureCube, SurfaceDepthCube)
+        SHADER_PARAMETER(FVector3f, CameraInCapture)
+        SHADER_PARAMETER(FVector3f, ReceiverMin)
+        SHADER_PARAMETER(FVector3f, ReceiverMax)
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, BVHNodes)
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, BVHTriangles)
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, BVHInstances)
@@ -79,8 +106,10 @@ class FTraceCS : public FGlobalShader
     END_SHADER_PARAMETER_STRUCT()
     static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& P)
     {
+        const FPermutationDomain Permutation(P.PermutationId);
         return IsFeatureLevelSupported(P.Platform, ERHIFeatureLevel::SM5) && IsPCPlatform(P.Platform) &&
-            (!FPermutationDomain(P.PermutationId).Get<FUseGlobalSDF>() || ShouldCompileDistanceFieldShaders(P.Platform));
+            (!Permutation.Get<FUseSurface>() || Permutation.Get<FUseGlobalSDF>()) &&
+            (!Permutation.Get<FUseGlobalSDF>() || ShouldCompileDistanceFieldShaders(P.Platform));
     }
 };
 IMPLEMENT_GLOBAL_SHADER(FTraceCS, "/Engine/Private/DeferredToonBVH.usf", "MainCS", SF_Compute);
@@ -106,6 +135,26 @@ void SetDeferredToonBVH(FSceneInterface* Scene, TUniquePtr<FToonBVHSnapshot> Dat
             S.Root = Data->Root;
             S.Anchor = Data->Anchor;
             S.Pending = MoveTemp(Data);
+        }
+    });
+}
+
+void SetToonMirrorSurface(FSceneInterface* Scene, FVector Origin, FBox Bounds,
+    FTextureRenderTargetResource* BaseColor, FTextureRenderTargetResource* Depth)
+{
+    check(IsInGameThread());
+    // Ordered after both captures. Retain only the shader resources, independent of the temporary components.
+    ENQUEUE_RENDER_COMMAND(SetToonMirrorColorCache)([Scene, Origin, Bounds, BaseColor, Depth](FRHICommandListImmediate&)
+    {
+        auto& Cache = ToonBVHDebug::Surface;
+        Cache.Clear();
+        if (Scene && BaseColor && Depth)
+        {
+            Cache.Color = BaseColor->GetShaderResourceTexture();
+            Cache.Depth = Depth->GetShaderResourceTexture();
+            Cache.Origin = Origin;
+            Cache.Bounds = Bounds;
+            Cache.Owner = Scene;
         }
     });
 }
@@ -142,7 +191,13 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
         Upload(GraphBuilder, S.Triangles, TEXT("ToonBVH.Triangles"), S.Pending->Triangles);
         S.Pending.Reset();
     }
-    int32& LastRequest = bSDF ? LastSDFDump : S.LastDump;
+    auto& Cache = ToonBVHDebug::Surface;
+    const bool bSurface = bSDF && Setting >= 7 && Setting <= 9;
+    if (bSurface && (Cache.Owner != View.Family->Scene || !Cache.Color || !Cache.Depth)) { return Input; }
+    const int32 ColorRequest = ColorDump.GetValueOnRenderThread();
+    const bool bReadColor = bSurface && ColorRequest > 0 && ColorRequest != LastColorDump;
+    if (bReadColor) { Request = ColorRequest; }
+    int32& LastRequest = bReadColor ? LastColorDump : (bSDF ? LastSDFDump : S.LastDump);
     const bool bRead = Request > 0 && Request != LastRequest;
     const FIntRect Rect = Input.ViewRect;
     FRDGTextureRef Output =
@@ -159,6 +214,14 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
     if (bSDF)
     {
         P->GlobalDistanceFieldParameters = SetupGlobalDistanceFieldParameters(Field);
+        if (bSurface)
+        {
+            P->SurfaceColorCube = Cache.Color;
+            P->SurfaceDepthCube = Cache.Depth;
+            P->CameraInCapture = FVector3f(View.ViewMatrices.GetViewOrigin() - Cache.Origin);
+            P->ReceiverMin = FVector3f(Cache.Bounds.Min - Cache.Origin);
+            P->ReceiverMax = FVector3f(Cache.Bounds.Max - Cache.Origin);
+        }
         if (bRead)
         {
             UE_LOG(LogTemp, Display, TEXT("ToonSDF: %d clipmaps, resolution %.0f, first voxel %.2f cm, outer extent %.1f cm"),
@@ -177,9 +240,10 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
     P->TraceOutput = GraphBuilder.CreateUAV(Output);
     P->ProbeMin = Rect.Min;
     P->ProbeSize = Rect.Size();
-    P->ProbeMode = bRead ? 7u : uint32(FMath::Min(Setting, 6));
+    P->ProbeMode = bRead ? (bReadColor ? 11u : 10u) : uint32(bSurface ? Setting : FMath::Min(Setting, 6));
     FTraceCS::FPermutationDomain Permutation;
     Permutation.Set<FTraceCS::FUseGlobalSDF>(bSDF);
+    Permutation.Set<FTraceCS::FUseSurface>(bSurface);
     TShaderMapRef<FTraceCS> Shader(View.ShaderMap, Permutation);
     FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("Toon%s Mode%d %dx%d", bSDF ? TEXT("SDF") : TEXT("BVH"), P->ProbeMode, Rect.Width(), Rect.Height()),
                                  Shader, P, FComputeShaderUtils::GetGroupCount(Rect.Size(), FIntPoint(8, 8)));
@@ -189,11 +253,12 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
     }
     LastRequest = Request;
     AddReadbackTexturePass(
-        GraphBuilder, RDG_EVENT_NAME("ToonMirror.Readback"), Output, [Output, Rect, Request, bSDF](FRHICommandListImmediate& RHICmdList) {
+        GraphBuilder, RDG_EVENT_NAME("ToonMirror.Readback"), Output, [Output, Rect, Request, bSDF, bReadColor](FRHICommandListImmediate& RHICmdList) {
             TArray<FFloat16Color> Pixels;
             RHICmdList.ReadSurfaceFloatData(Output->GetRHI(), Rect, Pixels, CubeFace_PosX, 0, 0);
             const FString File = FPaths::ProjectSavedDir() /
-                                 FString::Printf(TEXT("Toon%s/Hit_%d_%dx%d.rgba16f"), bSDF ? TEXT("SDF") : TEXT("BVH"), Request, Rect.Width(), Rect.Height());
+                                 FString::Printf(TEXT("Toon%s/%s_%d_%dx%d.rgba16f"), bSDF ? TEXT("SDF") : TEXT("BVH"),
+                                    bReadColor ? TEXT("Color") : TEXT("Hit"), Request, Rect.Width(), Rect.Height());
             if (Pixels.Num() != Rect.Width() * Rect.Height() ||
                 !FFileHelper::SaveArrayToFile(
                     TArrayView<const uint8>(reinterpret_cast<const uint8*>(Pixels.GetData()), Pixels.Num() * sizeof(FFloat16Color)),
@@ -219,9 +284,19 @@ FScreenPassTextureSlice AddToonBVHDebugPass(FRDGBuilder& GraphBuilder, const FVi
     const int32 BVHRequest = Dump.GetValueOnRenderThread();
     const int32 SDFRequest = SDFDump.GetValueOnRenderThread();
     // Paired readback compares the same GBuffer samples, including the exact temporal jitter.
-    if (SDF > 0 && SDFRequest > 0 && SDFRequest != LastSDFDump && BVHRequest > 0 && BVHRequest != Storage.LastDump)
+    if (SDF > 0 && SDFRequest > 0 && SDFRequest != LastSDFDump)
     {
-        DispatchToonMirrorProbe(GraphBuilder, View, Input, Textures, false, BVH, BVHRequest);
+        if (BVHRequest > 0 && BVHRequest != Storage.LastDump)
+        {
+            DispatchToonMirrorProbe(GraphBuilder, View, Input, Textures, false, BVH, BVHRequest);
+        }
+        // Keep geometry readbacks independent of surface availability, including paired color validation.
+        if (SDF >= 7 && SDF <= 9)
+        {
+            DispatchToonMirrorProbe(GraphBuilder, View, Input, Textures, true, 3, SDFRequest);
+            const int32 ColorRequest = ColorDump.GetValueOnRenderThread();
+            if (ColorRequest <= 0 || ColorRequest == LastColorDump) { return Input; }
+        }
     }
     return DispatchToonMirrorProbe(GraphBuilder, View, Input, Textures, SDF > 0, SDF > 0 ? SDF : BVH, SDF > 0 ? SDFRequest : BVHRequest);
 }

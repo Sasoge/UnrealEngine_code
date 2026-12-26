@@ -9,6 +9,7 @@
 
 void ShutdownToonBVHSnapshot();
 void CleanupToonBVHSnapshot(UWorld*, bool, bool);
+void ClearToonMirrorCapture(UWorld* World);
 
 class FDeferredToonDebuggerModule : public IModuleInterface
 {
@@ -20,7 +21,11 @@ class FDeferredToonDebuggerModule : public IModuleInterface
 public:
     virtual void StartupModule() override
     {
-        BVHCleanup = FWorldDelegates::OnWorldCleanup.AddStatic(&CleanupToonBVHSnapshot);
+        BVHCleanup = FWorldDelegates::OnWorldCleanup.AddLambda([](UWorld* World, bool bSessionEnded, bool bCleanupResources)
+        {
+            CleanupToonBVHSnapshot(World, bSessionEnded, bCleanupResources);
+            ClearToonMirrorCapture(World);
+        });
         FGlobalTabmanager::Get()->RegisterNomadTabSpawner(TabName,
             FOnSpawnTab::CreateRaw(this, &FDeferredToonDebuggerModule::Spawn))
             .SetDisplayName(FText::FromString(TEXT("Toon 光照调试 / Lighting Debugger")))
@@ -54,6 +59,7 @@ public:
     {
         FWorldDelegates::OnWorldCleanup.Remove(BVHCleanup);
         ShutdownToonBVHSnapshot();
+        ClearToonMirrorCapture(nullptr);
         SetDeferredToonStrokeTarget(nullptr,nullptr,FTransform::Identity);
         OpenCommand.Reset();
         if (auto Widget = Panel.Pin()) { Widget->StopPreview(); }

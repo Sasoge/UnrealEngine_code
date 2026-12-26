@@ -40,4 +40,9 @@ struct FToonBVHSnapshot
 
 // Replaces the single debug snapshot, or releases it on null. Game thread only.
 RENDERER_API void SetDeferredToonBVH(FSceneInterface* Scene, TUniquePtr<FToonBVHSnapshot> Data);
+
+class FTextureRenderTargetResource;
+// One independent, editor-only color/depth capture for the selected receiver's neighborhood.
+RENDERER_API void SetToonMirrorSurface(FSceneInterface* Scene, FVector Origin, FBox Bounds,
+    FTextureRenderTargetResource* BaseColor, FTextureRenderTargetResource* Depth);
 #endif

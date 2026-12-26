@@ -21,6 +21,45 @@ int2 ProbeSize;
 uint TopRoot;
 uint ProbeMode;
 
+#if TOON_USE_SURFACE_CACHE
+TextureCube SurfaceColorCube;
+TextureCube SurfaceDepthCube;
+float3 CameraInCapture;
+float3 ReceiverMin;
+float3 ReceiverMax;
+
+// Perspective capture stores the view-axis depth of the chosen face, not radial distance.
+bool AcceptSurface(float3 P, float Tolerance, out float3 Captured)
+{
+    const float ViewZ = max(max(abs(P.x), abs(P.y)), abs(P.z));
+    Captured = 0;
+    if (ViewZ < 1.0f) return false;
+    const float Z = SurfaceDepthCube.SampleLevel(GlobalPointClampedSampler, P, 0).r;
+    if (!(Z > 0 && Z < 65504.0f && abs(Z - ViewZ) <= Tolerance)) return false;
+    Captured = P * (Z / ViewZ);
+    return true;
+}
+
+bool GetSurfaceColor(float3 P, float3 D, float3 N, float Expansion, float VoxelSize, out float3 Base)
+{
+    Base = 0;
+    float3 SamplePoint;
+    // GDF expansion is measured along the surface normal. Grazing rays travel farther
+    // to reach the underlying surface, but must not borrow a different depth layer.
+    const float Facing = max(0.22f, abs(dot(N, D)));
+    P += D * (Expansion / Facing);
+    const float NormalTolerance = clamp(2.0f * VoxelSize + 0.005f * length(P), 15.0f, 180.0f);
+    const float Tolerance = min(NormalTolerance / Facing, 360.0f);
+    if (!AcceptSurface(P, Tolerance, SamplePoint)) return false;
+    // Reproject once along the reflected ray. Recheck the depth if we crossed an occluder.
+    const float3 Refined = P + D * dot(SamplePoint - P, D);
+    if (!AcceptSurface(Refined, Tolerance, SamplePoint)) return false;
+    if (length(SamplePoint - P) > Tolerance * 1.25f || abs(dot(SamplePoint - P, N)) > NormalTolerance) return false;
+    Base = SurfaceColorCube.SampleLevel(GlobalPointClampedSampler, Refined, 0).rgb;
+    return true;
+}
+#endif
+
 #if !TOON_USE_GLOBAL_SDF
 float3 SafeInv(float3 D)
 {
@@ -43,6 +82,9 @@ struct FProbeHit
     uint Slot;
     float3 Normal;
     uint Visits;
+#if TOON_USE_SURFACE_CACHE
+    float Expansion;
+#endif
 };
 
 #if TOON_USE_GLOBAL_SDF
@@ -55,12 +97,15 @@ FProbeHit TraceScene(float3 O, float3 D)
     const FGlobalSDFTraceResult Result = RayTraceGlobalDistanceField(Ray);
     FProbeHit Hit = (FProbeHit)0;
     Hit.T = Result.HitTime;
+#if TOON_USE_SURFACE_CACHE
+    Hit.Expansion = Result.ExpandSurfaceAmount;
+#endif
     Hit.Visits = Result.TotalStepsTaken;
     if (GlobalSDFTraceResultIsHit(Result))
     {
         Hit.Instance = 1;
         Hit.Slot = Result.HitClipmapIndex;
-        if (ProbeMode == 5 || ProbeMode == 6)
+        if (ProbeMode == 5 || ProbeMode == 6 || TOON_USE_SURFACE_CACHE)
         {
             Hit.Normal = ComputeGlobalDistanceFieldNormal(O + D * Hit.T, Hit.Slot, -D);
             if (dot(Hit.Normal, D) > 0) Hit.Normal = -Hit.Normal;
@@ -162,7 +207,7 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
     const float Tag=ReceiverData.Load(int3(Pixel,0)).a;
     const float Decal=DecalCoverage.SampleLevel(GlobalPointClampedSampler,UV,0).r;
     const float4 Source=InputColor.Load(int3(Pixel,0));
-    float4 Result=ProbeMode==7 ? 0 : Source;
+    float4 Result=ProbeMode>=10 ? 0 : Source;
     [branch] if (Tag < -0.5f || Decal>0.5f)
     {
         const float DeviceZ=SceneTexturesStruct.SceneDepthTexture.Load(int3(Pixel,0)).r;
@@ -174,6 +219,14 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
             {
                 const float3 N=normalize(Surface.WorldNormal);
                 const float3 Offset=SvPositionToTranslatedWorld(float4(SV,DeviceZ,1))-View.TranslatedWorldCameraOrigin;
+#if TOON_USE_SURFACE_CACHE
+                const float3 Receiver = CameraInCapture + Offset;
+                if (any(Receiver < ReceiverMin) || any(Receiver > ReceiverMax))
+                {
+                    TraceOutput[Pixel] = ProbeMode == 11 ? float4(0,0,0,-3) : Source;
+                    return;
+                }
+#endif
                 const float3 D=reflect(normalize(Offset),N);
                 #if TOON_USE_GLOBAL_SDF
                 const float3 Origin=View.TranslatedWorldCameraOrigin+Offset+N*0.6;
@@ -188,13 +241,39 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
                 const float3 Relative=Offset+N*0.6+D*Hit.T;
                 const float4 Clip=mul(float4(Relative+View.TranslatedWorldCameraOrigin,1),View.TranslatedWorldToClip);
                 const bool Outside=Clip.w<=0 || any(abs(Clip.xy)>Clip.w);
-                if (ProbeMode==7)
+                if (ProbeMode==10)
                 {
                     // R: distance (cm), -1 miss, -2 BVH budget; G: visits or SDF step index sum;
                     // B: outside frustum; A: local slot+1 or clipmap+1. A disambiguates SDF hits at t=0.
                     TraceOutput[Pixel]=float4(Overflow?-2.0f:(HasHit?Hit.T:-1.0f),Hit.Visits,HasHit&&Outside?1:0,HasHit?Hit.Slot+1u:0u);
                     return;
                 }
+#if TOON_USE_SURFACE_CACHE
+                float3 Base = 0;
+                bool Valid = false;
+                if (HasHit)
+                {
+                    const float VoxelSize = 2 * GlobalVolumeTranslatedCenterAndExtent[Hit.Slot].w * GlobalVolumeTexelSize;
+                    Valid = GetSurfaceColor(CameraInCapture + Relative, D, Hit.Normal, Hit.Expansion, VoxelSize, Base);
+                }
+                if (ProbeMode == 11)
+                {
+                    // RGB: linear captured base. A: 1 accepted, -1 SDF miss, -2 failed depth, -3 other receiver.
+                    TraceOutput[Pixel] = float4(Base, !HasHit ? -1.0f : (Valid ? 1.0f : -2.0f));
+                    return;
+                }
+                Color = float3(0.013f, 0.028f, 0.055f);
+                if (ProbeMode == 9)
+                {
+                    if (HasHit) Color = Valid ? float3(0.04,0.75,0.28) : float3(1.0,0.16,0.02);
+                }
+                else if (ProbeMode == 8)
+                {
+                    const float3 Bands = ShowNormalBands(Hit.Normal);
+                    Color = !HasHit ? float3(0.025,0.49,0.53) : (Valid ? Bands * (0.36f + 0.94f * sqrt(saturate(Base))) : Bands);
+                }
+                else if (Valid) Color = Base;
+#else
                 Color=ProbeMode==6 ? float3(0.025,0.49,0.53) : float3(0.013,0.028,0.055);
                 if (HasHit)
                 {
@@ -210,6 +289,7 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
                     else Color=0.5f+0.49f*Hit.Normal;
                 }
                 if (Overflow) Color=float3(1,0,1);
+#endif
             }
             Result=float4(Color,Source.a);
         }
