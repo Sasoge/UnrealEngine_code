@@ -22,14 +22,16 @@ static TAutoConsoleVariable<int32> Mode(
 static TAutoConsoleVariable<int32> SDFMode(
     TEXT("r.Toon.SDF"), 0,
     TEXT("Editor global distance field probe. -1 maintain, 0 off, 1 mask, 2 clipmaps, 3 distance, 4 offscreen, 5 normals, 6 bands. ")
-    TEXT("Toon.SDF.Capture: 7 base color, 8 tinted bands, 9 validity. Toon.SDF.Build: 12 candidates, 13 local slot, 14 UV color, 15 vertex-normal bands, 16 validity, 17 world vertex normals, 19 retry (cyan recovered, yellow unresolved). Positive modes override r.Toon.BVH."),
+    TEXT("Toon.SDF.Capture: 7 base color, 8 tinted bands, 9 validity. Toon.SDF.Build: 12 candidates, 13 local slot, 14 UV color, 15 vertex-normal bands, ")
+    TEXT("16 validity, 17 world vertex normals, 19 retry (cyan recovered, yellow unresolved), 21 hit roughness, 22 hit metallic. Positive modes override r.Toon.BVH."),
     ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> SDFRetry(
     TEXT("r.Toon.SDF.Retry"), 1,
     TEXT("Allow one bounded continuation after a local mesh miss in the editor SDF probe. 0 disables the extra search."),
     ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> ColorDump(TEXT("r.Toon.SDF.ColorDump"), 0,
-    TEXT("New positive id reads back linear RGB and validity in modes 7-9 or 12-16, signed world normals and validity in mode 17, or coarse cm, local cm, retry steps and validity in mode 19, to Saved/ToonSDF."), ECVF_RenderThreadSafe);
+    TEXT("New positive id reads back linear RGB and validity in modes 7-9 or 12-16, signed world normals and validity in mode 17, ")
+    TEXT("coarse cm, local cm, retry steps and validity in mode 19, or roughness, metallic, class ID and validity in modes 21-22, to Saved/ToonSDF."), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> SDFDump(
     TEXT("r.Toon.SDF.Dump"), 0,
     TEXT("New positive id reads back distance, step index sum, offscreen flag, clipmap+1 in Saved/ToonSDF. Set r.Toon.BVH.Dump in the same frame for a paired capture."),
@@ -67,7 +69,11 @@ public:
 };
 static TGlobalResource<FStorage> Storage;
 static TGlobalResource<FStorage> SharedMeshes;
-static bool UsesMeshCache(int32 ModeValue) { return (ModeValue >= 12 && ModeValue <= 17) || ModeValue == 19; }
+static bool ShowsMaterialProperties(int32 ModeValue) { return ModeValue == 21 || ModeValue == 22; }
+static bool UsesMeshCache(int32 ModeValue)
+{
+    return (ModeValue >= 12 && ModeValue <= 17) || ModeValue == 19 || ShowsMaterialProperties(ModeValue);
+}
 
 class FSurface : public FRenderResource
 {
@@ -310,9 +316,15 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
     P->TraceOutput = GraphBuilder.CreateUAV(Output);
     P->ProbeMin = Rect.Min;
     P->ProbeSize = Rect.Size();
-    const bool bReadNormal = bReadColor && Setting == 17;
-    const bool bReadRetry = bReadColor && Setting == 19;
-    const uint32 ReadMode = bReadRetry ? 20u : (bReadNormal ? 18u : (bReadColor ? 11u : 10u));
+    uint32 ReadMode = 10;
+    const TCHAR* ReadName = TEXT("Hit");
+    if (bReadColor)
+    {
+        if (Setting == 17) { ReadMode = 18; ReadName = TEXT("Normal"); }
+        else if (Setting == 19) { ReadMode = 20; ReadName = TEXT("Retry"); }
+        else if (ShowsMaterialProperties(Setting)) { ReadMode = 23; ReadName = TEXT("Material"); }
+        else { ReadMode = 11; ReadName = TEXT("Color"); }
+    }
     P->ProbeMode = bRead ? ReadMode : uint32((bSurface || bMesh) ? Setting : FMath::Min(Setting, 6));
     FTraceCS::FPermutationDomain Permutation;
     Permutation.Set<FTraceCS::FUseGlobalSDF>(bSDF);
@@ -328,13 +340,12 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
     }
     LastRequest = Request;
     AddReadbackTexturePass(
-        GraphBuilder, RDG_EVENT_NAME("ToonMirror.Readback"), Output, [Output, Rect, Request, bSDF, bReadColor, bReadNormal, bReadRetry](FRHICommandListImmediate& RHICmdList) {
+        GraphBuilder, RDG_EVENT_NAME("ToonMirror.Readback"), Output, [Output, Rect, Request, bSDF, ReadName](FRHICommandListImmediate& RHICmdList) {
             TArray<FFloat16Color> Pixels;
             RHICmdList.ReadSurfaceFloatData(Output->GetRHI(), Rect, Pixels, CubeFace_PosX, 0, 0);
             const FString File = FPaths::ProjectSavedDir() /
                                  FString::Printf(TEXT("Toon%s/%s_%d_%dx%d.rgba16f"), bSDF ? TEXT("SDF") : TEXT("BVH"),
-                                    bReadRetry ? TEXT("Retry") : (bReadNormal ? TEXT("Normal") : (bReadColor ? TEXT("Color") : TEXT("Hit"))),
-                                    Request, Rect.Width(), Rect.Height());
+                                    ReadName, Request, Rect.Width(), Rect.Height());
             if (Pixels.Num() != Rect.Width() * Rect.Height() ||
                 !FFileHelper::SaveArrayToFile(
                     TArrayView<const uint8>(reinterpret_cast<const uint8*>(Pixels.GetData()), Pixels.Num() * sizeof(FFloat16Color)),

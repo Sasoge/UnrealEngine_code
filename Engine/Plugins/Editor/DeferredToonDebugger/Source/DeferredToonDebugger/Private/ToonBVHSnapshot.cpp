@@ -269,6 +269,30 @@ static void Clear()
     SetDeferredToonBVH(nullptr, nullptr);
 }
 
+// Each property can be a constant or a full UV tile, with its own bake color space.
+struct FBakedPlane
+{
+    TConstArrayView<FColor> Pixels;
+    bool bLinear;
+
+    FBakedPlane(const FBakeOutput& Output, EMaterialProperty Property, int32 Side)
+        : bLinear(Output.PropertyIsLinearColor.FindRef(Property))
+    {
+        const auto* Data = Output.PropertyData.Find(Property);
+        if (Data && (Data->Num() == 1 || Data->Num() == Side * Side)) { Pixels = *Data; }
+    }
+
+    FColor Sample(int32 Index) const { return Pixels[Pixels.Num() == 1 ? 0 : Index]; }
+
+    uint8 Quantize(int32 Index, int32 MaxCode, float Fallback) const
+    {
+        if (Pixels.IsEmpty()) { return uint8(FMath::RoundToInt(Fallback * MaxCode)); }
+        const FColor C = Sample(Index);
+        const float Value = bLinear ? C.R / 255.0f : FLinearColor::FromSRGBColor(C).R;
+        return uint8(FMath::RoundToInt(Value * MaxCode));
+    }
+};
+
 // Bake each opaque material once on the canonical UV square. World/vertex/time-dependent
 // expressions are only approximated. No capture components, saved textures or level edits.
 struct FSurfaceBuilder
@@ -304,6 +328,8 @@ struct FSurfaceBuilder
             FMaterialData& In = Inputs[Pair.Value];
             In.Material = Pair.Key;
             In.PropertySizes.Add(MP_BaseColor, FIntPoint(Side, Side));
+            In.PropertySizes.Add(MP_Roughness, FIntPoint(Side, Side));
+            In.PropertySizes.Add(MP_Metallic, FIntPoint(Side, Side));
             In.bPerformBorderSmear = false;
             In.bPerformShrinking = false;
         }
@@ -319,33 +345,47 @@ struct FSurfaceBuilder
         TArray<FRecord> Info;
         Info.SetNumZeroed(Count);
         int32 Baked = 0;
+        int32 ConstantTiles = 0;
+        int32 RoughnessFallbacks = 0;
+        int32 MetallicFallbacks = 0;
         for (int32 I = 0; I < Count; ++I)
         {
             const auto& Result = Results[I];
-            const auto* Texels = Result.PropertyData.Find(MP_BaseColor);
-            if (!Texels || (Texels->Num() != Side * Side && Texels->Num() != 1)) { continue; }
-            const bool bLinear = Result.PropertyIsLinearColor.FindRef(MP_BaseColor);
-            auto Pixel = [Texels, bLinear](int32 K)
+            const FBakedPlane Base(Result, MP_BaseColor, Side);
+            if (Base.Pixels.IsEmpty()) { continue; }
+            const FBakedPlane Roughness(Result, MP_Roughness, Side);
+            const FBakedPlane Metallic(Result, MP_Metallic, Side);
+            RoughnessFallbacks += Roughness.Pixels.IsEmpty();
+            MetallicFallbacks += Metallic.Pixels.IsEmpty();
+            auto Pixel = [&](int32 K)
             {
-                const FColor C = (*Texels)[K];
-                const FColor L = bLinear ? C : FLinearColor::FromSRGBColor(C).ToFColor(false);
+                const FColor C = Base.Sample(K);
+                FColor L = Base.bLinear ? C : FLinearColor::FromSRGBColor(C).ToFColor(false);
+                // Opaque surfaces only. Keep RGB unchanged and store R6:M2 in the low byte.
+                L.A = (Roughness.Quantize(K, 63, 0.5f) << 2) | Metallic.Quantize(K, 3, 0.0f);
                 return L.ToPackedRGBA();
             };
+            const int32 Offset = Data.Colors.Num();
+            const int32 NumPixels = FMath::Max3(Base.Pixels.Num(), Roughness.Pixels.Num(), Metallic.Pixels.Num());
+            const uint32 First = Pixel(0);
+            bool bConstant = true;
+            // Compare the complete payload: a flat base may still have a patterned finish.
+            for (int32 J = 0; J + 3 < NumPixels; J += 4)
+            {
+                const FRecord Block{Pixel(J), Pixel(J + 1), Pixel(J + 2), Pixel(J + 3)};
+                bConstant &= Block.X == First && Block.Y == First && Block.Z == First && Block.W == First;
+                Data.Colors.Add(Block);
+            }
+            if (bConstant)
+            {
+                Data.Colors.SetNum(Offset, EAllowShrinking::No);
+                Data.Colors.Add(FRecord{First, 0, 0, 0});
+                ++ConstantTiles;
+            }
             float ClassId = 0;
             Inputs[I].Material->GetScalarParameterValue(FMaterialParameterInfo(TEXT("KG_Class")), ClassId);
-            Info[I] = FRecord{uint32(Data.Colors.Num() + 1), Texels->Num() == 1 ? 1u : uint32(Side),
+            Info[I] = FRecord{uint32(Offset + 1), bConstant ? 1u : uint32(Side),
                 uint32(FMath::Clamp(FMath::RoundToInt(ClassId), 0, 255)), uint32(I + 1)};
-            if (Texels->Num() == 1)
-            {
-                Data.Colors.Add(FRecord{Pixel(0), 0, 0, 0});
-            }
-            else
-            {
-                for (int32 J = 0; J < Texels->Num(); J += 4)
-                {
-                    Data.Colors.Add(FRecord{Pixel(J), Pixel(J + 1), Pixel(J + 2), Pixel(J + 3)});
-                }
-            }
             ++Baked;
         }
         // The component ID is stable across GPU Scene slot reassignments. Never index by a stale instance ID.
@@ -366,6 +406,8 @@ struct FSurfaceBuilder
         UE_LOG(LogTemp, Display, TEXT("ToonSDF surfaces: %d/%d materials, %d components, %d slots, %d px, %.2f MiB attributes"),
             Baked, Count, Components.Num(), SlotMaterials.Num(), Side,
             (Data.TriangleAttributes.Num() + Data.Bindings.Num() + Data.Colors.Num()) * sizeof(FRecord) / 1048576.0);
+        UE_LOG(LogTemp, Display, TEXT("ToonSDF surfaces: RGB8 R6 M2, %d constant tiles, %.3f MiB texels, fallbacks: roughness %d, metallic %d"),
+            ConstantTiles, Data.Colors.Num() * sizeof(FRecord) / 1048576.0, RoughnessFallbacks, MetallicFallbacks);
         return Baked > 0;
     }
 };
@@ -528,7 +570,7 @@ static void BuildSnapshot(const TArray<FString>& Args, UWorld* World, bool bSurf
 static void Build(const TArray<FString>& Args, UWorld* World) { BuildSnapshot(Args, World, false); }
 static void BuildSurfaces(const TArray<FString>& Args, UWorld* World) { BuildSnapshot(Args, World, true); }
 static FAutoConsoleCommandWithWorldAndArgs BuildSurfaceCommand(
-    TEXT("Toon.SDF.Build"), TEXT("Bake shared static mesh UV0 and normals for SDF modes 12-17 and 19. [64|128|256|clear]"),
+    TEXT("Toon.SDF.Build"), TEXT("Bake shared UV0, normals, base color, roughness and metallic for SDF modes 12-17, 19, 21-22. [64|128|256|clear]"),
     FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&BuildSurfaces), ECVF_Cheat);
 static FAutoConsoleCommandWithWorldAndArgs BuildCommand(
     TEXT("Toon.BVH.Build"),

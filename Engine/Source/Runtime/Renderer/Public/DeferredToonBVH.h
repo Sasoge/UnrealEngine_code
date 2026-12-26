@@ -42,7 +42,7 @@ struct FToonBVHSnapshot
     // Same order as Triangles, so no separate attribute index is needed.
     TArray<FRecord> TriangleAttributes; // UV0 half2 at each corner, then octahedral Normal2
     TArray<FRecord> Bindings; // Component hash table, then per-component material slot indices and material records
-    TArray<FRecord> Colors; // Four linear RGBA8 texels
+    TArray<FRecord> Colors; // Four opaque texels, each linear RGB8 with roughness[7:2] and metallic[1:0] in A
     uint32 BindingMask = 0;
 };
 

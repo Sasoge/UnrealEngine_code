@@ -44,13 +44,27 @@ float3 InterpolateToonNormal(FProbeHit Hit, uint Normal2, float3x3 NormalToWorld
     return dot(World, D) > 0 ? -World : World;
 }
 
-float3 ReadToonMaterial(uint4 Material, uint3 UVs, float2 Bary)
+struct FToonHitMaterial
+{
+    float3 BaseColor;
+    float Roughness;
+    float Metallic;
+    uint ClassId;
+};
+
+FToonHitMaterial ReadToonMaterial(uint4 Material, uint3 UVs, float2 Bary)
 {
     const float2 UV = UnpackToonUV(UVs.x) * (1 - Bary.x - Bary.y) + UnpackToonUV(UVs.y) * Bary.x + UnpackToonUV(UVs.z) * Bary.y;
     const uint2 XY = min((uint2)(frac(UV) * Material.y), Material.y - 1);
     const uint PixelIndex = XY.y * Material.y + XY.x;
     const uint Packed = SurfaceColors[Material.x - 1 + (PixelIndex >> 2)][PixelIndex & 3];
-    return float3((Packed >> 24), (Packed >> 16) & 255u, (Packed >> 8) & 255u) / 255.0f;
+    // One opaque texel. The low byte is roughness[7:2] and metallic[1:0].
+    FToonHitMaterial Hit;
+    Hit.BaseColor = float3((Packed >> 24), (Packed >> 16) & 255u, (Packed >> 8) & 255u) / 255.0f;
+    Hit.Roughness = float((Packed >> 2) & 63u) / 63.0f;
+    Hit.Metallic = float(Packed & 3u) / 3.0f;
+    Hit.ClassId = Material.z;
+    return Hit;
 }
 
 uint4 LoadToonCandidates(float3 UV, FGlobalDistanceFieldPage Page)
@@ -170,10 +184,10 @@ float TraceToonCandidates(float3 O, float3 D, uint4 Candidates, float StartT, fl
     return LocalHit.Instance ? 1 : -4;
 }
 
-float QueryToonSurface(float3 O, float3 D, FProbeHit Coarse, out float3 Base, out float3 MeshNormal,
+float QueryToonSurface(float3 O, float3 D, FProbeHit Coarse, out FToonHitMaterial HitMaterial, out float3 MeshNormal,
     out float LocalT, out uint RetrySteps)
 {
-    Base = 0;
+    HitMaterial = (FToonHitMaterial)0;
     MeshNormal = 0;
     LocalT = -1;
     RetrySteps = 0;
@@ -190,7 +204,7 @@ float QueryToonSurface(float3 O, float3 D, FProbeHit Coarse, out float3 Base, ou
     // 2048-node limit and keep the original miss on every failed second attempt.
     [loop] for (uint Attempt = 0; Attempt < 2; ++Attempt)
     {
-        const float Status = TraceToonCandidates(O, D, Candidates, StartT, EndT, LocalHit, HitInstanceId, Base);
+        const float Status = TraceToonCandidates(O, D, Candidates, StartT, EndT, LocalHit, HitInstanceId, HitMaterial.BaseColor);
         if (Status > 0) break;
 #if TOON_SDF_RETRY
         if (Attempt != 0) return -4;
@@ -214,9 +228,9 @@ float QueryToonSurface(float3 O, float3 D, FProbeHit Coarse, out float3 Base, ou
     if (!Material.x) return RetrySteps ? -4 : -6;
     if (ProbeMode == 13)
     {
-        Base = 0.07f + 0.75f * frac(float3(0.41f,0.23f,0.67f) * Material.w + Material.z * 0.17f);
+        HitMaterial.BaseColor = 0.07f + 0.75f * frac(float3(0.41f,0.23f,0.67f) * Material.w + Material.z * 0.17f);
         return 1;
     }
-    Base = ReadToonMaterial(Material, Attributes.xyz, LocalHit.Barycentrics);
+    HitMaterial = ReadToonMaterial(Material, Attributes.xyz, LocalHit.Barycentrics);
     return 1;
 }

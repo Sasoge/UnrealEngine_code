@@ -236,7 +236,7 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
     const float Tag=ReceiverData.Load(int3(Pixel,0)).a;
     const float Decal=DecalCoverage.SampleLevel(GlobalPointClampedSampler,UV,0).r;
     const float4 Source=InputColor.Load(int3(Pixel,0));
-    float4 Result=(ProbeMode==10 || ProbeMode==11 || ProbeMode==18 || ProbeMode==20) ? 0 : Source;
+    float4 Result=(ProbeMode==10 || ProbeMode==11 || ProbeMode==18 || ProbeMode==20 || ProbeMode==23) ? 0 : Source;
     [branch] if (Tag < -0.5f || Decal>0.5f)
     {
         const float DeviceZ=SceneTexturesStruct.SceneDepthTexture.Load(int3(Pixel,0)).r;
@@ -278,11 +278,18 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
                     return;
                 }
 #if TOON_USE_MESH_CACHE
-                float3 Base = 0, MeshNormal = 0;
+                FToonHitMaterial HitMaterial = (FToonHitMaterial)0;
+                float3 MeshNormal = 0;
                 float Status = -1;
                 uint RetrySteps = 0;
                 float LocalT = -1;
-                if (HasHit) Status = QueryToonSurface(Origin, D, Hit, Base, MeshNormal, LocalT, RetrySteps);
+                if (HasHit) Status = QueryToonSurface(Origin, D, Hit, HitMaterial, MeshNormal, LocalT, RetrySteps);
+                const float3 Base = HitMaterial.BaseColor;
+                if (ProbeMode == 23)
+                {
+                    TraceOutput[Pixel] = float4(HitMaterial.Roughness, HitMaterial.Metallic, HitMaterial.ClassId, Status);
+                    return;
+                }
                 if (ProbeMode == 20)
                 {
                     TraceOutput[Pixel] = float4(Hit.T, LocalT, RetrySteps, Status);
@@ -294,7 +301,11 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
                     return;
                 }
                 Color = Status > 0 ? Base : float3(0.013f, 0.028f, 0.055f);
-                if (ProbeMode == 19)
+                if (ProbeMode == 21 || ProbeMode == 22)
+                {
+                    if (Status > 0) Color = (ProbeMode == 21 ? HitMaterial.Roughness : HitMaterial.Metallic).xxx;
+                }
+                else if (ProbeMode == 19)
                 {
                     if (Status > 0) Color = RetrySteps ? float3(0.01,0.9,0.95) : float3(0.06,0.12,0.09);
                     else if (Status == -4) Color = float3(1,0.65,0.01);
