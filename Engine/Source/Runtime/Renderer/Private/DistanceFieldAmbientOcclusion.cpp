@@ -4,6 +4,9 @@
 #include "DataDrivenShaderPlatformInfo.h"
 #include "DeferredShadingRenderer.h"
 #include "PostProcess/PostProcessing.h"
+#if WITH_EDITOR
+#include "PostProcess/DeferredToonBVHDebug.h"
+#endif
 #include "PostProcess/SceneFilterRendering.h"
 #include "DistanceFieldLightingShared.h"
 #include "ScreenRendering.h"
@@ -773,6 +776,14 @@ bool ShouldPrepareGlobalDistanceField(const FSceneRenderer* Renderer)
 	{
 		return bShouldPrepareForMaterialsOrNiagara;
 	}
+
+#if WITH_EDITOR
+	if (IsToonGlobalSDFDebugRequested() && !View.bIsSceneCapture && !View.bIsReflectionCapture &&
+		View.IsPerspectiveProjection() && IsPCPlatform(Renderer->ShaderPlatform) && ShouldCompileDistanceFieldShaders(Renderer->ShaderPlatform))
+	{
+		return true;
+	}
+#endif
 
 	if (SupportsDistanceFieldAO(Renderer->FeatureLevel, Renderer->ShaderPlatform) && (bShouldPrepareForMaterialsOrNiagara || ShouldPrepareForDistanceFieldAO(Scene, ViewFamily, Renderer->AnyViewHasGIMethodSupportingDFAO())))
 	{

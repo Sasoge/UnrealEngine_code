@@ -3,6 +3,11 @@
 #include "Common.ush"
 #include "DeferredShadingCommon.ush"
 
+#if TOON_USE_GLOBAL_SDF
+#include "DistanceField/GlobalDistanceFieldShared.ush"
+#include "DistanceField/GlobalDistanceFieldUtils.ush"
+#endif
+
 Texture2D InputColor;
 Texture2D ReceiverData;
 Texture2D DecalCoverage;
@@ -16,6 +21,7 @@ int2 ProbeSize;
 uint TopRoot;
 uint ProbeMode;
 
+#if !TOON_USE_GLOBAL_SDF
 float3 SafeInv(float3 D)
 {
     return (step(0.0f, D) * 2.0f - 1.0f) / max(abs(D), 1e-12f);
@@ -28,7 +34,9 @@ bool IntersectsBox(float3 O, float3 InvD, float3 Lo, float3 Hi, float MaxT)
     return max(max(L.x,L.y),max(L.z,1.0f)) <= min(min(H.x,H.y),min(H.z,MaxT));
 }
 
-struct FBVHHit
+#endif
+
+struct FProbeHit
 {
     float T;
     uint Instance;
@@ -37,7 +45,31 @@ struct FBVHHit
     uint Visits;
 };
 
-void TraceMesh(uint Inst, float3 O, float3 D, inout FBVHHit Hit)
+#if TOON_USE_GLOBAL_SDF
+FProbeHit TraceScene(float3 O, float3 D)
+{
+    FGlobalSDFTraceInput Ray = SetupGlobalSDFTraceInput(O, D, 1.0f, 35000.0f, 1.0f, 1.0f);
+    Ray.bExpandSurfaceUsingRayTimeInsteadOfMaxDistance = false;
+    // Clipmap extents use half-voxel units. Skip the receiver voxel to limit self-intersection.
+    Ray.VoxelSizeRelativeBias = 2.0f;
+    const FGlobalSDFTraceResult Result = RayTraceGlobalDistanceField(Ray);
+    FProbeHit Hit = (FProbeHit)0;
+    Hit.T = Result.HitTime;
+    Hit.Visits = Result.TotalStepsTaken;
+    if (GlobalSDFTraceResultIsHit(Result))
+    {
+        Hit.Instance = 1;
+        Hit.Slot = Result.HitClipmapIndex;
+        if (ProbeMode == 5 || ProbeMode == 6)
+        {
+            Hit.Normal = ComputeGlobalDistanceFieldNormal(O + D * Hit.T, Hit.Slot, -D);
+            if (dot(Hit.Normal, D) > 0) Hit.Normal = -Hit.Normal;
+        }
+    }
+    return Hit;
+}
+#else
+void TraceMesh(uint Inst, float3 O, float3 D, inout FProbeHit Hit)
 {
     const float4 X=BVHInstances[4*Inst], Y=BVHInstances[4*Inst+1], Z=BVHInstances[4*Inst+2];
     const uint2 Range=asuint(BVHInstances[4*Inst+3].xy);
@@ -77,7 +109,7 @@ void TraceMesh(uint Inst, float3 O, float3 D, inout FBVHHit Hit)
                 Hit.T=T;
                 Hit.Instance=Inst+1u;
                 Hit.Slot=asuint(A.w);
-                if (ProbeMode==5)
+                if (ProbeMode==5 || ProbeMode==6)
                 {
                     const float3 N=cross(E1,E2);
                     Hit.Normal=normalize(X.xyz*N.x + Y.xyz*N.y + Z.xyz*N.z);
@@ -88,9 +120,9 @@ void TraceMesh(uint Inst, float3 O, float3 D, inout FBVHHit Hit)
     }
 }
 
-FBVHHit TraceScene(float3 O, float3 D)
+FProbeHit TraceScene(float3 O, float3 D)
 {
-    FBVHHit Hit=(FBVHHit)0;
+    FProbeHit Hit=(FProbeHit)0;
     Hit.T=35000.0f;
     const float3 Inv=SafeInv(D);
     uint I=TopRoot;
@@ -110,6 +142,15 @@ FBVHHit TraceScene(float3 O, float3 D)
     }
     return Hit;
 }
+#endif
+
+// Identical fixed diagnostic palette for both query methods. No material or scene lighting.
+float3 ShowNormalBands(float3 Normal)
+{
+    float Light = dot(Normal, normalize(float3(-0.77f, -0.29f, 0.56f)));
+    return Light > 0.40f ? float3(1.30f, 0.69f, 0.52f) :
+        (Light > 0.05f ? float3(0.16f, 0.26f, 0.46f) : float3(0.029f, 0.048f, 0.155f));
+}
 
 [numthreads(8,8,1)]
 void MainCS(uint2 Local : SV_DispatchThreadID)
@@ -121,7 +162,7 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
     const float Tag=ReceiverData.Load(int3(Pixel,0)).a;
     const float Decal=DecalCoverage.SampleLevel(GlobalPointClampedSampler,UV,0).r;
     const float4 Source=InputColor.Load(int3(Pixel,0));
-    float4 Result=ProbeMode==6 ? 0 : Source;
+    float4 Result=ProbeMode==7 ? 0 : Source;
     [branch] if (Tag < -0.5f || Decal>0.5f)
     {
         const float DeviceZ=SceneTexturesStruct.SceneDepthTexture.Load(int3(Pixel,0)).r;
@@ -134,20 +175,27 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
                 const float3 N=normalize(Surface.WorldNormal);
                 const float3 Offset=SvPositionToTranslatedWorld(float4(SV,DeviceZ,1))-View.TranslatedWorldCameraOrigin;
                 const float3 D=reflect(normalize(Offset),N);
+                #if TOON_USE_GLOBAL_SDF
+                const float3 Origin=View.TranslatedWorldCameraOrigin+Offset+N*0.6;
+                const FProbeHit Hit=TraceScene(Origin,D);
+                const bool Overflow=false;
+                #else
                 const float3 Origin=CameraInScene+Offset+N*0.6;
-                const FBVHHit Hit=TraceScene(Origin,D);
+                const FProbeHit Hit=TraceScene(Origin,D);
                 const bool Overflow=Hit.Visits>=2048;
+                #endif
                 const bool HasHit=Hit.Instance!=0 && !Overflow;
                 const float3 Relative=Offset+N*0.6+D*Hit.T;
                 const float4 Clip=mul(float4(Relative+View.TranslatedWorldCameraOrigin,1),View.TranslatedWorldToClip);
                 const bool Outside=Clip.w<=0 || any(abs(Clip.xy)>Clip.w);
-                if (ProbeMode==6)
+                if (ProbeMode==7)
                 {
-                    // R: distance (cm), -1 miss, -2 budget; G: visits; B: outside frustum; A: local slot+1.
+                    // R: distance (cm), -1 miss, -2 BVH budget; G: visits or SDF step index sum;
+                    // B: outside frustum; A: local slot+1 or clipmap+1. A disambiguates SDF hits at t=0.
                     TraceOutput[Pixel]=float4(Overflow?-2.0f:(HasHit?Hit.T:-1.0f),Hit.Visits,HasHit&&Outside?1:0,HasHit?Hit.Slot+1u:0u);
                     return;
                 }
-                Color=float3(0.013,0.028,0.055);
+                Color=ProbeMode==6 ? float3(0.025,0.49,0.53) : float3(0.013,0.028,0.055);
                 if (HasHit)
                 {
                     if (ProbeMode==2)
@@ -158,6 +206,7 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
                     }
                     else if (ProbeMode==3) Color=(1.0f/(1.0f+Hit.T/1500.0f)).xxx;
                     else if (ProbeMode==4) Color=Outside?float3(1.0,0.32,0.035):float3(0.02,0.6,0.95);
+                    else if (ProbeMode==6) Color=ShowNormalBands(Hit.Normal);
                     else Color=0.5f+0.49f*Hit.Normal;
                 }
                 if (Overflow) Color=float3(1,0,1);
