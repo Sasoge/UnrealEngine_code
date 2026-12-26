@@ -11,9 +11,11 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "RenderGraphUtils.h"
+#include "RenderUtils.h"
 #include "ScenePrivate.h"
 #include "SceneTextureParameters.h"
 #include "TextureResource.h"
+#include "VirtualShadowMaps/VirtualShadowMapArray.h"
 
 namespace ToonBVHDebug
 {
@@ -26,7 +28,8 @@ static TAutoConsoleVariable<int32> SDFMode(
     TEXT("Editor global distance field probe. -1 maintain, 0 off, 1 mask, 2 clipmaps, 3 distance, 4 offscreen, 5 normals, 6 bands. ")
     TEXT("Toon.SDF.Capture: 7 base color, 8 tinted bands, 9 validity. Toon.SDF.Build: 12 candidates, 13 local slot, 14 UV color, 15 vertex-normal bands, ")
     TEXT("16 validity, 17 world vertex normals, 19 retry (cyan recovered, yellow unresolved), 21 hit roughness, 22 hit metallic, ")
-    TEXT("24 main directional diffuse with hit-space Toon palettes (unshadowed). Positive modes override r.Toon.BVH."),
+    TEXT("24 hit diffuse (unshadowed), 26 hit diffuse with main-light VSM, 27 VSM coverage (green lit, blue blocked, ")
+    TEXT("red unavailable, black back-facing, gray no surface). Positive modes override r.Toon.BVH."),
     ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> SDFRetry(
     TEXT("r.Toon.SDF.Retry"), 1,
@@ -35,7 +38,7 @@ static TAutoConsoleVariable<int32> SDFRetry(
 static TAutoConsoleVariable<int32> ColorDump(TEXT("r.Toon.SDF.ColorDump"), 0,
     TEXT("New positive id reads back linear RGB and validity in modes 7-9 or 12-16, signed world normals and validity in mode 17, ")
     TEXT("coarse cm, local cm, retry steps and validity in mode 19, roughness, metallic, class ID and validity in modes 21-22, ")
-    TEXT("or scene-linear diffuse and validity in mode 24, to Saved/ToonSDF."), ECVF_RenderThreadSafe);
+    TEXT("scene-linear diffuse and validity in 24/26, or facing, VSM validity, visibility and hit status in 27, to Saved/ToonSDF."), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> SDFDump(
     TEXT("r.Toon.SDF.Dump"), 0,
     TEXT("New positive id reads back distance, step index sum, offscreen flag, clipmap+1 in Saved/ToonSDF. Set r.Toon.BVH.Dump in the same frame for a paired capture."),
@@ -74,9 +77,11 @@ public:
 static TGlobalResource<FStorage> Storage;
 static TGlobalResource<FStorage> SharedMeshes;
 static bool ShowsMaterialProperties(int32 ModeValue) { return ModeValue == 21 || ModeValue == 22; }
+static bool WantsHitVSM(int32 ModeValue) { return ModeValue == 26 || ModeValue == 27; }
 static bool UsesMeshCache(int32 ModeValue)
 {
-    return (ModeValue >= 12 && ModeValue <= 17) || ModeValue == 19 || ShowsMaterialProperties(ModeValue) || ModeValue == 24;
+    return (ModeValue >= 12 && ModeValue <= 17) || ModeValue == 19 || ShowsMaterialProperties(ModeValue)
+        || ModeValue == 24 || WantsHitVSM(ModeValue);
 }
 
 class FSurface : public FRenderResource
@@ -105,7 +110,8 @@ class FTraceCS : public FGlobalShader
     class FUseMesh : SHADER_PERMUTATION_BOOL("TOON_USE_MESH_CACHE");
     class FRetry : SHADER_PERMUTATION_BOOL("TOON_SDF_RETRY");
     class FShadeHits : SHADER_PERMUTATION_BOOL("TOON_SHADE_HITS");
-    using FPermutationDomain = TShaderPermutationDomain<FUseGlobalSDF, FUseSurface, FUseMesh, FRetry, FShadeHits>;
+    class FHitVSM : SHADER_PERMUTATION_BOOL("TOON_HIT_VSM");
+    using FPermutationDomain = TShaderPermutationDomain<FUseGlobalSDF, FUseSurface, FUseMesh, FRetry, FShadeHits, FHitVSM>;
     BEGIN_SHADER_PARAMETER_STRUCT(FParameters,)
         SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
         SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneUniformParameters, Scene)
@@ -118,6 +124,8 @@ class FTraceCS : public FGlobalShader
         SHADER_PARAMETER(uint32, HitBoxCount)
         SHADER_PARAMETER(FVector3f, HitLightDirection)
         SHADER_PARAMETER(FVector3f, HitLightColor)
+        SHADER_PARAMETER(int32, HitSunVSM)
+        SHADER_PARAMETER_STRUCT_INCLUDE(FVirtualShadowMapSamplingParameters, HitShadowMaps)
         SHADER_PARAMETER(uint32, BindingMask)
         SHADER_PARAMETER_STRUCT_INCLUDE(FGlobalDistanceFieldParameters2, GlobalDistanceFieldParameters)
         SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneTextureUniformParameters, SceneTextures)
@@ -145,10 +153,20 @@ class FTraceCS : public FGlobalShader
         return IsFeatureLevelSupported(P.Platform, ERHIFeatureLevel::SM5) && IsPCPlatform(P.Platform) &&
             (!Permutation.Get<FRetry>() || Permutation.Get<FUseMesh>()) &&
             (!Permutation.Get<FShadeHits>() || Permutation.Get<FUseMesh>()) &&
+            (!Permutation.Get<FHitVSM>() || (Permutation.Get<FShadeHits>() && DoesPlatformSupportVirtualShadowMaps(P.Platform))) &&
             (!Permutation.Get<FUseMesh>() || (Permutation.Get<FUseGlobalSDF>() && !Permutation.Get<FUseSurface>() &&
                 UseGPUScene(P.Platform, GetMaxSupportedFeatureLevel(P.Platform)))) &&
             (!Permutation.Get<FUseSurface>() || Permutation.Get<FUseGlobalSDF>()) &&
             (!Permutation.Get<FUseGlobalSDF>() || ShouldCompileDistanceFieldShaders(P.Platform));
+    }
+    static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& P, FShaderCompilerEnvironment& Env)
+    {
+        FGlobalShader::ModifyCompilationEnvironment(P, Env);
+        if (FPermutationDomain(P.PermutationId).Get<FHitVSM>())
+        {
+            Env.SetDefine(TEXT("VIRTUAL_SHADOW_MAP"), 1);
+            FVirtualShadowMapArray::SetShaderDefines(Env);
+        }
     }
 };
 IMPLEMENT_GLOBAL_SHADER(FTraceCS, "/Engine/Private/DeferredToonBVH.usf", "MainCS", SF_Compute);
@@ -208,6 +226,7 @@ static void FillHitStyle(const FDeferredToonVolumeSceneProxy& V, FToonHitStyle& 
 static void BindHitLighting(FRDGBuilder& GraphBuilder, const FViewInfo& View, FTraceCS::FParameters& P)
 {
     const FScene* Scene = View.Family->Scene->GetRenderScene();
+    P.HitSunVSM = INDEX_NONE;
     P.HitLightDirection = P.HitLightColor = FVector3f::ZeroVector;
     for (const FLightSceneInfo* Light : Scene->DirectionalLights)
     {
@@ -216,6 +235,14 @@ static void BindHitLighting(FRDGBuilder& GraphBuilder, const FViewInfo& View, FT
             const auto Sun = GetDeferredLightParameters(View, *Light).LightParameters;
             P.HitLightDirection = Sun.Direction;
             P.HitLightColor = Sun.Color * Sun.DiffuseScale;
+            // LightGridInjection obtains this id for the current view. Never apply a
+            // different directional light's clipmap when the two selectors disagree.
+            const auto& Forward = View.ForwardLightingResources;
+            if (Forward.SelectedForwardDirectionalLightProxy == Light->Proxy &&
+                Forward.ForwardLightUniformParameters && Forward.ForwardLightUniformParameters->HasDirectionalLight)
+            {
+                P.HitSunVSM = Forward.ForwardLightUniformParameters->DirectionalLightVSM;
+            }
             break;
         }
     }
@@ -337,7 +364,8 @@ bool IsToonGlobalSDFDebugRequested()
 }
 
 static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder, const FViewInfo& View, FScreenPassTextureSlice Input,
-    TRDGUniformBufferRef<FSceneTextureUniformParameters> Textures, bool bSDF, int32 Setting, int32 Request)
+    TRDGUniformBufferRef<FSceneTextureUniformParameters> Textures, bool bSDF, int32 Setting, int32 Request,
+    const FVirtualShadowMapArray* ShadowMaps = nullptr, int32 ViewIndex = 0)
 {
     using namespace ToonBVHDebug;
     auto& S = Storage;
@@ -446,7 +474,8 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
         if (Setting == 17) { ReadMode = 18; ReadName = TEXT("Normal"); }
         else if (Setting == 19) { ReadMode = 20; ReadName = TEXT("Retry"); }
         else if (ShowsMaterialProperties(Setting)) { ReadMode = 23; ReadName = TEXT("Material"); }
-        else if (Setting == 24) { ReadMode = 25; ReadName = TEXT("Diffuse"); }
+        else if (Setting == 24 || Setting == 26) { ReadMode = 25; ReadName = TEXT("Diffuse"); }
+        else if (Setting == 27) { ReadMode = 28; ReadName = TEXT("Visibility"); }
         else { ReadMode = 11; ReadName = TEXT("Color"); }
     }
     P->ProbeMode = bRead ? ReadMode : uint32((bSurface || bMesh) ? Setting : FMath::Min(Setting, 6));
@@ -455,9 +484,18 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
     Permutation.Set<FTraceCS::FUseSurface>(bSurface);
     Permutation.Set<FTraceCS::FUseMesh>(bMesh);
     Permutation.Set<FTraceCS::FRetry>(bMesh && Setting != 12 && SDFRetry.GetValueOnRenderThread() > 0);
-    const bool bShadeHits = bMesh && Setting == 24;
+    const bool bShadeHits = bMesh && (Setting == 24 || WantsHitVSM(Setting));
     Permutation.Set<FTraceCS::FShadeHits>(bShadeHits);
     if (bShadeHits) { BindHitLighting(GraphBuilder, View, *P); }
+    const bool bSampleVSM = bShadeHits && WantsHitVSM(Setting) && P->HitSunVSM >= 0 &&
+        DoesPlatformSupportVirtualShadowMaps(View.GetShaderPlatform()) && ShadowMaps && ShadowMaps->IsEnabled() &&
+        ShadowMaps->IsAllocated() && ShadowMaps->GetUniformBuffer(ViewIndex);
+    Permutation.Set<FTraceCS::FHitVSM>(bSampleVSM);
+    if (bSampleVSM) { P->HitShadowMaps = ShadowMaps->GetSamplingParameters(GraphBuilder, ViewIndex); }
+    if (bReadColor && WantsHitVSM(Setting))
+    {
+        UE_LOG(LogTemp, Display, TEXT("ToonSDF VSM: view %d, sun map %d, sampling %d"), ViewIndex, P->HitSunVSM, int32(bSampleVSM));
+    }
     TShaderMapRef<FTraceCS> Shader(View.ShaderMap, Permutation);
     FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("Toon%s Mode%d %dx%d", bSDF ? TEXT("SDF") : TEXT("BVH"), P->ProbeMode, Rect.Width(), Rect.Height()),
                                  Shader, P, FComputeShaderUtils::GetGroupCount(Rect.Size(), FIntPoint(8, 8)));
@@ -485,7 +523,7 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
 }
 
 FScreenPassTextureSlice AddToonBVHDebugPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, FScreenPassTextureSlice Input,
-                                            TRDGUniformBufferRef<FSceneTextureUniformParameters> Textures)
+    TRDGUniformBufferRef<FSceneTextureUniformParameters> Textures, const FVirtualShadowMapArray* ShadowMaps, int32 ViewIndex)
 {
     using namespace ToonBVHDebug;
     const int32 BVH = ToonBVHDebug::Mode.GetValueOnRenderThread();
@@ -512,6 +550,7 @@ FScreenPassTextureSlice AddToonBVHDebugPass(FRDGBuilder& GraphBuilder, const FVi
             if (ColorRequest <= 0 || ColorRequest == LastColorDump) { return Input; }
         }
     }
-    return DispatchToonMirrorProbe(GraphBuilder, View, Input, Textures, SDF > 0, SDF > 0 ? SDF : BVH, SDF > 0 ? SDFRequest : BVHRequest);
+    return DispatchToonMirrorProbe(GraphBuilder, View, Input, Textures, SDF > 0, SDF > 0 ? SDF : BVH,
+        SDF > 0 ? SDFRequest : BVHRequest, ShadowMaps, ViewIndex);
 }
 #endif

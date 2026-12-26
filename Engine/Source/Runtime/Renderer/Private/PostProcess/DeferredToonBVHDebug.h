@@ -3,8 +3,9 @@
 #include "ScreenPass.h"
 
 class FSceneTextureUniformParameters;
+class FVirtualShadowMapArray;
 bool IsToonGlobalSDFDebugRequested();
 bool IsToonSDFObjectGridRequested(const FSceneInterface* Scene);
 FScreenPassTextureSlice AddToonBVHDebugPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, FScreenPassTextureSlice Input,
-                                            TRDGUniformBufferRef<FSceneTextureUniformParameters> Textures);
+    TRDGUniformBufferRef<FSceneTextureUniformParameters> Textures, const FVirtualShadowMapArray* ShadowMaps, int32 ViewIndex);
 #endif

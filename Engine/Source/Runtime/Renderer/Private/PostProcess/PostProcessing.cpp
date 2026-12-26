@@ -1047,7 +1047,7 @@ void AddPostProcessingPasses(
 			SceneColorSlice = AddDeferredToonVolumePass(GraphBuilder, View, Scene, DeferredToonInputs);
 			SceneColorSlice = AddToonCloudOutlinePass(GraphBuilder, View, SceneColorSlice, Inputs.SceneTextures);
 #if WITH_EDITOR
-			SceneColorSlice = AddToonBVHDebugPass(GraphBuilder, View, SceneColorSlice, Inputs.SceneTextures);
+			SceneColorSlice = AddToonBVHDebugPass(GraphBuilder, View, SceneColorSlice, Inputs.SceneTextures, VirtualShadowMapArray, ViewIndex);
 #endif
 		}
 		SceneColor = FScreenPassTexture();

@@ -239,7 +239,7 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
     const float Tag=ReceiverData.Load(int3(Pixel,0)).a;
     const float Decal=DecalCoverage.SampleLevel(GlobalPointClampedSampler,UV,0).r;
     const float4 Source=InputColor.Load(int3(Pixel,0));
-    float4 Result=(ProbeMode==10 || ProbeMode==11 || ProbeMode==18 || ProbeMode==20 || ProbeMode==23 || ProbeMode==25) ? 0 : Source;
+    float4 Result=(ProbeMode==10 || ProbeMode==11 || ProbeMode==18 || ProbeMode==20 || ProbeMode==23 || ProbeMode==25 || ProbeMode==28) ? 0 : Source;
     [branch] if (Tag < -0.5f || Decal>0.5f)
     {
         const float DeviceZ=SceneTexturesStruct.SceneDepthTexture.Load(int3(Pixel,0)).r;
@@ -283,15 +283,25 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
 #if TOON_USE_MESH_CACHE
                 FToonHitMaterial HitMaterial = (FToonHitMaterial)0;
                 float3 MeshNormal = 0;
+                float3 GeometricNormal = 0;
                 float Status = -1;
                 uint RetrySteps = 0;
                 float LocalT = -1;
-                if (HasHit) Status = QueryToonSurface(Origin, D, Hit, HitMaterial, MeshNormal, LocalT, RetrySteps);
+                if (HasHit) Status = QueryToonSurface(Origin, D, Hit, HitMaterial, MeshNormal, GeometricNormal, LocalT, RetrySteps);
 #if TOON_SHADE_HITS
                 // LocalT includes the retry start. The coarse SDF intersection can be
                 // in another volume. Keep native scene color where the cache is missing.
+                float3 HitPosition = Origin + D * LocalT;
+                float3 Visibility = 0;
+                [branch] if (Status > 0) Visibility = ToonHitVisibility(HitPosition, MeshNormal, GeometricNormal);
+                if (ProbeMode == 27 || ProbeMode == 28)
+                {
+                    TraceOutput[Pixel] = ProbeMode == 28 ? float4(Visibility, Status)
+                        : float4(PreviewToonHitVisibility(Visibility, Status) * View.PreExposure, Source.a);
+                    return;
+                }
                 float3 Diffuse = 0;
-                [branch] if (Status > 0) Diffuse = ShadeToonHit(Origin + D * LocalT, MeshNormal, HitMaterial);
+                [branch] if (Status > 0) Diffuse = ShadeToonHit(HitPosition, MeshNormal, HitMaterial, Visibility.z);
                 TraceOutput[Pixel] = ProbeMode == 25 ? float4(Diffuse, Status) :
                     (Status > 0 ? float4(Diffuse * View.PreExposure, Source.a) : Source);
                 return;

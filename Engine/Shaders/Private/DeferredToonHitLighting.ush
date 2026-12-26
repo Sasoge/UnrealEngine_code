@@ -1,6 +1,10 @@
 #pragma once
 
 #include "DeferredToonDiffuseGrade.ush"
+#if TOON_HIT_VSM
+#include "VirtualShadowMaps/VirtualShadowMapProjectionCommon.ush"
+int HitSunVSM;
+#endif
 
 // See BindHitLighting in DeferredToonBVHDebug.cpp. Box axes operate directly on
 // translated-world hits, including hits behind the camera and retry hits.
@@ -41,7 +45,7 @@ float3 GradeToonHit(uint Style, FToonHitMaterial Hit, float3 Reference, float3 N
     float4 Settings = HitStyles[Style].Settings;
     uint ClassId = Hit.ClassId < 7u ? Hit.ClassId : 0u;
     if (ClassId == 0 && Settings.w > 0 && Hit.Metallic >= 0.5f) ClassId = 4u;
-    // Same white Lambert reference as the main view, without cast visibility.
+    // Same white Lambert reference as the main view, including visibility.
     // For one directional light the normalized light mix has exactly its hue.
     float Response = Luminance(Reference);
     uint Band = 0;
@@ -60,9 +64,45 @@ float3 GradeToonHit(uint Style, FToonHitMaterial Hit, float3 Reference, float3 N
     return GradeToonDiffuseLinear(uint(Settings.x), Band > 0, Tint, Params.w, Params.y, Native, Material, Reference);
 }
 
-float3 ShadeToonHit(float3 P, float3 N, FToonHitMaterial Hit)
+// R = facing, G > 0 = valid VSM sample, B = visibility. An unavailable page leaves
+// the unshadowed result intact. Query only the main light's existing clipmap.
+float3 ToonHitVisibility(float3 P, float3 N, float3 GeometricNormal)
 {
-    float3 Reference = max(HitLightColor, 0) * (saturate(dot(N, HitLightDirection)) / PI);
+    float Facing = saturate(dot(N, HitLightDirection));
+#if TOON_HIT_VSM
+    [branch] if (Facing > 0)
+    {
+        float3 Receiver = P + GeometricNormal * VirtualShadowMapGetNormalBiasLength(P);
+        FVirtualShadowMapSampleResult Shadow = SampleVirtualShadowMapDirectional(HitSunVSM, Receiver, 0.0f, GeometricNormal);
+        if (Shadow.bValid)
+        {
+            // Readback only. A valid page may be much coarser than the requested
+            // level. Mirror the native selector, without a second depth lookup.
+            int CoarserLevels = 0;
+            [branch] if (ProbeMode == 28)
+            {
+                FVirtualShadowMapProjectionShaderData Base = GetVirtualShadowMapProjectionData(HitSunVSM);
+                int Requested = max(Base.ClipmapLevel, int(floor(CalcBiasedAbsoluteClipmapLevelForSampling(Base, Receiver))));
+                CoarserLevels = max(Shadow.ClipmapOrMipLevel - Requested, 0);
+            }
+            return float3(1, 1 + CoarserLevels, Shadow.ShadowFactor);
+        }
+    }
+#endif
+    return float3(Facing > 0 ? 1 : 0, 0, 1);
+}
+
+float3 PreviewToonHitVisibility(float3 Shadow, float Status)
+{
+    if (Status <= 0) return 0.12f.xxx;
+    if (Shadow.x == 0) return 0;
+    if (Shadow.y == 0) return float3(1, 0, 0);
+    return Shadow.z > 0 ? float3(0, 1, 0) : float3(0, 0.08, 1);
+}
+
+float3 ShadeToonHit(float3 P, float3 N, FToonHitMaterial Hit, float Visibility)
+{
+    float3 Reference = max(HitLightColor, 0) * (saturate(dot(N, HitLightDirection)) * Visibility / PI);
     float3 Native = Reference * Hit.BaseColor * (1 - Hit.Metallic);
     float3 Result = Native;
     // Ordered overlays precede the region winner. Shared boxes are a union, so

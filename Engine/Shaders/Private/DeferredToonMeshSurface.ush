@@ -185,10 +185,11 @@ float TraceToonCandidates(float3 O, float3 D, uint4 Candidates, float StartT, fl
 }
 
 float QueryToonSurface(float3 O, float3 D, FProbeHit Coarse, out FToonHitMaterial HitMaterial, out float3 MeshNormal,
-    out float LocalT, out uint RetrySteps)
+    out float3 GeometricNormal, out float LocalT, out uint RetrySteps)
 {
     HitMaterial = (FToonHitMaterial)0;
     MeshNormal = 0;
+    GeometricNormal = 0;
     LocalT = -1;
     RetrySteps = 0;
     const float Voxel = 2 * GlobalVolumeTranslatedCenterAndExtent[Coarse.Slot].w * GlobalVolumeTexelSize;
@@ -222,6 +223,12 @@ float QueryToonSurface(float3 O, float3 D, FProbeHit Coarse, out FToonHitMateria
     {
         const float3x3 NormalToWorld = transpose((float3x3)GetInstanceSceneData(HitInstanceId).WorldToLocal.M);
         MeshNormal = InterpolateToonNormal(LocalHit, Attributes.w, NormalToWorld, D);
+#if TOON_HIT_VSM
+        // Apply shadow bias along the actual triangle, not its smoothed shading normal.
+        const uint Edge = LocalHit.Triangle * 3u + 1u;
+        float3 Face = normalize(mul(cross(BVHTriangles[Edge].xyz, BVHTriangles[Edge + 1u].xyz), NormalToWorld));
+        GeometricNormal = dot(Face, D) > 0 ? -Face : Face;
+#endif
         if (ProbeMode == 17 || ProbeMode == 18) return 1;
     }
     const uint4 Material = SurfaceBindings[LocalHit.Instance - 1 + LocalHit.Slot];
