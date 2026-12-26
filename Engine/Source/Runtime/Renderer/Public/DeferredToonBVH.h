@@ -20,9 +20,9 @@ struct FToonBVHSnapshot
         FVector3f A;
         uint32 Slot;
         FVector3f E1;
-        uint32 UVIndex;
+        uint32 Normal0; // Shared surface only, octahedral SNORM16x2
         FVector3f E2;
-        uint32 Pad2;
+        uint32 Normal1;
     };
     struct FInstance
     {
@@ -39,7 +39,8 @@ struct FToonBVHSnapshot
 
     // SDF only. Mesh-local BVHs are shared. The native object grid and GPU Scene replace the TLAS.
     struct FRecord { uint32 X, Y, Z, W; };
-    TArray<FRecord> TriangleUVs; // Three packed half2s in vertex-instance order
+    // Same order as Triangles, so no separate attribute index is needed.
+    TArray<FRecord> TriangleAttributes; // UV0 half2 at each corner, then octahedral Normal2
     TArray<FRecord> Bindings; // Component hash table, then per-component material slot indices and material records
     TArray<FRecord> Colors; // Four linear RGBA8 texels
     uint32 BindingMask = 0;

@@ -1,10 +1,11 @@
 // A GDF cell supplies candidates, not a material. Test only a short segment around
 // the coarse hit in the candidates' shared mesh-local trees. Never traverse a TLAS.
 #include "SceneData.ush"
+#include "OctahedralCommon.ush"
 #include "DistanceField/GlobalDistanceFieldObjectGrid.ush"
 
 StructuredBuffer<uint4> SurfaceBindings;
-StructuredBuffer<uint4> SurfaceUVs;
+StructuredBuffer<uint4> SurfaceAttributes;
 StructuredBuffer<uint4> SurfaceColors;
 uint BindingMask;
 
@@ -25,9 +26,26 @@ float2 UnpackToonUV(uint Packed)
     return f16tof32(uint2(Packed & 65535u, Packed >> 16));
 }
 
-float3 ReadToonMaterial(uint4 Material, uint UVIndex, float2 Bary)
+float3 DecodeToonNormal(uint Packed)
 {
-    const uint3 UVs = SurfaceUVs[UVIndex].xyz;
+    const int2 XY = asint(uint2(Packed << 16, Packed)) >> 16;
+    return OctahedronToUnitVector(float2(XY) / 32767.0f);
+}
+
+float3 InterpolateToonNormal(FProbeHit Hit, uint Normal2, float3x3 NormalToWorld, float3 D)
+{
+    const uint Index = Hit.Triangle * 3;
+    const float3 A = DecodeToonNormal(asuint(BVHTriangles[Index + 1].w));
+    const float3 B = DecodeToonNormal(asuint(BVHTriangles[Index + 2].w));
+    const float3 C = DecodeToonNormal(Normal2);
+    const float2 UV = Hit.Barycentrics;
+    const float3 N = A * (1 - UV.x - UV.y) + B * UV.x + C * UV.y;
+    const float3 World = normalize(mul(dot(N,N) > 1.e-10f ? N : A, NormalToWorld));
+    return dot(World, D) > 0 ? -World : World;
+}
+
+float3 ReadToonMaterial(uint4 Material, uint3 UVs, float2 Bary)
+{
     const float2 UV = UnpackToonUV(UVs.x) * (1 - Bary.x - Bary.y) + UnpackToonUV(UVs.y) * Bary.x + UnpackToonUV(UVs.z) * Bary.y;
     const uint2 XY = min((uint2)(frac(UV) * Material.y), Material.y - 1);
     const uint PixelIndex = XY.y * Material.y + XY.x;
@@ -37,9 +55,10 @@ float3 ReadToonMaterial(uint4 Material, uint UVIndex, float2 Bary)
 
 // Positive = sampled, -1 miss (caller), -2 no candidate, -3 no binding,
 // -4 missed local segment, -5 visit cap, -6 unavailable material.
-float QueryToonSurface(float3 O, float3 D, FProbeHit Coarse, out float3 Base)
+float QueryToonSurface(float3 O, float3 D, FProbeHit Coarse, out float3 Base, out float3 MeshNormal)
 {
     Base = 0;
+    MeshNormal = 0;
     const float Voxel = 2 * GlobalVolumeTranslatedCenterAndExtent[Coarse.Slot].w * GlobalVolumeTexelSize;
     const float3 GridPosition = O + D * (Coarse.T + Coarse.Expansion);
     const float3 UV = ComputeGlobalUV(GridPosition, Coarse.Slot);
@@ -51,6 +70,7 @@ float QueryToonSurface(float3 O, float3 D, FProbeHit Coarse, out float3 Base)
     const float StartT = max(0.0f, Coarse.T - Voxel);
     const float3 Start = O + D * StartT;
     FProbeHit LocalHit = (FProbeHit)0;
+    uint HitInstanceId = 0;
     // A grazing ray can enter a thickened facade several metres before the real wall.
     // Keep the search in the same candidate set and bound its extent in world space.
     LocalHit.T = Coarse.T - StartT + min(14 * Voxel, 700.0f);
@@ -69,7 +89,10 @@ float QueryToonSurface(float3 O, float3 D, FProbeHit Coarse, out float3 Base)
         ++NumBound;
         if (ProbeMode == 12) continue;
         const float4x4 ToLocal = transpose(DFFastToTranslatedWorld(Object.WorldToLocal, PrimaryView.PreViewTranslation));
+        const float PreviousT = LocalHit.T;
         TraceMesh(Mesh.w, Start, D, Mesh.yz, ToLocal[0], ToLocal[1], ToLocal[2], LocalHit);
+        // Several instances may share the same binding. Retain only the winning ID during traversal.
+        if (LocalHit.T < PreviousT) HitInstanceId = Candidate.GPUSceneInstanceIndex;
         if (LocalHit.Visits >= 2048) return -5;
     }
     if (NumValid == 0) return -2;
@@ -80,6 +103,13 @@ float QueryToonSurface(float3 O, float3 D, FProbeHit Coarse, out float3 Base)
         return 1;
     }
     if (!LocalHit.Instance) return -4;
+    const uint4 Attributes = SurfaceAttributes[LocalHit.Triangle];
+    if (ProbeMode == 15 || ProbeMode == 17 || ProbeMode == 18)
+    {
+        const float3x3 NormalToWorld = transpose((float3x3)GetInstanceSceneData(HitInstanceId).WorldToLocal.M);
+        MeshNormal = InterpolateToonNormal(LocalHit, Attributes.w, NormalToWorld, D);
+        if (ProbeMode != 15) return 1;
+    }
     const uint4 Material = SurfaceBindings[LocalHit.Instance - 1 + LocalHit.Slot];
     if (!Material.x) return -6;
     if (ProbeMode == 13)
@@ -87,6 +117,6 @@ float QueryToonSurface(float3 O, float3 D, FProbeHit Coarse, out float3 Base)
         Base = 0.07f + 0.75f * frac(float3(0.41f,0.23f,0.67f) * Material.w + Material.z * 0.17f);
         return 1;
     }
-    Base = ReadToonMaterial(Material, LocalHit.UVIndex, LocalHit.Barycentrics);
+    Base = ReadToonMaterial(Material, Attributes.xyz, LocalHit.Barycentrics);
     return 1;
 }

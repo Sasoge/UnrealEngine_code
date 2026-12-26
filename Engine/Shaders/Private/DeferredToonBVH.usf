@@ -87,7 +87,7 @@ struct FProbeHit
     float3 Normal;
     uint Visits;
 #if TOON_USE_MESH_CACHE
-    uint UVIndex;
+    uint Triangle;
     float2 Barycentrics;
 #endif
 #if TOON_USE_SURFACE_CACHE || TOON_USE_MESH_CACHE
@@ -96,6 +96,12 @@ struct FProbeHit
 };
 
 #if TOON_USE_GLOBAL_SDF
+float3 GetToonSDFNormal(float3 O, float3 D, FProbeHit Hit)
+{
+    const float3 N = ComputeGlobalDistanceFieldNormal(O + D * Hit.T, Hit.Slot, -D);
+    return dot(N, D) > 0 ? -N : N;
+}
+
 FProbeHit TraceScene(float3 O, float3 D)
 {
     FGlobalSDFTraceInput Ray = SetupGlobalSDFTraceInput(O, D, 1.0f, 35000.0f, 1.0f, 1.0f);
@@ -113,10 +119,9 @@ FProbeHit TraceScene(float3 O, float3 D)
     {
         Hit.Instance = 1;
         Hit.Slot = Result.HitClipmapIndex;
-        if (ProbeMode == 5 || ProbeMode == 6 || ProbeMode == 15 || TOON_USE_SURFACE_CACHE)
+        if (ProbeMode == 5 || ProbeMode == 6 || TOON_USE_SURFACE_CACHE)
         {
-            Hit.Normal = ComputeGlobalDistanceFieldNormal(O + D * Hit.T, Hit.Slot, -D);
-            if (dot(Hit.Normal, D) > 0) Hit.Normal = -Hit.Normal;
+            Hit.Normal = GetToonSDFNormal(O, D, Hit);
         }
     }
     return Hit;
@@ -144,7 +149,8 @@ void TraceMesh(uint Inst, float3 O, float3 D, uint2 Range, float4 X, float4 Y, f
         if (Code==0) continue;
         [loop] for(uint K=0;K<(Code&7u);++K)
         {
-            const uint Index=((Code>>3u)+K)*3;
+            const uint Triangle=(Code>>3u)+K;
+            const uint Index=Triangle*3;
             const float4 A=BVHTriangles[Index];
             const float3 E1=BVHTriangles[Index+1].xyz, E2=BVHTriangles[Index+2].xyz;
             const float3 P=cross(LocalD,E2);
@@ -162,7 +168,7 @@ void TraceMesh(uint Inst, float3 O, float3 D, uint2 Range, float4 X, float4 Y, f
                 Hit.Instance=Inst+1u;
                 Hit.Slot=asuint(A.w);
 #if TOON_USE_MESH_CACHE
-                Hit.UVIndex=asuint(BVHTriangles[Index+1].w);
+                Hit.Triangle=Triangle;
                 Hit.Barycentrics=float2(U,V);
 #else
                 if (ProbeMode==5 || ProbeMode==6)
@@ -230,7 +236,7 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
     const float Tag=ReceiverData.Load(int3(Pixel,0)).a;
     const float Decal=DecalCoverage.SampleLevel(GlobalPointClampedSampler,UV,0).r;
     const float4 Source=InputColor.Load(int3(Pixel,0));
-    float4 Result=(ProbeMode==10 || ProbeMode==11) ? 0 : Source;
+    float4 Result=(ProbeMode==10 || ProbeMode==11 || ProbeMode==18) ? 0 : Source;
     [branch] if (Tag < -0.5f || Decal>0.5f)
     {
         const float DeviceZ=SceneTexturesStruct.SceneDepthTexture.Load(int3(Pixel,0)).r;
@@ -272,16 +278,20 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
                     return;
                 }
 #if TOON_USE_MESH_CACHE
-                float3 Base = 0;
+                float3 Base = 0, MeshNormal = 0;
                 float Status = -1;
-                if (HasHit) Status = QueryToonSurface(Origin, D, Hit, Base);
-                if (ProbeMode == 11)
+                if (HasHit) Status = QueryToonSurface(Origin, D, Hit, Base, MeshNormal);
+                if (ProbeMode == 11 || ProbeMode == 18)
                 {
-                    TraceOutput[Pixel] = float4(Base, Status);
+                    TraceOutput[Pixel] = float4(ProbeMode == 18 ? MeshNormal : Base, Status);
                     return;
                 }
                 Color = Status > 0 ? Base : float3(0.013f, 0.028f, 0.055f);
-                if (ProbeMode == 16)
+                if (ProbeMode == 17)
+                {
+                    if (Status > 0) Color = 0.5f + 0.49f * MeshNormal;
+                }
+                else if (ProbeMode == 16)
                 {
                     if (HasHit) Color = Status > 0 ? float3(0.04,0.75,0.28) :
                         (Status == -2 ? float3(1,0.16,0.02) : (Status == -3 ? float3(0.55,0.08,1) :
@@ -289,8 +299,13 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
                 }
                 else if (ProbeMode == 15)
                 {
-                    const float3 Bands = ShowNormalBands(Hit.Normal);
-                    Color = !HasHit ? float3(0.025,0.49,0.53) : (Status > 0 ? Bands * (0.36f + 0.94f * sqrt(saturate(Base))) : Bands);
+                    // Sample the distance field gradient only when the local surface is missing.
+                    [branch] if (Status > 0)
+                        Color = ShowNormalBands(MeshNormal) * (0.36f + 0.94f * sqrt(saturate(Base)));
+                    else if (HasHit)
+                        Color = ShowNormalBands(GetToonSDFNormal(Origin, D, Hit));
+                    else
+                        Color = float3(0.025,0.49,0.53);
                 }
 #elif TOON_USE_SURFACE_CACHE
                 float3 Base = 0;

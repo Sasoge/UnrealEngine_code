@@ -7,6 +7,8 @@
 #include "HAL/IConsoleManager.h"
 #include "Materials/Material.h"
 #include "MeshDescription.h"
+#include "StaticMeshAttributes.h"
+#include "StaticMeshOperations.h"
 #include "IMaterialBakingModule.h"
 #include "MaterialBakingStructures.h"
 #include "Math/Float16.h"
@@ -88,7 +90,8 @@ static int32 Split(TArrayView<FItem> Items)
     return Items.Num() / 2;
 }
 
-static int32 Emit(FData& Data, TArrayView<FItem> Items, const TArray<FData::FTriangle>* Triangles, int32 Level = 0)
+static int32 Emit(FData& Data, TArrayView<FItem> Items, const TArray<FData::FTriangle>* Triangles,
+                  const TArray<FData::FRecord>* Attributes = nullptr, int32 Level = 0)
 {
     const int32 Root = Data.Nodes.AddDefaulted();
     FBox3f Box(ForceInit);
@@ -105,6 +108,10 @@ static int32 Emit(FData& Data, TArrayView<FItem> Items, const TArray<FData::FTri
             for (const auto& I : Items)
             {
                 Data.Triangles.Add((*Triangles)[I.Index]);
+                if (Attributes)
+                {
+                    Data.TriangleAttributes.Add((*Attributes)[I.Index]);
+                }
             }
         }
         else
@@ -115,15 +122,24 @@ static int32 Emit(FData& Data, TArrayView<FItem> Items, const TArray<FData::FTri
     else
     {
         const int32 Mid = Level < 32 ? Split(Items) : Items.Num() / 2;
-        Emit(Data, Items.Left(Mid), Triangles, Level + 1);
-        Emit(Data, Items.RightChop(Mid), Triangles, Level + 1);
+        Emit(Data, Items.Left(Mid), Triangles, Attributes, Level + 1);
+        Emit(Data, Items.RightChop(Mid), Triangles, Attributes, Level + 1);
     }
     Box = Box.ExpandBy(0.01f);
     Data.Nodes[Root] = {Box.Min, Payload, Box.Max, uint32(Data.Nodes.Num())};
     return Root;
 }
 
-static int32 AddMesh(FData& Data, UStaticMesh* Mesh, const TArray<uint8>& Include, bool bStoreUV = false)
+// Matches OctahedronToUnitVector. Signed encoding preserves exact axis normals on flat walls.
+static uint32 PackNormal(const FVector3f& N)
+{
+    const FVector3f P = N / (FMath::Abs(N.X) + FMath::Abs(N.Y) + FMath::Abs(N.Z));
+    const float X = P.Z < 0 ? FMath::CopySign(1.f - FMath::Abs(P.Y), P.X) : P.X;
+    const float Y = P.Z < 0 ? FMath::CopySign(1.f - FMath::Abs(P.X), P.Y) : P.Y;
+    return uint32(uint16(FMath::RoundToInt(X * 32767.f))) | (uint32(uint16(FMath::RoundToInt(Y * 32767.f))) << 16);
+}
+
+static int32 AddMesh(FData& Data, UStaticMesh* Mesh, const TArray<uint8>& Include, bool bStoreSurface = false)
 {
     if (Mesh->IsCompiling() || Mesh->GetNumSourceModels() == 0)
     {
@@ -144,7 +160,31 @@ static int32 AddMesh(FData& Data, UStaticMesh* Mesh, const TArray<uint8>& Includ
             Model = &Mesh->GetHiResSourceModel();
         }
     }
-    const FVector3f Scale(Model->BuildSettings.BuildScale3D);
+    const FMeshBuildSettings& Settings = Model->BuildSettings;
+    const FVector3f Scale(Settings.BuildScale3D);
+    // Use per-corner normals, retaining hard edges and custom normals. Rebuild on a private
+    // copy only when required by the asset's build settings or missing source normals.
+    TUniquePtr<FMeshDescription> Rebuilt;
+    if (bStoreSurface)
+    {
+        bool bInvalidNormals = false, bInvalidTangents = false;
+        FStaticMeshOperations::HasInvalidVertexInstanceNormalsOrTangents(*Desc, bInvalidNormals, bInvalidTangents);
+        if (Settings.bRecomputeNormals || bInvalidNormals)
+        {
+            Rebuilt = MakeUnique<FMeshDescription>(*Desc);
+            if (Rebuilt->NeedsCompact())
+            {
+                FElementIDRemappings Remap;
+                Rebuilt->Compact(Remap);
+            }
+            EComputeNTBsFlags Flags = EComputeNTBsFlags::Normals | EComputeNTBsFlags::BlendOverlappingNormals;
+            if (Settings.bComputeWeightedNormals) { Flags |= EComputeNTBsFlags::WeightedNTBs; }
+            if (Settings.bRemoveDegenerates) { Flags |= EComputeNTBsFlags::IgnoreDegenerateTriangles; }
+            FStaticMeshOperations::ComputeTriangleTangentsAndNormals(*Rebuilt, Settings.bRemoveDegenerates ? THRESH_POINTS_ARE_SAME : 0.f);
+            FStaticMeshOperations::ComputeTangentsAndNormals(*Rebuilt, Flags);
+            Desc = Rebuilt.Get();
+        }
+    }
     TArray<int32> Slots;
     Slots.Init(INDEX_NONE, Desc->PolygonGroups().GetArraySize());
     const auto Names = Desc->PolygonGroupAttributes().GetAttributesRef<FName>(TEXT("ImportedMaterialSlotName"));
@@ -157,7 +197,7 @@ static int32 AddMesh(FData& Data, UStaticMesh* Mesh, const TArray<uint8>& Includ
             Slot = Group.GetValue();
         }
         // Match FStaticMeshBuilder's LOD0 section overrides, including remapped imported slots.
-        if (bStoreUV && Mesh->GetSectionInfoMap().IsValidSection(0, SectionIndex))
+        if (bStoreSurface && Mesh->GetSectionInfoMap().IsValidSection(0, SectionIndex))
         {
             const int32 ActualSlot = Mesh->GetSectionInfoMap().Get(0, SectionIndex).MaterialIndex;
             Slot = ActualSlot;
@@ -170,7 +210,11 @@ static int32 AddMesh(FData& Data, UStaticMesh* Mesh, const TArray<uint8>& Includ
     }
     TArray<FItem> Items;
     TArray<FData::FTriangle> Tris;
-    const auto UVs = Desc->VertexInstanceAttributes().GetAttributesRef<FVector2f>(TEXT("TextureCoordinate"));
+    TArray<FData::FRecord> Attributes;
+    const FStaticMeshConstAttributes Source(*Desc);
+    const auto UVs = Source.GetVertexInstanceUVs();
+    const auto Normals = Source.GetVertexInstanceNormals();
+    const FVector3f InvScale = FTransform3f::GetSafeScaleReciprocal(Scale);
     auto PackUV = [&UVs](FVertexInstanceID Vertex)
     {
         const FVector2f UV = UVs.IsValid() && UVs.GetNumChannels() ? UVs.Get(Vertex, 0) : FVector2f::ZeroVector;
@@ -186,22 +230,36 @@ static int32 AddMesh(FData& Data, UStaticMesh* Mesh, const TArray<uint8>& Includ
         const auto V = Desc->GetTriangleVertices(Id);
         const FVector3f A = Desc->GetVertexPosition(V[0]) * Scale, B = Desc->GetVertexPosition(V[1]) * Scale,
                         C = Desc->GetVertexPosition(V[2]) * Scale;
-        if (FVector3f::CrossProduct(B - A, C - A).SizeSquared() < 1.e-12f)
+        const FVector3f Face = FVector3f::CrossProduct(B - A, C - A);
+        if (Face.SizeSquared() < 1.e-12f || Face.ContainsNaN())
         {
             continue;
         }
         FBox3f Box(A, A);
         Box += B;
         Box += C;
-        uint32 UVIndex = 0;
-        if (bStoreUV)
+        FData::FTriangle Triangle{A, uint32(Slot), B - A, 0, C - A, 0};
+        if (bStoreSurface)
         {
             const auto VI = Desc->GetTriangleVertexInstances(Id);
-            UVIndex = Data.TriangleUVs.Add(FData::FRecord{PackUV(VI[0]), PackUV(VI[1]), PackUV(VI[2]), 0});
+            FVector3f N[3];
+            for (int32 K = 0; K < 3; ++K)
+            {
+                N[K] = Normals[VI[K]] * InvScale;
+                if (N[K].ContainsNaN() || N[K].IsNearlyZero())
+                {
+                    // Fall back as a group to avoid mixing opposite winding conventions.
+                    N[0] = N[1] = N[2] = Face;
+                    break;
+                }
+            }
+            Triangle.Normal0 = PackNormal(N[0]);
+            Triangle.Normal1 = PackNormal(N[1]);
+            Attributes.Add(FData::FRecord{PackUV(VI[0]), PackUV(VI[1]), PackUV(VI[2]), PackNormal(N[2])});
         }
-        Items.Add(FItem{Box, Tris.Add(FData::FTriangle{A, uint32(Slot), B - A, UVIndex, C - A, 0})});
+        Items.Add(FItem{Box, Tris.Add(Triangle)});
     }
-    return Items.IsEmpty() ? INDEX_NONE : Emit(Data, Items, &Tris);
+    return Items.IsEmpty() ? INDEX_NONE : Emit(Data, Items, &Tris, bStoreSurface ? &Attributes : nullptr);
 }
 
 static TWeakObjectPtr<UWorld> Owner;
@@ -307,7 +365,7 @@ struct FSurfaceBuilder
         }
         UE_LOG(LogTemp, Display, TEXT("ToonSDF surfaces: %d/%d materials, %d components, %d slots, %d px, %.2f MiB attributes"),
             Baked, Count, Components.Num(), SlotMaterials.Num(), Side,
-            (Data.TriangleUVs.Num() + Data.Bindings.Num() + Data.Colors.Num()) * sizeof(FRecord) / 1048576.0);
+            (Data.TriangleAttributes.Num() + Data.Bindings.Num() + Data.Colors.Num()) * sizeof(FRecord) / 1048576.0);
         return Baked > 0;
     }
 };
@@ -470,7 +528,7 @@ static void BuildSnapshot(const TArray<FString>& Args, UWorld* World, bool bSurf
 static void Build(const TArray<FString>& Args, UWorld* World) { BuildSnapshot(Args, World, false); }
 static void BuildSurfaces(const TArray<FString>& Args, UWorld* World) { BuildSnapshot(Args, World, true); }
 static FAutoConsoleCommandWithWorldAndArgs BuildSurfaceCommand(
-    TEXT("Toon.SDF.Build"), TEXT("Bake shared static mesh UV0 surfaces for SDF modes 12-16. [64|128|256|clear]"),
+    TEXT("Toon.SDF.Build"), TEXT("Bake shared static mesh UV0 and normals for SDF modes 12-17. [64|128|256|clear]"),
     FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&BuildSurfaces), ECVF_Cheat);
 static FAutoConsoleCommandWithWorldAndArgs BuildCommand(
     TEXT("Toon.BVH.Build"),

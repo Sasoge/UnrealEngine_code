@@ -22,10 +22,10 @@ static TAutoConsoleVariable<int32> Mode(
 static TAutoConsoleVariable<int32> SDFMode(
     TEXT("r.Toon.SDF"), 0,
     TEXT("Editor global distance field probe. -1 maintain, 0 off, 1 mask, 2 clipmaps, 3 distance, 4 offscreen, 5 normals, 6 bands. ")
-    TEXT("Toon.SDF.Capture: 7 base color, 8 tinted bands, 9 validity. Toon.SDF.Build: 12 candidates, 13 local slot, 14 UV color, 15 tinted bands, 16 validity. Positive modes override r.Toon.BVH."),
+    TEXT("Toon.SDF.Capture: 7 base color, 8 tinted bands, 9 validity. Toon.SDF.Build: 12 candidates, 13 local slot, 14 UV color, 15 vertex-normal bands, 16 validity, 17 world vertex normals. Positive modes override r.Toon.BVH."),
     ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> ColorDump(TEXT("r.Toon.SDF.ColorDump"), 0,
-    TEXT("New positive id reads back linear RGB and validity in modes 7-9 or 12-16 to Saved/ToonSDF."), ECVF_RenderThreadSafe);
+    TEXT("New positive id reads back linear RGB and validity in modes 7-9 or 12-16, or signed world normals and validity in mode 17, to Saved/ToonSDF."), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> SDFDump(
     TEXT("r.Toon.SDF.Dump"), 0,
     TEXT("New positive id reads back distance, step index sum, offscreen flag, clipmap+1 in Saved/ToonSDF. Set r.Toon.BVH.Dump in the same frame for a paired capture."),
@@ -43,7 +43,7 @@ public:
     FSceneInterface* Owner = nullptr;
     TUniquePtr<FToonBVHSnapshot> Pending;
     TRefCountPtr<FRDGPooledBuffer> Nodes, Triangles, Instances;
-    TRefCountPtr<FRDGPooledBuffer> UVs, Bindings, Colors;
+    TRefCountPtr<FRDGPooledBuffer> Attributes, Bindings, Colors;
     FVector Anchor = FVector::ZeroVector;
     uint32 Root = 0;
     int32 LastDump = 0;
@@ -54,7 +54,7 @@ public:
         Nodes.SafeRelease();
         Triangles.SafeRelease();
         Instances.SafeRelease();
-        UVs.SafeRelease();
+        Attributes.SafeRelease();
         Bindings.SafeRelease();
         Colors.SafeRelease();
         LastDump = 0;
@@ -63,7 +63,7 @@ public:
 };
 static TGlobalResource<FStorage> Storage;
 static TGlobalResource<FStorage> SharedMeshes;
-static bool UsesMeshCache(int32 ModeValue) { return ModeValue >= 12 && ModeValue <= 16; }
+static bool UsesMeshCache(int32 ModeValue) { return ModeValue >= 12 && ModeValue <= 17; }
 
 class FSurface : public FRenderResource
 {
@@ -95,7 +95,7 @@ class FTraceCS : public FGlobalShader
         SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneUniformParameters, Scene)
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint4>, GlobalDistanceFieldPageObjectGridBuffer)
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint4>, SurfaceBindings)
-        SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint4>, SurfaceUVs)
+        SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint4>, SurfaceAttributes)
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint4>, SurfaceColors)
         SHADER_PARAMETER(uint32, BindingMask)
         SHADER_PARAMETER_STRUCT_INCLUDE(FGlobalDistanceFieldParameters2, GlobalDistanceFieldParameters)
@@ -162,7 +162,7 @@ void SetToonSDFSurfaces(FSceneInterface* Scene, TUniquePtr<FToonBVHSnapshot> Dat
         auto& S = ToonBVHDebug::SharedMeshes;
         S.Clear();
         if (Scene && Data && !Data->Triangles.IsEmpty() && !Data->Nodes.IsEmpty() &&
-            Data->TriangleUVs.Num() == Data->Triangles.Num() && !Data->Bindings.IsEmpty() && !Data->Colors.IsEmpty())
+            Data->TriangleAttributes.Num() == Data->Triangles.Num() && !Data->Bindings.IsEmpty() && !Data->Colors.IsEmpty())
         {
             S.Owner = Scene;
             S.Pending = MoveTemp(Data);
@@ -263,7 +263,7 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
                 Upload(GraphBuilder, Mesh.Nodes, TEXT("ToonSDF.Nodes"), Mesh.Pending->Nodes);
                 Upload(GraphBuilder, Mesh.Triangles, TEXT("ToonSDF.Triangles"), Mesh.Pending->Triangles);
                 Upload(GraphBuilder, Mesh.Bindings, TEXT("ToonSDF.Bindings"), Mesh.Pending->Bindings);
-                Upload(GraphBuilder, Mesh.UVs, TEXT("ToonSDF.UVs"), Mesh.Pending->TriangleUVs);
+                Upload(GraphBuilder, Mesh.Attributes, TEXT("ToonSDF.Attributes"), Mesh.Pending->TriangleAttributes);
                 Upload(GraphBuilder, Mesh.Colors, TEXT("ToonSDF.Colors"), Mesh.Pending->Colors);
                 Mesh.Root = Mesh.Pending->BindingMask;
                 Mesh.Pending.Reset();
@@ -274,7 +274,7 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
             P->BVHNodes = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(Mesh.Nodes));
             P->BVHTriangles = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(Mesh.Triangles));
             P->SurfaceBindings = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(Mesh.Bindings));
-            P->SurfaceUVs = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(Mesh.UVs));
+            P->SurfaceAttributes = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(Mesh.Attributes));
             P->SurfaceColors = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(Mesh.Colors));
             P->BindingMask = Mesh.Root;
         }
@@ -304,7 +304,9 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
     P->TraceOutput = GraphBuilder.CreateUAV(Output);
     P->ProbeMin = Rect.Min;
     P->ProbeSize = Rect.Size();
-    P->ProbeMode = bRead ? (bReadColor ? 11u : 10u) : uint32((bSurface || bMesh) ? Setting : FMath::Min(Setting, 6));
+    const bool bReadNormal = bReadColor && Setting == 17;
+    const uint32 ReadMode = bReadNormal ? 18u : (bReadColor ? 11u : 10u);
+    P->ProbeMode = bRead ? ReadMode : uint32((bSurface || bMesh) ? Setting : FMath::Min(Setting, 6));
     FTraceCS::FPermutationDomain Permutation;
     Permutation.Set<FTraceCS::FUseGlobalSDF>(bSDF);
     Permutation.Set<FTraceCS::FUseSurface>(bSurface);
@@ -318,12 +320,12 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
     }
     LastRequest = Request;
     AddReadbackTexturePass(
-        GraphBuilder, RDG_EVENT_NAME("ToonMirror.Readback"), Output, [Output, Rect, Request, bSDF, bReadColor](FRHICommandListImmediate& RHICmdList) {
+        GraphBuilder, RDG_EVENT_NAME("ToonMirror.Readback"), Output, [Output, Rect, Request, bSDF, bReadColor, bReadNormal](FRHICommandListImmediate& RHICmdList) {
             TArray<FFloat16Color> Pixels;
             RHICmdList.ReadSurfaceFloatData(Output->GetRHI(), Rect, Pixels, CubeFace_PosX, 0, 0);
             const FString File = FPaths::ProjectSavedDir() /
                                  FString::Printf(TEXT("Toon%s/%s_%d_%dx%d.rgba16f"), bSDF ? TEXT("SDF") : TEXT("BVH"),
-                                    bReadColor ? TEXT("Color") : TEXT("Hit"), Request, Rect.Width(), Rect.Height());
+                                    bReadNormal ? TEXT("Normal") : (bReadColor ? TEXT("Color") : TEXT("Hit")), Request, Rect.Width(), Rect.Height());
             if (Pixels.Num() != Rect.Width() * Rect.Height() ||
                 !FFileHelper::SaveArrayToFile(
                     TArrayView<const uint8>(reinterpret_cast<const uint8*>(Pixels.GetData()), Pixels.Num() * sizeof(FFloat16Color)),
