@@ -3,9 +3,11 @@
 #if WITH_EDITOR
 #include "DeferredToonBVH.h"
 #include "DataDrivenShaderPlatformInfo.h"
+#include "DeferredToonVolumeSceneProxy.h"
 #include "GlobalShader.h"
 #include "GlobalDistanceFieldParameters.h"
 #include "GlobalRenderResources.h"
+#include "LightRendering.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "RenderGraphUtils.h"
@@ -23,7 +25,8 @@ static TAutoConsoleVariable<int32> SDFMode(
     TEXT("r.Toon.SDF"), 0,
     TEXT("Editor global distance field probe. -1 maintain, 0 off, 1 mask, 2 clipmaps, 3 distance, 4 offscreen, 5 normals, 6 bands. ")
     TEXT("Toon.SDF.Capture: 7 base color, 8 tinted bands, 9 validity. Toon.SDF.Build: 12 candidates, 13 local slot, 14 UV color, 15 vertex-normal bands, ")
-    TEXT("16 validity, 17 world vertex normals, 19 retry (cyan recovered, yellow unresolved), 21 hit roughness, 22 hit metallic. Positive modes override r.Toon.BVH."),
+    TEXT("16 validity, 17 world vertex normals, 19 retry (cyan recovered, yellow unresolved), 21 hit roughness, 22 hit metallic, ")
+    TEXT("24 main directional diffuse with hit-space Toon palettes (unshadowed). Positive modes override r.Toon.BVH."),
     ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> SDFRetry(
     TEXT("r.Toon.SDF.Retry"), 1,
@@ -31,7 +34,8 @@ static TAutoConsoleVariable<int32> SDFRetry(
     ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> ColorDump(TEXT("r.Toon.SDF.ColorDump"), 0,
     TEXT("New positive id reads back linear RGB and validity in modes 7-9 or 12-16, signed world normals and validity in mode 17, ")
-    TEXT("coarse cm, local cm, retry steps and validity in mode 19, or roughness, metallic, class ID and validity in modes 21-22, to Saved/ToonSDF."), ECVF_RenderThreadSafe);
+    TEXT("coarse cm, local cm, retry steps and validity in mode 19, roughness, metallic, class ID and validity in modes 21-22, ")
+    TEXT("or scene-linear diffuse and validity in mode 24, to Saved/ToonSDF."), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> SDFDump(
     TEXT("r.Toon.SDF.Dump"), 0,
     TEXT("New positive id reads back distance, step index sum, offscreen flag, clipmap+1 in Saved/ToonSDF. Set r.Toon.BVH.Dump in the same frame for a paired capture."),
@@ -72,7 +76,7 @@ static TGlobalResource<FStorage> SharedMeshes;
 static bool ShowsMaterialProperties(int32 ModeValue) { return ModeValue == 21 || ModeValue == 22; }
 static bool UsesMeshCache(int32 ModeValue)
 {
-    return (ModeValue >= 12 && ModeValue <= 17) || ModeValue == 19 || ShowsMaterialProperties(ModeValue);
+    return (ModeValue >= 12 && ModeValue <= 17) || ModeValue == 19 || ShowsMaterialProperties(ModeValue) || ModeValue == 24;
 }
 
 class FSurface : public FRenderResource
@@ -100,7 +104,8 @@ class FTraceCS : public FGlobalShader
     class FUseSurface : SHADER_PERMUTATION_BOOL("TOON_USE_SURFACE_CACHE");
     class FUseMesh : SHADER_PERMUTATION_BOOL("TOON_USE_MESH_CACHE");
     class FRetry : SHADER_PERMUTATION_BOOL("TOON_SDF_RETRY");
-    using FPermutationDomain = TShaderPermutationDomain<FUseGlobalSDF, FUseSurface, FUseMesh, FRetry>;
+    class FShadeHits : SHADER_PERMUTATION_BOOL("TOON_SHADE_HITS");
+    using FPermutationDomain = TShaderPermutationDomain<FUseGlobalSDF, FUseSurface, FUseMesh, FRetry, FShadeHits>;
     BEGIN_SHADER_PARAMETER_STRUCT(FParameters,)
         SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
         SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneUniformParameters, Scene)
@@ -108,6 +113,11 @@ class FTraceCS : public FGlobalShader
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint4>, SurfaceBindings)
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint4>, SurfaceAttributes)
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint4>, SurfaceColors)
+        SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<FToonHitBox>, HitBoxes)
+        SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<FToonHitStyle>, HitStyles)
+        SHADER_PARAMETER(uint32, HitBoxCount)
+        SHADER_PARAMETER(FVector3f, HitLightDirection)
+        SHADER_PARAMETER(FVector3f, HitLightColor)
         SHADER_PARAMETER(uint32, BindingMask)
         SHADER_PARAMETER_STRUCT_INCLUDE(FGlobalDistanceFieldParameters2, GlobalDistanceFieldParameters)
         SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneTextureUniformParameters, SceneTextures)
@@ -134,6 +144,7 @@ class FTraceCS : public FGlobalShader
         const FPermutationDomain Permutation(P.PermutationId);
         return IsFeatureLevelSupported(P.Platform, ERHIFeatureLevel::SM5) && IsPCPlatform(P.Platform) &&
             (!Permutation.Get<FRetry>() || Permutation.Get<FUseMesh>()) &&
+            (!Permutation.Get<FShadeHits>() || Permutation.Get<FUseMesh>()) &&
             (!Permutation.Get<FUseMesh>() || (Permutation.Get<FUseGlobalSDF>() && !Permutation.Get<FUseSurface>() &&
                 UseGPUScene(P.Platform, GetMaxSupportedFeatureLevel(P.Platform)))) &&
             (!Permutation.Get<FUseSurface>() || Permutation.Get<FUseGlobalSDF>()) &&
@@ -141,6 +152,118 @@ class FTraceCS : public FGlobalShader
     }
 };
 IMPLEMENT_GLOBAL_SHADER(FTraceCS, "/Engine/Private/DeferredToonBVH.usf", "MainCS", SF_Compute);
+
+// Mirrors DeferredToonHitLighting.ush. Only the shaded permutation uploads these
+// small view-local tables. No lighting is baked into the shared material cache.
+struct FToonHitBox
+{
+    FVector4f Axes[3];
+    FVector4f Settings; // style index, region flag, edge falloff, blend weight
+    FVector4f Curve[4];
+};
+struct FToonHitStyle
+{
+    FVector4f Settings; // output mode, band count, shadow threshold, infer metals
+    FVector4f Weights[7];
+    FVector4f Bands[8];
+    FVector4f Palette[56];
+};
+static_assert(sizeof(FToonHitBox) == 8 * 16 && sizeof(FToonHitStyle) == 72 * 16);
+
+static void FillHitStyle(const FDeferredToonVolumeSceneProxy& V, FToonHitStyle& Style)
+{
+    static_assert(V.MaterialClassCount == 7 && V.MaxLightBands == 8);
+    const bool bClasses = V.MaterialWeights[0].Z > 0;
+    // Represent the binary fallback as two ordinary intervals. The first interval
+    // is always dark for zero response, even with a zero effective threshold.
+    Style.Settings = FVector4f(V.OutputMode, V.LightBandCount ? V.LightBandCount : 2u,
+        V.ToonShadowThreshold, bClasses ? V.MaterialWeights[0].W : 0.f);
+    if (V.LightBandCount)
+    {
+        for (uint32 I = 0; I < V.LightBandCount; ++I) { Style.Bands[I] = V.LightBandParams[I]; }
+    }
+    else
+    {
+        Style.Bands[0] = FVector4f(0, 0, 0, V.ShadowColorReplaceWeight);
+        Style.Bands[1] = FVector4f(V.EffectiveLightThreshold, 1, 0, V.LitColorReplaceWeight);
+    }
+    for (int32 Id = 0; Id < V.MaterialClassCount; ++Id)
+    {
+        const int32 Row = bClasses ? Id : 0;
+        Style.Weights[Id] = bClasses ? V.MaterialWeights[Row] : FVector4f(V.BaseColorWeight, V.BaseColorWeight, 0, 0);
+        FVector4f* Palette = &Style.Palette[Id * V.MaxLightBands];
+        if (V.LightBandCount)
+        {
+            for (uint32 I = 0; I < V.LightBandCount; ++I) { Palette[I] = V.LightBandColors[Row * V.MaxLightBands + I]; }
+        }
+        else
+        {
+            const FVector4f Tint = V.MaterialTints[Row];
+            Palette[0] = FMath::Lerp(FVector4f(V.ToonDarkColor), Tint, bClasses ? Tint.W : 0.f);
+            Palette[1] = FVector4f(V.ToonLitColor);
+        }
+    }
+}
+
+static void BindHitLighting(FRDGBuilder& GraphBuilder, const FViewInfo& View, FTraceCS::FParameters& P)
+{
+    const FScene* Scene = View.Family->Scene->GetRenderScene();
+    P.HitLightDirection = P.HitLightColor = FVector3f::ZeroVector;
+    for (const FLightSceneInfo* Light : Scene->DirectionalLights)
+    {
+        if (Light->Id == Scene->ToonMainLightId && Light->ShouldRenderLight(View))
+        {
+            const auto Sun = GetDeferredLightParameters(View, *Light).LightParameters;
+            P.HitLightDirection = Sun.Direction;
+            P.HitLightColor = Sun.Color * Sun.DiffuseScale;
+            break;
+        }
+    }
+
+    // The camera frustum and its screen-space region ids do not describe a reflected hit.
+    // Keep CollectDeferredToonVolumes' priority order for both overlays and regions.
+    TArray<FDeferredToonVolumeSceneProxy*> Volumes;
+    static const auto* Enabled = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.Toon.DeferredVolumes"));
+    if (Enabled && Enabled->GetValueOnRenderThread() > 0)
+    {
+        Scene->CollectDeferredToonVolumes(FBox(ForceInit), Volumes);
+    }
+    TArray<FToonHitBox> Boxes;
+    TArray<FToonHitStyle> Styles;
+    Boxes.Reserve(Volumes.Num());
+    Styles.Reserve(Volumes.Num());
+    TMap<FObjectKey, int32> RegionStyles;
+    for (const auto* V : Volumes)
+    {
+        if ((V->OutputMode != 3 && V->OutputMode != 4) || V->BlendWeight <= 0) { continue; }
+        const int32* Existing = V->bRegionComposition ? RegionStyles.Find(V->ShadingGroupKey) : nullptr;
+        const int32 Style = Existing ? *Existing : Styles.AddZeroed();
+        if (!Existing)
+        {
+            FillHitStyle(*V, Styles[Style]);
+            if (V->bRegionComposition) { RegionStyles.Add(V->ShadingGroupKey, Style); }
+        }
+        auto& Box = Boxes.AddDefaulted_GetRef();
+        // Form the translated-world to normalized box transform in double precision.
+        FTransform Transform = V->GetWorldTransform();
+        Transform.AddToTranslation(View.ViewMatrices.GetPreViewTranslation());
+        const FMatrix Inverse = Transform.ToInverseMatrixWithScale();
+        for (int32 I = 0; I < 3; ++I)
+        {
+            const double Extent = FMath::Max(V->LocalBoxExtent[I], 0.0005);
+            Box.Axes[I] = FVector4f(Inverse.M[0][I] / Extent, Inverse.M[1][I] / Extent,
+                Inverse.M[2][I] / Extent, Inverse.M[3][I] / Extent);
+        }
+        Box.Settings = FVector4f(Style, V->bRegionComposition ? 1.f : 0.f, V->EdgeFalloff, V->BlendWeight);
+        static_assert(FDeferredToonVolumeSceneProxy::CurveSampleCount == 16);
+        for (int32 I = 0; I < 16; ++I) { Box.Curve[I / 4][I % 4] = V->FalloffSamples[I]; }
+    }
+    P.HitBoxCount = Boxes.Num();
+    // D3D requires bound SRVs even when the loop is empty.
+    if (Boxes.IsEmpty()) { Boxes.AddZeroed(); Styles.AddZeroed(); }
+    P.HitBoxes = GraphBuilder.CreateSRV(CreateStructuredBuffer(GraphBuilder, TEXT("ToonSDF.HitBoxes"), Boxes));
+    P.HitStyles = GraphBuilder.CreateSRV(CreateStructuredBuffer(GraphBuilder, TEXT("ToonSDF.HitStyles"), Styles));
+}
 
 template <typename T>
 static void Upload(FRDGBuilder& GraphBuilder, TRefCountPtr<FRDGPooledBuffer>& Buffer, const TCHAR* Name, const TArray<T>& Array)
@@ -323,6 +446,7 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
         if (Setting == 17) { ReadMode = 18; ReadName = TEXT("Normal"); }
         else if (Setting == 19) { ReadMode = 20; ReadName = TEXT("Retry"); }
         else if (ShowsMaterialProperties(Setting)) { ReadMode = 23; ReadName = TEXT("Material"); }
+        else if (Setting == 24) { ReadMode = 25; ReadName = TEXT("Diffuse"); }
         else { ReadMode = 11; ReadName = TEXT("Color"); }
     }
     P->ProbeMode = bRead ? ReadMode : uint32((bSurface || bMesh) ? Setting : FMath::Min(Setting, 6));
@@ -331,6 +455,9 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
     Permutation.Set<FTraceCS::FUseSurface>(bSurface);
     Permutation.Set<FTraceCS::FUseMesh>(bMesh);
     Permutation.Set<FTraceCS::FRetry>(bMesh && Setting != 12 && SDFRetry.GetValueOnRenderThread() > 0);
+    const bool bShadeHits = bMesh && Setting == 24;
+    Permutation.Set<FTraceCS::FShadeHits>(bShadeHits);
+    if (bShadeHits) { BindHitLighting(GraphBuilder, View, *P); }
     TShaderMapRef<FTraceCS> Shader(View.ShaderMap, Permutation);
     FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("Toon%s Mode%d %dx%d", bSDF ? TEXT("SDF") : TEXT("BVH"), P->ProbeMode, Rect.Width(), Rect.Height()),
                                  Shader, P, FComputeShaderUtils::GetGroupCount(Rect.Size(), FIntPoint(8, 8)));

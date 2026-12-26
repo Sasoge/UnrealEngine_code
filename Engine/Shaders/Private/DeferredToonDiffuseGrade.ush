@@ -1,0 +1,14 @@
+#pragma once
+
+// Both the main view and reflected hits consume the proxy's resolved linear colors.
+// Exposure belongs to the output, never to the incident light or band thresholds.
+float3 GradeToonDiffuseLinear(uint Mode, bool Lit, float3 Color, float Replace, float Level,
+    float3 Native, float3 Material, float3 Incident)
+{
+    if (Mode == 4u && Lit)
+    {
+        float Peak = max3(Incident.r, Incident.g, Incident.b);
+        return Material * Color * (Incident / max(Peak, 1e-20f)) * Level;
+    }
+    return Color * lerp(Native, Material, Mode == 3u ? 1.0f : saturate(Replace));
+}

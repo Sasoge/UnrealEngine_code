@@ -1,5 +1,6 @@
 #include "Common.ush"
 #include "DeferredToonSurfaceMetadata.ush"
+#include "DeferredToonDiffuseGrade.ush"
 #include "DeferredToonVolumeFootprint.ush"
 #include "DeferredShadingCommon.ush"
 #include "PostProcessCommon.ush"
@@ -596,12 +597,7 @@ float3 PaletteBandColor(uint Band, float4 VolumeColor, float4 ShadowTexel, uint 
 
 float3 GradeDiffuseBand(bool Lit, float3 Color, float Replace, float Level, float3 Native, float3 Material, float3 Incident)
 {
-    if (OutputMode == 4u && Lit)
-    {
-        float Peak = max3(Incident.r, Incident.g, Incident.b);
-        return Material * Color * (Incident / max(Peak, 1e-20f)) * Level * PrimaryView.PreExposure;
-    }
-    return Color * lerp(Native, Material, OutputMode == 3u ? 1.0f : saturate(Replace)) * PrimaryView.PreExposure;
+    return GradeToonDiffuseLinear(OutputMode, Lit, Color, Replace, Level, Native, Material, Incident) * PrimaryView.PreExposure;
 }
 
 // [DeferredToon] Resolve one semantic layer against the current scene inputs.

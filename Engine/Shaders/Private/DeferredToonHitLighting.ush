@@ -1,0 +1,91 @@
+#pragma once
+
+#include "DeferredToonDiffuseGrade.ush"
+
+// See BindHitLighting in DeferredToonBVHDebug.cpp. Box axes operate directly on
+// translated-world hits, including hits behind the camera and retry hits.
+struct FToonHitBox
+{
+    float4 Axes[3];
+    float4 Settings;
+    float4 Curve[4];
+};
+struct FToonHitStyle
+{
+    float4 Settings;
+    float4 Weights[7];
+    float4 Bands[8];
+    float4 Palette[56];
+};
+StructuredBuffer<FToonHitBox> HitBoxes;
+StructuredBuffer<FToonHitStyle> HitStyles;
+uint HitBoxCount;
+float3 HitLightDirection;
+float3 HitLightColor;
+
+float ToonHitCoverage(uint Index, float4 P, float2 FalloffBlend)
+{
+    float3 Box = float3(dot(P, HitBoxes[Index].Axes[0]), dot(P, HitBoxes[Index].Axes[1]), dot(P, HitBoxes[Index].Axes[2]));
+    float Edge = 1 - max3(abs(Box.x), abs(Box.y), abs(Box.z));
+    if (Edge < 0) return 0;
+    float W = FalloffBlend.x > 0 ? smoothstep(0, max(FalloffBlend.x, 2e-6f), Edge) : 1;
+    float T = W * 15;
+    uint I = min(uint(T), 14u);
+    float Curve = lerp(HitBoxes[Index].Curve[I >> 2][I & 3u],
+        HitBoxes[Index].Curve[(I + 1u) >> 2][(I + 1u) & 3u], T - I);
+    return saturate(W * Curve * FalloffBlend.y);
+}
+
+float3 GradeToonHit(uint Style, FToonHitMaterial Hit, float3 Reference, float3 Native)
+{
+    float4 Settings = HitStyles[Style].Settings;
+    uint ClassId = Hit.ClassId < 7u ? Hit.ClassId : 0u;
+    if (ClassId == 0 && Settings.w > 0 && Hit.Metallic >= 0.5f) ClassId = 4u;
+    // Same white Lambert reference as the main view, without cast visibility.
+    // For one directional light the normalized light mix has exactly its hue.
+    float Response = Luminance(Reference);
+    uint Band = 0;
+    if (Response > 0 && Settings.z > 0)
+    {
+        [loop] for (uint I = 1; I < uint(Settings.y); ++I)
+        {
+            if (Response < HitStyles[Style].Bands[I].x) break;
+            Band = I;
+        }
+    }
+    float4 Params = HitStyles[Style].Bands[Band];
+    float2 Weights = HitStyles[Style].Weights[ClassId].xy;
+    float3 Material = lerp(1.0f.xxx, Hit.BaseColor, Band > 0 ? Weights.x : Weights.y);
+    float3 Tint = max(HitStyles[Style].Palette[ClassId * 8u + Band].rgb, 0);
+    return GradeToonDiffuseLinear(uint(Settings.x), Band > 0, Tint, Params.w, Params.y, Native, Material, Reference);
+}
+
+float3 ShadeToonHit(float3 P, float3 N, FToonHitMaterial Hit)
+{
+    float3 Reference = max(HitLightColor, 0) * (saturate(dot(N, HitLightDirection)) / PI);
+    float3 Native = Reference * Hit.BaseColor * (1 - Hit.Metallic);
+    float3 Result = Native;
+    // Ordered overlays precede the region winner. Shared boxes are a union, so
+    // overlapping members never grade the same reflected pixel twice.
+    int Winner = -1;
+    float Coverage = 0;
+    [loop] for (uint I = 0; I < HitBoxCount; ++I)
+    {
+        float4 Settings = HitBoxes[I].Settings;
+        int Style = int(Settings.x);
+        if (Settings.y > 0 && (Coverage >= 1 || (Winner >= 0 && Winner != Style))) continue;
+        float W = ToonHitCoverage(I, float4(P, 1), Settings.zw);
+        if (W <= 0) continue;
+        if (Settings.y > 0)
+        {
+            Winner = Style;
+            Coverage = max(Coverage, W);
+        }
+        else
+        {
+            Result = lerp(Result, GradeToonHit(Style, Hit, Reference, Native), W);
+        }
+    }
+    [branch] if (Winner >= 0) Result = lerp(Result, GradeToonHit(Winner, Hit, Reference, Native), Coverage);
+    return Result;
+}
