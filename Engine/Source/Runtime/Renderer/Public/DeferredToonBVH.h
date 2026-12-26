@@ -20,7 +20,7 @@ struct FToonBVHSnapshot
         FVector3f A;
         uint32 Slot;
         FVector3f E1;
-        uint32 Pad1;
+        uint32 UVIndex;
         FVector3f E2;
         uint32 Pad2;
     };
@@ -36,10 +36,18 @@ struct FToonBVHSnapshot
     TArray<FNode> Nodes;
     TArray<FTriangle> Triangles;
     TArray<FInstance> Instances;
+
+    // SDF only. Mesh-local BVHs are shared. The native object grid and GPU Scene replace the TLAS.
+    struct FRecord { uint32 X, Y, Z, W; };
+    TArray<FRecord> TriangleUVs; // Three packed half2s in vertex-instance order
+    TArray<FRecord> Bindings; // Component hash table, then per-component material slot indices and material records
+    TArray<FRecord> Colors; // Four linear RGBA8 texels
+    uint32 BindingMask = 0;
 };
 
 // Replaces the single debug snapshot, or releases it on null. Game thread only.
 RENDERER_API void SetDeferredToonBVH(FSceneInterface* Scene, TUniquePtr<FToonBVHSnapshot> Data);
+RENDERER_API void SetToonSDFSurfaces(FSceneInterface* Scene, TUniquePtr<FToonBVHSnapshot> Data);
 
 class FTextureRenderTargetResource;
 // One independent, editor-only color/depth capture for the selected receiver's neighborhood.

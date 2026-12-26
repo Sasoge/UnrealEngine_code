@@ -1,5 +1,9 @@
 // Editor-only diagnostic. Both levels use preorder nodes with an escape index.
 // Traversal is software compute and does not require a hardware RT pipeline.
+#if TOON_USE_MESH_CACHE
+#undef VF_SUPPORTS_PRIMITIVE_SCENE_DATA
+#define VF_SUPPORTS_PRIMITIVE_SCENE_DATA 1
+#endif
 #include "Common.ush"
 #include "DeferredShadingCommon.ush"
 
@@ -60,7 +64,7 @@ bool GetSurfaceColor(float3 P, float3 D, float3 N, float Expansion, float VoxelS
 }
 #endif
 
-#if !TOON_USE_GLOBAL_SDF
+#if !TOON_USE_GLOBAL_SDF || TOON_USE_MESH_CACHE
 float3 SafeInv(float3 D)
 {
     return (step(0.0f, D) * 2.0f - 1.0f) / max(abs(D), 1e-12f);
@@ -82,7 +86,11 @@ struct FProbeHit
     uint Slot;
     float3 Normal;
     uint Visits;
-#if TOON_USE_SURFACE_CACHE
+#if TOON_USE_MESH_CACHE
+    uint UVIndex;
+    float2 Barycentrics;
+#endif
+#if TOON_USE_SURFACE_CACHE || TOON_USE_MESH_CACHE
     float Expansion;
 #endif
 };
@@ -97,7 +105,7 @@ FProbeHit TraceScene(float3 O, float3 D)
     const FGlobalSDFTraceResult Result = RayTraceGlobalDistanceField(Ray);
     FProbeHit Hit = (FProbeHit)0;
     Hit.T = Result.HitTime;
-#if TOON_USE_SURFACE_CACHE
+#if TOON_USE_SURFACE_CACHE || TOON_USE_MESH_CACHE
     Hit.Expansion = Result.ExpandSurfaceAmount;
 #endif
     Hit.Visits = Result.TotalStepsTaken;
@@ -105,7 +113,7 @@ FProbeHit TraceScene(float3 O, float3 D)
     {
         Hit.Instance = 1;
         Hit.Slot = Result.HitClipmapIndex;
-        if (ProbeMode == 5 || ProbeMode == 6 || TOON_USE_SURFACE_CACHE)
+        if (ProbeMode == 5 || ProbeMode == 6 || ProbeMode == 15 || TOON_USE_SURFACE_CACHE)
         {
             Hit.Normal = ComputeGlobalDistanceFieldNormal(O + D * Hit.T, Hit.Slot, -D);
             if (dot(Hit.Normal, D) > 0) Hit.Normal = -Hit.Normal;
@@ -113,11 +121,10 @@ FProbeHit TraceScene(float3 O, float3 D)
     }
     return Hit;
 }
-#else
-void TraceMesh(uint Inst, float3 O, float3 D, inout FProbeHit Hit)
+#endif
+#if !TOON_USE_GLOBAL_SDF || TOON_USE_MESH_CACHE
+void TraceMesh(uint Inst, float3 O, float3 D, uint2 Range, float4 X, float4 Y, float4 Z, inout FProbeHit Hit)
 {
-    const float4 X=BVHInstances[4*Inst], Y=BVHInstances[4*Inst+1], Z=BVHInstances[4*Inst+2];
-    const uint2 Range=asuint(BVHInstances[4*Inst+3].xy);
     const float3 LocalO=float3(dot(X,float4(O,1)),dot(Y,float4(O,1)),dot(Z,float4(O,1)));
     // Preserve the world-space ray parameter under non-uniform and negative scales.
     const float3 LocalD=float3(dot(X.xyz,D),dot(Y.xyz,D),dot(Z.xyz,D));
@@ -154,17 +161,25 @@ void TraceMesh(uint Inst, float3 O, float3 D, inout FProbeHit Hit)
                 Hit.T=T;
                 Hit.Instance=Inst+1u;
                 Hit.Slot=asuint(A.w);
+#if TOON_USE_MESH_CACHE
+                Hit.UVIndex=asuint(BVHTriangles[Index+1].w);
+                Hit.Barycentrics=float2(U,V);
+#else
                 if (ProbeMode==5 || ProbeMode==6)
                 {
                     const float3 N=cross(E1,E2);
                     Hit.Normal=normalize(X.xyz*N.x + Y.xyz*N.y + Z.xyz*N.z);
                     if (dot(Hit.Normal,D)>0) Hit.Normal=-Hit.Normal;
                 }
+#endif
             }
         }
     }
 }
 
+#endif
+
+#if !TOON_USE_GLOBAL_SDF
 FProbeHit TraceScene(float3 O, float3 D)
 {
     FProbeHit Hit=(FProbeHit)0;
@@ -183,10 +198,18 @@ FProbeHit TraceScene(float3 O, float3 D)
         }
         ++I;
         const uint Code=asuint(Lo.w);
-        if (Code!=0) TraceMesh(Code-1,O,D,Hit);
+        if (Code!=0)
+        {
+            const uint B=4*(Code-1);
+            TraceMesh(Code-1,O,D,asuint(BVHInstances[B+3].xy),BVHInstances[B],BVHInstances[B+1],BVHInstances[B+2],Hit);
+        }
     }
     return Hit;
 }
+#endif
+
+#if TOON_USE_MESH_CACHE
+#include "DeferredToonMeshSurface.ush"
 #endif
 
 // Identical fixed diagnostic palette for both query methods. No material or scene lighting.
@@ -207,7 +230,7 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
     const float Tag=ReceiverData.Load(int3(Pixel,0)).a;
     const float Decal=DecalCoverage.SampleLevel(GlobalPointClampedSampler,UV,0).r;
     const float4 Source=InputColor.Load(int3(Pixel,0));
-    float4 Result=ProbeMode>=10 ? 0 : Source;
+    float4 Result=(ProbeMode==10 || ProbeMode==11) ? 0 : Source;
     [branch] if (Tag < -0.5f || Decal>0.5f)
     {
         const float DeviceZ=SceneTexturesStruct.SceneDepthTexture.Load(int3(Pixel,0)).r;
@@ -248,7 +271,28 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
                     TraceOutput[Pixel]=float4(Overflow?-2.0f:(HasHit?Hit.T:-1.0f),Hit.Visits,HasHit&&Outside?1:0,HasHit?Hit.Slot+1u:0u);
                     return;
                 }
-#if TOON_USE_SURFACE_CACHE
+#if TOON_USE_MESH_CACHE
+                float3 Base = 0;
+                float Status = -1;
+                if (HasHit) Status = QueryToonSurface(Origin, D, Hit, Base);
+                if (ProbeMode == 11)
+                {
+                    TraceOutput[Pixel] = float4(Base, Status);
+                    return;
+                }
+                Color = Status > 0 ? Base : float3(0.013f, 0.028f, 0.055f);
+                if (ProbeMode == 16)
+                {
+                    if (HasHit) Color = Status > 0 ? float3(0.04,0.75,0.28) :
+                        (Status == -2 ? float3(1,0.16,0.02) : (Status == -3 ? float3(0.55,0.08,1) :
+                        (Status == -4 ? float3(1,0.65,0.01) : float3(1,0,0))));
+                }
+                else if (ProbeMode == 15)
+                {
+                    const float3 Bands = ShowNormalBands(Hit.Normal);
+                    Color = !HasHit ? float3(0.025,0.49,0.53) : (Status > 0 ? Bands * (0.36f + 0.94f * sqrt(saturate(Base))) : Bands);
+                }
+#elif TOON_USE_SURFACE_CACHE
                 float3 Base = 0;
                 bool Valid = false;
                 if (HasHit)

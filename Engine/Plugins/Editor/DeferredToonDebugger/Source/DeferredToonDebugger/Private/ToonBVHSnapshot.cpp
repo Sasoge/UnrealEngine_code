@@ -7,6 +7,9 @@
 #include "HAL/IConsoleManager.h"
 #include "Materials/Material.h"
 #include "MeshDescription.h"
+#include "IMaterialBakingModule.h"
+#include "MaterialBakingStructures.h"
+#include "Math/Float16.h"
 
 namespace ToonBVHBuilder
 {
@@ -120,7 +123,7 @@ static int32 Emit(FData& Data, TArrayView<FItem> Items, const TArray<FData::FTri
     return Root;
 }
 
-static int32 AddMesh(FData& Data, UStaticMesh* Mesh, const TArray<uint8>& Include)
+static int32 AddMesh(FData& Data, UStaticMesh* Mesh, const TArray<uint8>& Include, bool bStoreUV = false)
 {
     if (Mesh->IsCompiling() || Mesh->GetNumSourceModels() == 0)
     {
@@ -145,6 +148,7 @@ static int32 AddMesh(FData& Data, UStaticMesh* Mesh, const TArray<uint8>& Includ
     TArray<int32> Slots;
     Slots.Init(INDEX_NONE, Desc->PolygonGroups().GetArraySize());
     const auto Names = Desc->PolygonGroupAttributes().GetAttributesRef<FName>(TEXT("ImportedMaterialSlotName"));
+    int32 SectionIndex = 0;
     for (FPolygonGroupID Group : Desc->PolygonGroups().GetElementIDs())
     {
         int32 Slot = Names.IsValid() ? Mesh->GetMaterialIndexFromImportedMaterialSlotName(Names[Group]) : INDEX_NONE;
@@ -152,6 +156,13 @@ static int32 AddMesh(FData& Data, UStaticMesh* Mesh, const TArray<uint8>& Includ
         {
             Slot = Group.GetValue();
         }
+        // Match FStaticMeshBuilder's LOD0 section overrides, including remapped imported slots.
+        if (bStoreUV && Mesh->GetSectionInfoMap().IsValidSection(0, SectionIndex))
+        {
+            const int32 ActualSlot = Mesh->GetSectionInfoMap().Get(0, SectionIndex).MaterialIndex;
+            Slot = ActualSlot;
+        }
+        ++SectionIndex;
         if (Include.IsValidIndex(Slot) && Include[Slot])
         {
             Slots[Group.GetValue()] = Slot;
@@ -159,6 +170,12 @@ static int32 AddMesh(FData& Data, UStaticMesh* Mesh, const TArray<uint8>& Includ
     }
     TArray<FItem> Items;
     TArray<FData::FTriangle> Tris;
+    const auto UVs = Desc->VertexInstanceAttributes().GetAttributesRef<FVector2f>(TEXT("TextureCoordinate"));
+    auto PackUV = [&UVs](FVertexInstanceID Vertex)
+    {
+        const FVector2f UV = UVs.IsValid() && UVs.GetNumChannels() ? UVs.Get(Vertex, 0) : FVector2f::ZeroVector;
+        return uint32(FFloat16(UV.X).Encoded) | (uint32(FFloat16(UV.Y).Encoded) << 16);
+    };
     for (FTriangleID Id : Desc->Triangles().GetElementIDs())
     {
         const int32 Slot = Slots[Desc->GetTrianglePolygonGroup(Id).GetValue()];
@@ -176,7 +193,13 @@ static int32 AddMesh(FData& Data, UStaticMesh* Mesh, const TArray<uint8>& Includ
         FBox3f Box(A, A);
         Box += B;
         Box += C;
-        Items.Add(FItem{Box, Tris.Add(FData::FTriangle{A, uint32(Slot), B - A, 0, C - A, 0})});
+        uint32 UVIndex = 0;
+        if (bStoreUV)
+        {
+            const auto VI = Desc->GetTriangleVertexInstances(Id);
+            UVIndex = Data.TriangleUVs.Add(FData::FRecord{PackUV(VI[0]), PackUV(VI[1]), PackUV(VI[2]), 0});
+        }
+        Items.Add(FItem{Box, Tris.Add(FData::FTriangle{A, uint32(Slot), B - A, UVIndex, C - A, 0})});
     }
     return Items.IsEmpty() ? INDEX_NONE : Emit(Data, Items, &Tris);
 }
@@ -188,11 +211,119 @@ static void Clear()
     SetDeferredToonBVH(nullptr, nullptr);
 }
 
-static void Build(const TArray<FString>& Args, UWorld* World)
+// Bake each opaque material once on the canonical UV square. World/vertex/time-dependent
+// expressions are only approximated. No capture components, saved textures or level edits.
+struct FSurfaceBuilder
+{
+    using FRecord = FData::FRecord;
+    TMap<UMaterialInterface*, int32> Materials;
+    TArray<FRecord> Components;
+    TArray<int32> SlotMaterials;
+
+    void Add(UStaticMeshComponent* Component, int32 Root, uint32 End, const TArray<uint8>& Include)
+    {
+        const FPrimitiveComponentId Id = Component->GetPrimitiveSceneId();
+        if (!Id.IsValid()) { return; }
+        Components.Add(FRecord{Id.PrimIDValue, uint32(Root), End, uint32(SlotMaterials.Num())});
+        for (int32 Slot = 0; Slot < Include.Num(); ++Slot)
+        {
+            SlotMaterials.Add(Include[Slot] ? Materials.FindOrAdd(Component->GetMaterial(Slot), Materials.Num()) : INDEX_NONE);
+        }
+    }
+
+    bool Finish(FData& Data, int32 Side)
+    {
+        const int32 Count = Materials.Num();
+        if (!Count || Components.IsEmpty()) { return false; }
+        TArray<FMaterialData> Inputs;
+        TArray<FMeshData> Meshes;
+        TArray<FMaterialData*> InputPtrs;
+        TArray<FMeshData*> MeshPtrs;
+        Inputs.SetNum(Count);
+        Meshes.SetNum(Count);
+        for (const auto& Pair : Materials)
+        {
+            FMaterialData& In = Inputs[Pair.Value];
+            In.Material = Pair.Key;
+            In.PropertySizes.Add(MP_BaseColor, FIntPoint(Side, Side));
+            In.bPerformBorderSmear = false;
+            In.bPerformShrinking = false;
+        }
+        for (int32 I = 0; I < Count; ++I)
+        {
+            InputPtrs.Add(&Inputs[I]);
+            MeshPtrs.Add(&Meshes[I]);
+        }
+        TArray<FBakeOutput> Results;
+        auto& Baker = FModuleManager::LoadModuleChecked<IMaterialBakingModule>(TEXT("MaterialBaking"));
+        Baker.BakeMaterials(InputPtrs, MeshPtrs, Results);
+        if (Results.Num() != Count) { return false; }
+        TArray<FRecord> Info;
+        Info.SetNumZeroed(Count);
+        int32 Baked = 0;
+        for (int32 I = 0; I < Count; ++I)
+        {
+            const auto& Result = Results[I];
+            const auto* Texels = Result.PropertyData.Find(MP_BaseColor);
+            if (!Texels || (Texels->Num() != Side * Side && Texels->Num() != 1)) { continue; }
+            const bool bLinear = Result.PropertyIsLinearColor.FindRef(MP_BaseColor);
+            auto Pixel = [Texels, bLinear](int32 K)
+            {
+                const FColor C = (*Texels)[K];
+                const FColor L = bLinear ? C : FLinearColor::FromSRGBColor(C).ToFColor(false);
+                return L.ToPackedRGBA();
+            };
+            float ClassId = 0;
+            Inputs[I].Material->GetScalarParameterValue(FMaterialParameterInfo(TEXT("KG_Class")), ClassId);
+            Info[I] = FRecord{uint32(Data.Colors.Num() + 1), Texels->Num() == 1 ? 1u : uint32(Side),
+                uint32(FMath::Clamp(FMath::RoundToInt(ClassId), 0, 255)), uint32(I + 1)};
+            if (Texels->Num() == 1)
+            {
+                Data.Colors.Add(FRecord{Pixel(0), 0, 0, 0});
+            }
+            else
+            {
+                for (int32 J = 0; J < Texels->Num(); J += 4)
+                {
+                    Data.Colors.Add(FRecord{Pixel(J), Pixel(J + 1), Pixel(J + 2), Pixel(J + 3)});
+                }
+            }
+            ++Baked;
+        }
+        // The component ID is stable across GPU Scene slot reassignments. Never index by a stale instance ID.
+        const uint32 Size = FMath::RoundUpToPowerOfTwo(uint32(Components.Num()) * 2u);
+        Data.BindingMask = Size - 1;
+        Data.Bindings.SetNumZeroed(Size + SlotMaterials.Num());
+        for (FRecord Comp : Components)
+        {
+            uint32 K = (Comp.X * 2654435761u) & Data.BindingMask;
+            while (Data.Bindings[K].X) { K = (K + 1) & Data.BindingMask; }
+            Comp.W += Size;
+            Data.Bindings[K] = Comp;
+        }
+        for (int32 I = 0; I < SlotMaterials.Num(); ++I)
+        {
+            if (SlotMaterials[I] != INDEX_NONE) { Data.Bindings[Size + I] = Info[SlotMaterials[I]]; }
+        }
+        UE_LOG(LogTemp, Display, TEXT("ToonSDF surfaces: %d/%d materials, %d components, %d slots, %d px, %.2f MiB attributes"),
+            Baked, Count, Components.Num(), SlotMaterials.Num(), Side,
+            (Data.TriangleUVs.Num() + Data.Bindings.Num() + Data.Colors.Num()) * sizeof(FRecord) / 1048576.0);
+        return Baked > 0;
+    }
+};
+
+static TWeakObjectPtr<UWorld> SurfaceWorld;
+static void ClearSurfaces()
+{
+    SurfaceWorld.Reset();
+    SetToonSDFSurfaces(nullptr, nullptr);
+}
+
+static void BuildSnapshot(const TArray<FString>& Args, UWorld* World, bool bSurfaces)
 {
     if (!Args.IsEmpty() && Args[0].Equals(TEXT("clear"), ESearchCase::IgnoreCase))
     {
-        Clear();
+        if (bSurfaces) { ClearSurfaces(); } else { Clear(); }
         return;
     }
     if (!World || !World->Scene)
@@ -200,6 +331,14 @@ static void Build(const TArray<FString>& Args, UWorld* World)
         return;
     }
     const double Start = FPlatformTime::Seconds();
+    int32 Side = 128;
+    if (bSurfaces && !Args.IsEmpty() && (Args.Num() != 1 || !LexTryParseString(Side, *Args[0]) ||
+        (Side != 64 && Side != 128 && Side != 256)))
+    {
+        UE_LOG(LogTemp, Warning, TEXT("Toon.SDF.Build [64|128|256|clear]"));
+        return;
+    }
+    FSurfaceBuilder Surfaces;
     auto Data = MakeUnique<FData>();
     struct FVariant
     {
@@ -220,7 +359,8 @@ static void Build(const TArray<FString>& Args, UWorld* World)
         {
             UStaticMesh* Mesh = Component->GetStaticMesh();
             if (!Mesh || !Component->IsRegistered() || !Component->IsVisible() || Component->bHiddenInGame ||
-                !Component->bVisibleInRayTracing || Component->IsA<USplineMeshComponent>())
+                (bSurfaces ? !Component->bAffectDistanceFieldLighting : !Component->bVisibleInRayTracing) ||
+                Component->IsA<USplineMeshComponent>())
             {
                 ++Skipped;
                 continue;
@@ -245,8 +385,9 @@ static void Build(const TArray<FString>& Args, UWorld* World)
             }
             else
             {
-                Root = AddMesh(*Data, Mesh, Include);
-                Variants.Add(FVariant{MoveTemp(Include), Root});
+                Root = AddMesh(*Data, Mesh, Include, bSurfaces);
+                // The first component needs its own slot bindings too. Keep Include alive below.
+                Variants.Add(FVariant{Include, Root});
             }
             if (Root == INDEX_NONE)
             {
@@ -254,6 +395,11 @@ static void Build(const TArray<FString>& Args, UWorld* World)
                 continue;
             }
             const auto& Node = Data->Nodes[Root];
+            if (bSurfaces)
+            {
+                Surfaces.Add(Component, Root, Node.Escape, Include);
+                continue;
+            }
             auto* ISM = Cast<UInstancedStaticMeshComponent>(Component);
             const int32 Count = ISM ? ISM->GetInstanceCount() : 1;
             for (int32 I = 0; I < Count; ++I)
@@ -286,6 +432,23 @@ static void Build(const TArray<FString>& Args, UWorld* World)
             }
         }
     }
+    if (bSurfaces)
+    {
+        const double GeometryTime = (FPlatformTime::Seconds() - Start) * 1000.0;
+        if (!Surfaces.Finish(*Data, Side))
+        {
+            ClearSurfaces();
+            UE_LOG(LogTemp, Warning, TEXT("ToonSDF: no valid baked surface materials"));
+            return;
+        }
+        UE_LOG(LogTemp, Display, TEXT("ToonSDF surfaces: %d meshes, %d triangles, %d nodes, %.2f MiB geometry, geometry %.1f ms, total %.1f ms"),
+            Cache.Num(), Data->Triangles.Num(), Data->Nodes.Num(),
+            (Data->Nodes.Num() * sizeof(FData::FNode) + Data->Triangles.Num() * sizeof(FData::FTriangle)) / 1048576.,
+            GeometryTime, (FPlatformTime::Seconds() - Start) * 1000.0);
+        SurfaceWorld = World;
+        SetToonSDFSurfaces(World->Scene, MoveTemp(Data));
+        return;
+    }
     if (Objects.IsEmpty())
     {
         Clear();
@@ -304,6 +467,11 @@ static void Build(const TArray<FString>& Args, UWorld* World)
     SetDeferredToonBVH(World->Scene, MoveTemp(Data));
 }
 
+static void Build(const TArray<FString>& Args, UWorld* World) { BuildSnapshot(Args, World, false); }
+static void BuildSurfaces(const TArray<FString>& Args, UWorld* World) { BuildSnapshot(Args, World, true); }
+static FAutoConsoleCommandWithWorldAndArgs BuildSurfaceCommand(
+    TEXT("Toon.SDF.Build"), TEXT("Bake shared static mesh UV0 surfaces for SDF modes 12-16. [64|128|256|clear]"),
+    FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&BuildSurfaces), ECVF_Cheat);
 static FAutoConsoleCommandWithWorldAndArgs BuildCommand(
     TEXT("Toon.BVH.Build"),
     TEXT("Snapshot current opaque static meshes for r.Toon.BVH. Rebuild after edits, or append clear to release."),
@@ -312,11 +480,13 @@ static FAutoConsoleCommandWithWorldAndArgs BuildCommand(
 
 void ShutdownToonBVHSnapshot()
 {
+    ToonBVHBuilder::ClearSurfaces();
     ToonBVHBuilder::Clear();
 }
 
 void CleanupToonBVHSnapshot(UWorld* World, bool, bool)
 {
+    if (ToonBVHBuilder::SurfaceWorld.Get(true) == World) { ToonBVHBuilder::ClearSurfaces(); }
     if (ToonBVHBuilder::Owner.Get(true) == World)
     {
         ToonBVHBuilder::Clear();

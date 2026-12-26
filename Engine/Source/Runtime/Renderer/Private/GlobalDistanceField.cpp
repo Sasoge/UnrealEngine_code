@@ -2,6 +2,9 @@
 
 #include "GlobalDistanceField.h"
 #include "GlobalDistanceFieldReadback.h"
+#if WITH_EDITOR
+#include "PostProcess/DeferredToonBVHDebug.h"
+#endif
 #include "ClearQuad.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "DistanceFieldAmbientOcclusion.h"
@@ -852,7 +855,12 @@ static void ComputeUpdateRegionsAndUpdateViewState(
 				GlobalDistanceFieldData.PageFreeListBuffer = AllocatePooledBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), MaxPageNum), TEXT("GlobalDistanceField.PageFreeList"));
 			}
 
-			if (bLumenEnabled && Lumen::UseGlobalSDFObjectGrid(*View.Family))
+			bool bUseObjectGrid = bLumenEnabled && Lumen::UseGlobalSDFObjectGrid(*View.Family);
+#if WITH_EDITOR
+			bUseObjectGrid |= !View.bIsSceneCapture && !View.bIsReflectionCapture && View.IsPerspectiveProjection()
+				&& IsToonSDFObjectGridRequested(Scene);
+#endif
+			if (bUseObjectGrid)
 			{
 				if (!GlobalDistanceFieldData.PageObjectGridBuffer
 					|| GlobalDistanceFieldData.PageObjectGridBuffer->Desc.NumElements != PageObjectGridBufferSize)

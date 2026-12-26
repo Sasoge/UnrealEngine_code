@@ -4,6 +4,7 @@
 
 class FSceneTextureUniformParameters;
 bool IsToonGlobalSDFDebugRequested();
+bool IsToonSDFObjectGridRequested(const FSceneInterface* Scene);
 FScreenPassTextureSlice AddToonBVHDebugPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, FScreenPassTextureSlice Input,
                                             TRDGUniformBufferRef<FSceneTextureUniformParameters> Textures);
 #endif

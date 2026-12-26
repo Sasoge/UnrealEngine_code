@@ -1,0 +1,92 @@
+// A GDF cell supplies candidates, not a material. Test only a short segment around
+// the coarse hit in the candidates' shared mesh-local trees. Never traverse a TLAS.
+#include "SceneData.ush"
+#include "DistanceField/GlobalDistanceFieldObjectGrid.ush"
+
+StructuredBuffer<uint4> SurfaceBindings;
+StructuredBuffer<uint4> SurfaceUVs;
+StructuredBuffer<uint4> SurfaceColors;
+uint BindingMask;
+
+uint4 FindToonMesh(uint Id)
+{
+    uint K = (Id * 2654435761u) & BindingMask;
+    [loop] for (uint I = 0; I <= BindingMask; ++I)
+    {
+        uint4 Binding = SurfaceBindings[K];
+        if (Binding.x == Id || Binding.x == 0) return Binding;
+        K = (K + 1) & BindingMask;
+    }
+    return 0;
+}
+
+float2 UnpackToonUV(uint Packed)
+{
+    return f16tof32(uint2(Packed & 65535u, Packed >> 16));
+}
+
+float3 ReadToonMaterial(uint4 Material, uint UVIndex, float2 Bary)
+{
+    const uint3 UVs = SurfaceUVs[UVIndex].xyz;
+    const float2 UV = UnpackToonUV(UVs.x) * (1 - Bary.x - Bary.y) + UnpackToonUV(UVs.y) * Bary.x + UnpackToonUV(UVs.z) * Bary.y;
+    const uint2 XY = min((uint2)(frac(UV) * Material.y), Material.y - 1);
+    const uint PixelIndex = XY.y * Material.y + XY.x;
+    const uint Packed = SurfaceColors[Material.x - 1 + (PixelIndex >> 2)][PixelIndex & 3];
+    return float3((Packed >> 24), (Packed >> 16) & 255u, (Packed >> 8) & 255u) / 255.0f;
+}
+
+// Positive = sampled, -1 miss (caller), -2 no candidate, -3 no binding,
+// -4 missed local segment, -5 visit cap, -6 unavailable material.
+float QueryToonSurface(float3 O, float3 D, FProbeHit Coarse, out float3 Base)
+{
+    Base = 0;
+    const float Voxel = 2 * GlobalVolumeTranslatedCenterAndExtent[Coarse.Slot].w * GlobalVolumeTexelSize;
+    const float3 GridPosition = O + D * (Coarse.T + Coarse.Expansion);
+    const float3 UV = ComputeGlobalUV(GridPosition, Coarse.Slot);
+    const FGlobalDistanceFieldPage Page = GetGlobalDistanceFieldPage(UV, Coarse.Slot);
+    if (!Page.bValid) return -2;
+    const uint3 Cell = frac(UV * GlobalDistanceFieldClipmapSizeInPages) * DISTANCE_FIELD_OBJECT_GRID_PAGE_RESOLUTION;
+    const uint Address = DISTANCE_FIELD_OBJECT_GRID_PAGE_STRIDE * Page.PageIndex + ZOrder3DEncode(Cell, 2);
+    const uint4 Candidates = GlobalDistanceFieldPageObjectGridBuffer[Address];
+    const float StartT = max(0.0f, Coarse.T - Voxel);
+    const float3 Start = O + D * StartT;
+    FProbeHit LocalHit = (FProbeHit)0;
+    // A grazing ray can enter a thickened facade several metres before the real wall.
+    // Keep the search in the same candidate set and bound its extent in world space.
+    LocalHit.T = Coarse.T - StartT + min(14 * Voxel, 700.0f);
+    uint NumValid = 0;
+    uint NumBound = 0;
+    [loop] for (uint K = 0; K < DISTANCE_FIELD_OBJECT_GRID_CELL_SIZE; ++K)
+    {
+        const FObjectGridCellIndex Candidate = UnpackObjectGridCellIndex(Candidates[K]);
+        if (!Candidate.bValid) break;
+        if (Candidate.GPUSceneInstanceIndex >= GetSceneData().MaxAllocatedInstanceId) continue;
+        const FInstanceSceneData Object = GetInstanceSceneData(Candidate.GPUSceneInstanceIndex);
+        if (!Object.ValidInstance) continue;
+        ++NumValid;
+        const uint4 Mesh = FindToonMesh(GetPrimitiveData(Object.PrimitiveId).PrimitiveComponentId);
+        if (Mesh.x == 0) continue;
+        ++NumBound;
+        if (ProbeMode == 12) continue;
+        const float4x4 ToLocal = transpose(DFFastToTranslatedWorld(Object.WorldToLocal, PrimaryView.PreViewTranslation));
+        TraceMesh(Mesh.w, Start, D, Mesh.yz, ToLocal[0], ToLocal[1], ToLocal[2], LocalHit);
+        if (LocalHit.Visits >= 2048) return -5;
+    }
+    if (NumValid == 0) return -2;
+    if (NumBound == 0) return -3;
+    if (ProbeMode == 12)
+    {
+        Base = float3(0.04f, 0.2f * NumBound, 0.18f);
+        return 1;
+    }
+    if (!LocalHit.Instance) return -4;
+    const uint4 Material = SurfaceBindings[LocalHit.Instance - 1 + LocalHit.Slot];
+    if (!Material.x) return -6;
+    if (ProbeMode == 13)
+    {
+        Base = 0.07f + 0.75f * frac(float3(0.41f,0.23f,0.67f) * Material.w + Material.z * 0.17f);
+        return 1;
+    }
+    Base = ReadToonMaterial(Material, LocalHit.UVIndex, LocalHit.Barycentrics);
+    return 1;
+}
