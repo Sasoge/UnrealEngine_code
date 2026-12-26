@@ -32,6 +32,7 @@
 // [DeferredToon] Volume pass is inserted before the pre-bloom material chain.
 #include "PostProcess/PostProcessDeferredToonVolumes.h"
 #include "PostProcess/DeferredToonOutline.h"
+#include "PostProcess/DeferredToonBVHDebug.h"
 #include "PostProcess/PostProcessDOF.h"
 #include "PostProcess/PostProcessUpscale.h"
 #include "PostProcess/PostProcessHMD.h"
@@ -1045,6 +1046,9 @@ void AddPostProcessingPasses(
 			}
 			SceneColorSlice = AddDeferredToonVolumePass(GraphBuilder, View, Scene, DeferredToonInputs);
 			SceneColorSlice = AddToonCloudOutlinePass(GraphBuilder, View, SceneColorSlice, Inputs.SceneTextures);
+#if WITH_EDITOR
+			SceneColorSlice = AddToonBVHDebugPass(GraphBuilder, View, SceneColorSlice, Inputs.SceneTextures);
+#endif
 		}
 		SceneColor = FScreenPassTexture();
 

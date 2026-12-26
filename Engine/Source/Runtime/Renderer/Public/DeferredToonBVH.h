@@ -1,0 +1,43 @@
+#pragma once
+#include "CoreMinimal.h"
+
+#if WITH_EDITOR
+class FSceneInterface;
+
+// Editor experiment. Nodes in depth-first order, with absolute escape indices.
+// Indices are bit payloads, never numerically converted to floats.
+struct FToonBVHSnapshot
+{
+    struct FNode
+    {
+        FVector3f Min;
+        uint32 Payload; // 0 branch, TLAS instance+1, BLAS (first triangle << 3) | count
+        FVector3f Max;
+        uint32 Escape;
+    };
+    struct FTriangle
+    {
+        FVector3f A;
+        uint32 Slot;
+        FVector3f E1;
+        uint32 Pad1;
+        FVector3f E2;
+        uint32 Pad2;
+    };
+    struct FInstance
+    {
+        FVector4f Inverse[3];
+        uint32 Root, End, Pad1, Pad2;
+    };
+    // The compute shader indexes the three buffers in units of float4.
+    static_assert(sizeof(FNode) == 32 && sizeof(FTriangle) == 48 && sizeof(FInstance) == 64);
+    FVector Anchor = FVector::ZeroVector;
+    uint32 Root = 0;
+    TArray<FNode> Nodes;
+    TArray<FTriangle> Triangles;
+    TArray<FInstance> Instances;
+};
+
+// Replaces the single debug snapshot, or releases it on null. Game thread only.
+RENDERER_API void SetDeferredToonBVH(FSceneInterface* Scene, TUniquePtr<FToonBVHSnapshot> Data);
+#endif

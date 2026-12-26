@@ -5,6 +5,10 @@
 #include "Widgets/Docking/SDockTab.h"
 #include "ToolMenus.h"
 #include "HAL/IConsoleManager.h"
+#include "Engine/World.h"
+
+void ShutdownToonBVHSnapshot();
+void CleanupToonBVHSnapshot(UWorld*, bool, bool);
 
 class FDeferredToonDebuggerModule : public IModuleInterface
 {
@@ -12,9 +16,11 @@ class FDeferredToonDebuggerModule : public IModuleInterface
     TWeakPtr<SDockTab> Tab;
     TUniquePtr<FAutoConsoleCommand> OpenCommand;
     const FName TabName = TEXT("ToonLightingDebugger");
+    FDelegateHandle BVHCleanup;
 public:
     virtual void StartupModule() override
     {
+        BVHCleanup = FWorldDelegates::OnWorldCleanup.AddStatic(&CleanupToonBVHSnapshot);
         FGlobalTabmanager::Get()->RegisterNomadTabSpawner(TabName,
             FOnSpawnTab::CreateRaw(this, &FDeferredToonDebuggerModule::Spawn))
             .SetDisplayName(FText::FromString(TEXT("Toon 光照调试 / Lighting Debugger")))
@@ -46,6 +52,8 @@ public:
     }
     virtual void ShutdownModule() override
     {
+        FWorldDelegates::OnWorldCleanup.Remove(BVHCleanup);
+        ShutdownToonBVHSnapshot();
         SetDeferredToonStrokeTarget(nullptr,nullptr,FTransform::Identity);
         OpenCommand.Reset();
         if (auto Widget = Panel.Pin()) { Widget->StopPreview(); }

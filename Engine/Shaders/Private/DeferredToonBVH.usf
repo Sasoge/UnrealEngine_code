@@ -1,0 +1,169 @@
+// Editor-only diagnostic. Both levels use preorder nodes with an escape index.
+// Traversal is software compute and does not require a hardware RT pipeline.
+#include "Common.ush"
+#include "DeferredShadingCommon.ush"
+
+Texture2D InputColor;
+Texture2D ReceiverData;
+Texture2D DecalCoverage;
+StructuredBuffer<float4> BVHNodes;
+StructuredBuffer<float4> BVHTriangles;
+StructuredBuffer<float4> BVHInstances;
+RWTexture2D<float4> TraceOutput;
+float3 CameraInScene;
+int2 ProbeMin;
+int2 ProbeSize;
+uint TopRoot;
+uint ProbeMode;
+
+float3 SafeInv(float3 D)
+{
+    return (step(0.0f, D) * 2.0f - 1.0f) / max(abs(D), 1e-12f);
+}
+
+bool IntersectsBox(float3 O, float3 InvD, float3 Lo, float3 Hi, float MaxT)
+{
+    const float3 A = (Lo-O)*InvD, B = (Hi-O)*InvD;
+    const float3 L = min(A,B), H = max(A,B);
+    return max(max(L.x,L.y),max(L.z,1.0f)) <= min(min(H.x,H.y),min(H.z,MaxT));
+}
+
+struct FBVHHit
+{
+    float T;
+    uint Instance;
+    uint Slot;
+    float3 Normal;
+    uint Visits;
+};
+
+void TraceMesh(uint Inst, float3 O, float3 D, inout FBVHHit Hit)
+{
+    const float4 X=BVHInstances[4*Inst], Y=BVHInstances[4*Inst+1], Z=BVHInstances[4*Inst+2];
+    const uint2 Range=asuint(BVHInstances[4*Inst+3].xy);
+    const float3 LocalO=float3(dot(X,float4(O,1)),dot(Y,float4(O,1)),dot(Z,float4(O,1)));
+    // Preserve the world-space ray parameter under non-uniform and negative scales.
+    const float3 LocalD=float3(dot(X.xyz,D),dot(Y.xyz,D),dot(Z.xyz,D));
+    const float3 Inv=SafeInv(LocalD);
+    uint I=Range.x;
+    [loop] while (I<Range.y && Hit.Visits<2048)
+    {
+        ++Hit.Visits;
+        const float4 Lo=BVHNodes[2*I], Hi=BVHNodes[2*I+1];
+        const uint Code=asuint(Lo.w);
+        if (!IntersectsBox(LocalO,Inv,Lo.xyz,Hi.xyz,Hit.T))
+        {
+            I=asuint(Hi.w);
+            continue;
+        }
+        ++I;
+        if (Code==0) continue;
+        [loop] for(uint K=0;K<(Code&7u);++K)
+        {
+            const uint Index=((Code>>3u)+K)*3;
+            const float4 A=BVHTriangles[Index];
+            const float3 E1=BVHTriangles[Index+1].xyz, E2=BVHTriangles[Index+2].xyz;
+            const float3 P=cross(LocalD,E2);
+            const float Det=dot(P,E1);
+            if (abs(Det)<1e-9f) continue;
+            const float3 Delta=LocalO-A.xyz;
+            const float U=dot(Delta,P)/Det;
+            if (U<0 || U>1) continue;
+            const float3 Q=cross(Delta,E1);
+            const float V=dot(LocalD,Q)/Det;
+            const float T=dot(E2,Q)/Det;
+            if (V>=0 && U+V<=1 && T>1.0f && T<Hit.T)
+            {
+                Hit.T=T;
+                Hit.Instance=Inst+1u;
+                Hit.Slot=asuint(A.w);
+                if (ProbeMode==5)
+                {
+                    const float3 N=cross(E1,E2);
+                    Hit.Normal=normalize(X.xyz*N.x + Y.xyz*N.y + Z.xyz*N.z);
+                    if (dot(Hit.Normal,D)>0) Hit.Normal=-Hit.Normal;
+                }
+            }
+        }
+    }
+}
+
+FBVHHit TraceScene(float3 O, float3 D)
+{
+    FBVHHit Hit=(FBVHHit)0;
+    Hit.T=35000.0f;
+    const float3 Inv=SafeInv(D);
+    uint I=TopRoot;
+    const uint End=asuint(BVHNodes[2*I+1].w);
+    [loop] while (I<End && Hit.Visits<2048)
+    {
+        ++Hit.Visits;
+        const float4 Lo=BVHNodes[2*I], Hi=BVHNodes[2*I+1];
+        if (!IntersectsBox(O,Inv,Lo.xyz,Hi.xyz,Hit.T))
+        {
+            I=asuint(Hi.w);
+            continue;
+        }
+        ++I;
+        const uint Code=asuint(Lo.w);
+        if (Code!=0) TraceMesh(Code-1,O,D,Hit);
+    }
+    return Hit;
+}
+
+[numthreads(8,8,1)]
+void MainCS(uint2 Local : SV_DispatchThreadID)
+{
+    if (any(Local>=uint2(ProbeSize))) return;
+    const int2 Pixel=int2(Local)+ProbeMin;
+    const float2 SV=float2(Pixel)+0.5;
+    const float2 UV=SV*View.BufferSizeAndInvSize.zw;
+    const float Tag=ReceiverData.Load(int3(Pixel,0)).a;
+    const float Decal=DecalCoverage.SampleLevel(GlobalPointClampedSampler,UV,0).r;
+    const float4 Source=InputColor.Load(int3(Pixel,0));
+    float4 Result=ProbeMode==6 ? 0 : Source;
+    [branch] if (Tag < -0.5f || Decal>0.5f)
+    {
+        const float DeviceZ=SceneTexturesStruct.SceneDepthTexture.Load(int3(Pixel,0)).r;
+        const FGBufferData Surface=GetGBufferData(UV);
+        if (DeviceZ>0 && Surface.Roughness<=0.12f)
+        {
+            float3 Color=float3(0.06,1.0,0.4);
+            [branch] if (ProbeMode!=1)
+            {
+                const float3 N=normalize(Surface.WorldNormal);
+                const float3 Offset=SvPositionToTranslatedWorld(float4(SV,DeviceZ,1))-View.TranslatedWorldCameraOrigin;
+                const float3 D=reflect(normalize(Offset),N);
+                const float3 Origin=CameraInScene+Offset+N*0.6;
+                const FBVHHit Hit=TraceScene(Origin,D);
+                const bool Overflow=Hit.Visits>=2048;
+                const bool HasHit=Hit.Instance!=0 && !Overflow;
+                const float3 Relative=Offset+N*0.6+D*Hit.T;
+                const float4 Clip=mul(float4(Relative+View.TranslatedWorldCameraOrigin,1),View.TranslatedWorldToClip);
+                const bool Outside=Clip.w<=0 || any(abs(Clip.xy)>Clip.w);
+                if (ProbeMode==6)
+                {
+                    // R: distance (cm), -1 miss, -2 budget; G: visits; B: outside frustum; A: local slot+1.
+                    TraceOutput[Pixel]=float4(Overflow?-2.0f:(HasHit?Hit.T:-1.0f),Hit.Visits,HasHit&&Outside?1:0,HasHit?Hit.Slot+1u:0u);
+                    return;
+                }
+                Color=float3(0.013,0.028,0.055);
+                if (HasHit)
+                {
+                    if (ProbeMode==2)
+                    {
+                        uint H=Hit.Instance*1664525u + Hit.Slot*1013904223u;
+                        H=(H^(H>>16u))*2246822519u;
+                        Color=0.06f+0.85f*float3(H&255u,(H>>8u)&255u,(H>>16u)&255u)/255.0f;
+                    }
+                    else if (ProbeMode==3) Color=(1.0f/(1.0f+Hit.T/1500.0f)).xxx;
+                    else if (ProbeMode==4) Color=Outside?float3(1.0,0.32,0.035):float3(0.02,0.6,0.95);
+                    else Color=0.5f+0.49f*Hit.Normal;
+                }
+                if (Overflow) Color=float3(1,0,1);
+            }
+            Result=float4(Color,Source.a);
+        }
+    }
+    TraceOutput[Pixel]=Result;
+}
