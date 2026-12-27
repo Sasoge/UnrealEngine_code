@@ -16,11 +16,13 @@
 #include "ScenePrivate.h"
 #include "SceneTextureParameters.h"
 #include "TextureResource.h"
+#include "UnrealEngine.h"
 #include "VirtualShadowMaps/VirtualShadowMapArray.h"
 
 extern int32 GDistanceFieldOffsetDataStructure;
 extern int32 GDFShadowCompactCulledObjects;
 extern int32 GShadowScatterTileCulling;
+extern float GShadowCullTileWorldSize;
 extern float GDFShadowTwoSidedMeshDistanceBiasScale;
 
 namespace ToonBVHDebug
@@ -37,6 +39,10 @@ static TAutoConsoleVariable<int32> SDFMode(
     TEXT("24 hit diffuse (unshadowed), 26 hit diffuse with main-light VSM, 27 VSM coverage (green lit, blue blocked, ")
     TEXT("red unavailable, black back-facing, gray no surface). 30/31 hit diffuse with Global/Mesh SDF sun shadows, ")
     TEXT("32/33 corresponding visibility (same colors as 27). Positive modes override r.Toon.BVH."),
+    ECVF_RenderThreadSafe);
+static TAutoConsoleVariable<int32> CacheShadowTiles(
+    TEXT("r.Toon.SDF.CacheShadowTiles"), 1,
+    TEXT("Reuse Mesh SDF sun caster lists while light, object data and culling bounds are unchanged. 0 rebuilds each frame."),
     ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> SDFRetry(
     TEXT("r.Toon.SDF.Retry"), 1,
@@ -57,11 +63,66 @@ static TAutoConsoleVariable<int32> Dump(
     TEXT("Change to a positive integer for one raw hit readback in Saved/ToonBVH. Exclude this frame from timings."),
     ECVF_RenderThreadSafe);
 
+// Only the light-space index is persistent. The object buffer, atlas and
+// translated-world transform must still be bound from the current view.
+struct FMeshShadowTiles
+{
+    TRefCountPtr<FRDGPooledBuffer> Counts, Offsets, Indices;
+    FIntPoint GridSize = FIntPoint::ZeroValue;
+    FMatrix WorldToShadow = FMatrix::Identity;
+    FVector ViewOrigin = FVector::ZeroVector;
+    double SafeMove = -1;
+    float TileSize = 0;
+    float ViewDistanceScale = 0;
+    int32 NumObjects = 0;
+    bool bShortIndices = false;
+
+    // CullObjectsForShadowCS tests min/max draw distance even for a directional
+    // light. By the triangle inequality, a move shorter than the nearest cutoff
+    // cannot change membership. Only scan once on the first move after a build.
+    bool AllowsCamera(const FScene& Scene, FVector Eye)
+    {
+        const double Moved = FVector::Distance(Eye, ViewOrigin);
+        if (Moved == 0) return true;
+        if (SafeMove < 0)
+        {
+            SafeMove = TNumericLimits<double>::Max();
+            for (const FPrimitiveAndInstance& Object : Scene.DistanceFieldSceneData.PrimitiveInstanceMapping)
+            {
+                const int32 Index = Object.Primitive->GetIndex();
+                if (!Scene.PrimitiveBounds.IsValidIndex(Index)) { SafeMove = 0; break; }
+                const FPrimitiveBounds& Bounds = Scene.PrimitiveBounds[Index];
+                const float Min = FMath::Abs(Bounds.MinDrawDistance);
+                const float Max = FMath::Max(0.f, Bounds.MaxCullDistance) * ViewDistanceScale;
+                if (Min <= 0 && Max <= 0) continue;
+                const FVector Center = Object.Origin + FVector(Object.WorldBoundsRelativeToOrigin.GetCenter());
+                const double Distance = FVector::Distance(ViewOrigin, Center);
+                // Leave slack for the float comparisons in the translated GPU cull.
+                const double Slack = 1.0 + 1.e-5 * Distance;
+                if (Min > 0) SafeMove = FMath::Min(SafeMove, FMath::Abs(Distance - Min) - Slack);
+                if (Max > 0) SafeMove = FMath::Min(SafeMove, FMath::Abs(Distance - Max) - Slack);
+                if (SafeMove <= Moved) return false;
+            }
+        }
+        return Moved < SafeMove;
+    }
+
+    void Bind(FRDGBuilder& GraphBuilder, FLightTileIntersectionParameters& Out) const
+    {
+        Out.ShadowTileListGroupSize = GridSize;
+        Out.ShadowMaxObjectsPerTile = GAverageObjectsPerShadowCullTile;
+        Out.ShadowTileNumCulledObjects = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(Counts), PF_R32_UINT);
+        Out.ShadowTileStartOffsets = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(Offsets), PF_R32_UINT);
+        Out.ShadowTileArrayData = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(Indices), bShortIndices ? PF_R16_UINT : PF_R32_UINT);
+    }
+};
+
 class FStorage : public FRenderResource
 {
 public:
     FSceneInterface* Owner = nullptr;
     TUniquePtr<FToonBVHSnapshot> Pending;
+    FMeshShadowTiles ShadowTiles;
     TRefCountPtr<FRDGPooledBuffer> Nodes, Triangles, Instances;
     TRefCountPtr<FRDGPooledBuffer> Attributes, Bindings, Colors;
     FVector Anchor = FVector::ZeroVector;
@@ -71,6 +132,7 @@ public:
     {
         Owner = nullptr;
         Pending.Reset();
+        ShadowTiles = {};
         Nodes.SafeRelease();
         Triangles.SafeRelease();
         Instances.SafeRelease();
@@ -330,18 +392,24 @@ static const FLightSceneProxy* BindHitLighting(FRDGBuilder& GraphBuilder, const 
 static bool BindMeshShadowTiles(FRDGBuilder& GraphBuilder, const FViewInfo& View,
     const FLightSceneProxy* Sun, FTraceCS::FParameters& P)
 {
-    const auto& Data = View.Family->Scene->GetRenderScene()->DistanceFieldSceneData;
+    const FScene& Scene = *View.Family->Scene->GetRenderScene();
+    const auto& Data = Scene.DistanceFieldSceneData;
+    auto& Cache = SharedMeshes.ShadowTiles;
     if (!GShadowScatterTileCulling || !DoesPlatformSupportDistanceFieldShadowing(View.GetShaderPlatform()) ||
         Data.NumObjectsInBuffer == 0 || !Data.DistanceFieldBrickVolumeTexture || !Data.AssetDataBuffer ||
         (GDistanceFieldOffsetDataStructure == 2 ? !Data.IndirectionAtlas : !Data.IndirectionTable))
     {
+        Cache = {};
         return false;
     }
 
-    RDG_EVENT_SCOPE(GraphBuilder, "ToonSDF.MeshShadowTiles");
-    const auto& Field = View.GlobalDistanceFieldInfo.ParameterData;
-    const FVector4f Outer = Field.TranslatedCenterAndExtent[Field.NumGlobalSDFClipmaps - 1];
-    const FVector Center = FVector(Outer.X, Outer.Y, Outer.Z) - View.ViewMatrices.GetPreViewTranslation();
+    const auto& Info = View.GlobalDistanceFieldInfo;
+    const int32 Last = Info.ParameterData.NumGlobalSDFClipmaps - 1;
+    const FVector4f Outer = Info.ParameterData.TranslatedCenterAndExtent[Last];
+    // Key by the unshifted clipmap. Subtracting the float pre-view offset from
+    // the translated center would otherwise change the key during camera motion.
+    const FVector Center = Info.Clipmaps.IsValidIndex(Last) ? Info.Clipmaps[Last].Bounds.GetCenter()
+        : FVector(Outer.X, Outer.Y, Outer.Z) - View.ViewMatrices.GetPreViewTranslation();
     // Pad by the maximum local refinement reach beyond a coarse GDF intersection.
     const double Radius = FMath::Sqrt(3.0) * Outer.W + 700.0;
     const FMatrix WorldToShadow = FTranslationMatrix(-Center) *
@@ -352,11 +420,38 @@ static bool BindMeshShadowTiles(FRDGBuilder& GraphBuilder, const FViewInfo& View
     P.TwoSidedMeshDistanceBiasScale = GDFShadowTwoSidedMeshDistanceBiasScale;
     P.ShadowObjects = DistanceField::SetupObjectBufferParameters(GraphBuilder, Data);
     P.ShadowAtlas = DistanceField::SetupAtlasParameters(GraphBuilder, Data);
+    const FVector Eye = View.ViewMatrices.GetViewOrigin();
+    const float Scale = GetCachedScalabilityCVars().ViewDistanceScale;
+    const bool bAllowCache = CacheShadowTiles.GetValueOnRenderThread() != 0 && GDFShadowCompactCulledObjects &&
+        GNumExplicitGPUsForRendering == 1 && !Data.HasPendingUploads();
+    if (bAllowCache && Cache.Indices && Cache.WorldToShadow == WorldToShadow && Cache.TileSize == GShadowCullTileWorldSize &&
+        Cache.NumObjects == Data.NumObjectsInBuffer && Cache.bShortIndices == Data.CanUse16BitObjectIndices() &&
+        Cache.ViewDistanceScale == Scale && Cache.AllowsCamera(Scene, Eye))
+    {
+        Cache.Bind(GraphBuilder, P.ShadowTiles);
+        return true;
+    }
+
+    Cache = {};
+    RDG_EVENT_SCOPE(GraphBuilder, "ToonSDF.MeshShadowTiles");
     FDistanceFieldCulledObjectBufferParameters Culled;
     const FVector4f Bounds(Outer.X, Outer.Y, Outer.Z, float(Radius) + P.HitShadowDistance);
     CullDistanceFieldObjectsForLight(GraphBuilder, View, Sun, DFPT_SignedDistanceField, WorldToShadow,
         0, nullptr, FVector::ZeroVector, Bounds, float(Radius), /*bCullingForDirectShadowing*/ false,
         /*bCullHeightfieldsNotInAtlas*/ false, P.ShadowObjects, Culled, P.ShadowTiles);
+    if (bAllowCache)
+    {
+        Cache.NumObjects = Data.NumObjectsInBuffer;
+        Cache.bShortIndices = Data.CanUse16BitObjectIndices();
+        Cache.WorldToShadow = WorldToShadow;
+        Cache.ViewOrigin = Eye;
+        Cache.TileSize = GShadowCullTileWorldSize;
+        Cache.ViewDistanceScale = Scale;
+        Cache.GridSize = P.ShadowTiles.ShadowTileListGroupSize;
+        Cache.Counts = GraphBuilder.ConvertToExternalBuffer(P.ShadowTiles.ShadowTileNumCulledObjects->GetParent());
+        Cache.Offsets = GraphBuilder.ConvertToExternalBuffer(P.ShadowTiles.ShadowTileStartOffsets->GetParent());
+        Cache.Indices = GraphBuilder.ConvertToExternalBuffer(P.ShadowTiles.ShadowTileArrayData->GetParent());
+    }
     return true;
 }
 
@@ -398,6 +493,11 @@ void SetToonSDFSurfaces(FSceneInterface* Scene, TUniquePtr<FToonBVHSnapshot> Dat
             S.Pending = MoveTemp(Data);
         }
     });
+}
+
+void InvalidateToonMeshShadowTiles(const FSceneInterface* Scene)
+{
+    if (ToonBVHDebug::SharedMeshes.Owner == Scene) { ToonBVHDebug::SharedMeshes.ShadowTiles = {}; }
 }
 
 bool IsToonSDFObjectGridRequested(const FSceneInterface* Scene)
@@ -601,6 +701,7 @@ FScreenPassTextureSlice AddToonBVHDebugPass(FRDGBuilder& GraphBuilder, const FVi
     using namespace ToonBVHDebug;
     const int32 BVH = ToonBVHDebug::Mode.GetValueOnRenderThread();
     const int32 SDF = SDFMode.GetValueOnRenderThread();
+    if (!WantsMeshShadow(SDF) && SharedMeshes.ShadowTiles.Indices) { SharedMeshes.ShadowTiles = {}; }
     if ((BVH <= 0 && SDF <= 0) || View.bIsSceneCapture || View.bIsReflectionCapture || !View.IsPerspectiveProjection() ||
         View.GetFeatureLevel() < ERHIFeatureLevel::SM5 || !IsPCPlatform(View.GetShaderPlatform()) || !Input.IsValid())
     {

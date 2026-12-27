@@ -24,6 +24,9 @@
 #include "UnrealEngine.h"
 #include "InstanceDataSceneProxy.h"
 #include "Lumen/Lumen.h"
+#if WITH_EDITOR
+#include "PostProcess/DeferredToonBVHDebug.h"
+#endif
 
 DECLARE_GPU_STAT(DistanceFields);
 
@@ -549,6 +552,10 @@ void FDistanceFieldSceneData::UpdateDistanceFieldObjectBuffers(
 		if (HasPendingUploads())
 		{
 			QUICK_SCOPE_CYCLE_COUNTER(STAT_UploadDistanceFieldObjectDataAndBounds);
+#if WITH_EDITOR
+			// Uploads can change bounds and recycle object indices without resizing the buffer.
+			InvalidateToonMeshShadowTiles(Scene);
+#endif
 
 			// Upload DF object data and bounds
 			check(NumObjectsInBuffer <= MAX_INSTANCE_ID);
