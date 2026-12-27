@@ -18,6 +18,7 @@
 #include "TextureResource.h"
 #include "UnrealEngine.h"
 #include "VirtualShadowMaps/VirtualShadowMapArray.h"
+#include "VirtualShadowMaps/ToonStructureLighting.h"
 
 extern int32 GDistanceFieldOffsetDataStructure;
 extern int32 GDFShadowCompactCulledObjects;
@@ -43,6 +44,11 @@ static TAutoConsoleVariable<int32> SDFMode(
 static TAutoConsoleVariable<int32> CacheShadowTiles(
     TEXT("r.Toon.SDF.CacheShadowTiles"), 1,
     TEXT("Reuse Mesh SDF sun caster lists while light, object data and culling bounds are unchanged. 0 rebuilds each frame."),
+    ECVF_RenderThreadSafe);
+static TAutoConsoleVariable<int32> SDFStructure(
+    TEXT("r.Toon.SDF.Structure"), 2,
+    TEXT("SM6 mirror hit shading for registered bars: 0 off, 1 representative faces, 2 faces and thin-bar coverage, ")
+    TEXT("3 diagnostics (red faces, green coverage correction, blue registered hit)."),
     ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> SDFRetry(
     TEXT("r.Toon.SDF.Retry"), 2,
@@ -190,8 +196,9 @@ class FTraceCS : public FGlobalShader
     class FHitSDF : SHADER_PERMUTATION_INT("TOON_HIT_SDF", 3); // 0 off, 1 global, 2 mesh
     class FAtlasLayout : SHADER_PERMUTATION_INT("OFFSET_DATA_STRUCT", 3);
     class FCompactTiles : SHADER_PERMUTATION_BOOL("COMPACT_CULLED_SHADOW_OBJECTS");
+    class FHitStructure : SHADER_PERMUTATION_BOOL("TOON_HIT_STRUCTURE");
     using FPermutationDomain = TShaderPermutationDomain<FUseGlobalSDF, FUseSurface, FUseMesh, FRetry, FShadeHits, FHitVSM,
-        FHitSDF, FAtlasLayout, FCompactTiles>;
+        FHitSDF, FAtlasLayout, FCompactTiles, FHitStructure>;
     BEGIN_SHADER_PARAMETER_STRUCT(FParameters,)
         SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
         SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneUniformParameters, Scene)
@@ -201,6 +208,10 @@ class FTraceCS : public FGlobalShader
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint4>, SurfaceColors)
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<FToonHitBox>, HitBoxes)
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<FToonHitStyle>, HitStyles)
+        SHADER_PARAMETER_STRUCT_INCLUDE(FToonVSMReceiverParameters, MirrorRows)
+        SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float2>, HitSections)
+        SHADER_PARAMETER(FVector2f, HitStructureWidths)
+        SHADER_PARAMETER(uint32, HitStructureMode)
         SHADER_PARAMETER(uint32, HitBoxCount)
         SHADER_PARAMETER(FVector3f, HitLightDirection)
         SHADER_PARAMETER(FVector3f, HitLightColor)
@@ -237,6 +248,7 @@ class FTraceCS : public FGlobalShader
     {
         const FPermutationDomain Permutation(P.PermutationId);
         return IsFeatureLevelSupported(P.Platform, ERHIFeatureLevel::SM5) && IsPCPlatform(P.Platform) &&
+            (!Permutation.Get<FHitStructure>() || (Permutation.Get<FShadeHits>() && IsFeatureLevelSupported(P.Platform, ERHIFeatureLevel::SM6))) &&
             (!Permutation.Get<FHitSDF>() || (Permutation.Get<FShadeHits>() && !Permutation.Get<FHitVSM>())) &&
             (Permutation.Get<FHitSDF>() == 2 ? DoesPlatformSupportDistanceFieldShadowing(P.Platform)
                 : (!Permutation.Get<FAtlasLayout>() && !Permutation.Get<FCompactTiles>())) &&
@@ -668,6 +680,20 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
     if (bReadColor && WantsHitVSM(Setting))
     {
         UE_LOG(LogTemp, Display, TEXT("ToonSDF VSM: view %d, sun map %d, sampling %d"), ViewIndex, P->HitSunVSM, int32(bSampleVSM));
+    }
+    const int32 StructureMode = SDFStructure.GetValueOnRenderThread();
+    const FToonStructureView* Structure = bShadeHits && !ShowsVisibility(Setting) && StructureMode > 0 &&
+        View.GetFeatureLevel() >= ERHIFeatureLevel::SM6 ? PrepareToonStructureLighting(GraphBuilder, View) : nullptr;
+    const bool bUseStructure = Structure && Structure->Shading == 1 && !Structure->PhysicalSections.IsEmpty() &&
+        uint32(Structure->PhysicalSections.Num()) == Structure->Receivers.ToonVSMRowCount;
+    Permutation.Set<FTraceCS::FHitStructure>(bUseStructure);
+    if (bUseStructure)
+    {
+        P->MirrorRows = Structure->Receivers;
+        P->HitStructureMode = FMath::Min(StructureMode, 3);
+        P->HitStructureWidths = Structure->WidthRange;
+        P->HitSections = GraphBuilder.CreateSRV(CreateStructuredBuffer(
+            GraphBuilder, TEXT("ToonSDF.HitSections"), MakeConstArrayView(Structure->PhysicalSections)));
     }
     TShaderMapRef<FTraceCS> Shader(View.ShaderMap, Permutation);
     FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("Toon%s Mode%d %dx%d", bSDF ? TEXT("SDF") : TEXT("BVH"), P->ProbeMode, Rect.Width(), Rect.Height()),

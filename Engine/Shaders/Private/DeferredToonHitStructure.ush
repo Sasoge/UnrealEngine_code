@@ -1,0 +1,122 @@
+#pragma once
+
+#include "DeferredToonStructure.ush"
+
+StructuredBuffer<float2> HitSections;
+float2 HitStructureWidths;
+uint HitStructureMode;
+
+struct FToonMirrorSample
+{
+    float3 Color;
+    float Status;
+    float T;
+    float Row;
+    float Blend;
+    float Thin;
+    float Density;
+    float ReceiverDepth;
+};
+
+// Differentiate the reflected ray across the bar. A convex reflector can
+// shrink the same bar far more than a planar mirror at the same distance.
+float MirrorRayDelta(int2 Pixel, float3 Incident, float3 N, float3 D, float3 Across)
+{
+    int2 Q = clamp(Pixel, ProbeMin, ProbeMin + ProbeSize - 1);
+    float3 Other = DecodeNormal(SceneTexturesStruct.GBufferATexture.Load(int3(Q, 0)).xyz);
+    float3 Delta = reflect(Incident, normalize(Other)) - D;
+    return dot(N, Other) > 0.98f && dot(Delta, Delta) < 0.01f ? dot(Delta, Across) : 0;
+}
+
+FToonMirrorSample ShadeStructuredHit(int2 Pixel, float3 Offset, float3 N, float3 D, float T, float3 P,
+    float3 MeshNormal, float3 GeometricNormal, FToonHitMaterial Material, float Status)
+{
+    FToonMirrorSample S = (FToonMirrorSample)0;
+    S.T = T;
+    S.Status = Status;
+    S.ReceiverDepth = length(Offset);
+    FToonVSMFaces F = GetToonVSMFaces(P);
+    float Weight = 0;
+    float3 QueryNormal = MeshNormal;
+    [branch] if (F.Active)
+    {
+        uint Row = (F.Key - 1u) / 4096u;
+        S.Row = float(Row + 1u);
+        // The eye at the hit is the reflector, not the main camera.
+        F.U *= dot(D, F.U) > 0 ? -1 : 1;
+        F.V *= dot(D, F.V) > 0 ? -1 : 1;
+        float2 Facing = abs(float2(dot(D, F.U), dot(D, F.V)));
+        float2 Area = Facing * HitSections[Row].yx;
+        Weight = Area.x / max(Area.x + Area.y, 1.e-6f);
+        float3 Axis = ToonStructureRows[4u * Row + 3u].xyz;
+        float3 Across = cross(normalize(Axis), D) / max(length(Facing), 1.e-5f);
+        float3 I = normalize(Offset);
+        float2 Bend;
+        Bend.x = MirrorRayDelta(Pixel + int2(1,0), I, N, D, Across) - MirrorRayDelta(Pixel - int2(1,0), I, N, D, Across);
+        Bend.y = MirrorRayDelta(Pixel + int2(0,1), I, N, D, Across) - MirrorRayDelta(Pixel - int2(0,1), I, N, D, Across);
+        float Footprint = max((S.ReceiverDepth + T) * 2 * View.ViewSizeAndInvSize.z / max(abs(View.ViewToClip[0][0]), 0.001f),
+            0.5f * T * length(Bend));
+        float Width = 2 * (Area.x + Area.y) / max(length(Facing), 1.e-5f);
+        float Pitch = abs(dot(Across, F.U)) * length(Axis);
+        float Pixels = Width / max(Footprint, 1.e-5f);
+        S.Blend = length(Facing) > 0.05f ? 1 - smoothstep(HitStructureWidths.x, HitStructureWidths.y, Pixels) : 0;
+        // A standalone post has no repeat period. Its stored spacing may be a placeholder.
+        if (ToonStructureRows[4u * Row].w > 1)
+            S.Thin = S.Blend * (1 - smoothstep(0.65f, 1.6f, Pixels));
+        S.Density = saturate(Width / max(Pitch, 1.e-5f));
+        // A back-facing bevel can still correspond to a sunlit representative face.
+        float3 Best = dot(F.U, HitLightDirection) > dot(F.V, HitLightDirection) ? F.U : F.V;
+        if (S.Blend > 0 && dot(Best, HitLightDirection) > dot(MeshNormal, HitLightDirection)) QueryNormal = Best;
+    }
+    float Visibility = ToonHitVisibility(P, QueryNormal, GeometricNormal).z;
+    [branch] if (S.Blend < 1)
+        S.Color = ShadeToonHit(P, MeshNormal, Material, Visibility);
+    [branch] if (S.Blend > 0)
+    {
+        float3 U = ShadeToonHit(P, F.U, Material, Visibility);
+        float3 V = ShadeToonHit(P, F.V, Material, Visibility);
+        float3 Representative = lerp(sqrt(max(V, 0)), sqrt(max(U, 0)), Weight);
+        S.Color = lerp(S.Color, Representative * Representative, S.Blend);
+    }
+    return S;
+}
+
+// Only mix a registered thin bar with a confirmed deeper hit through a gap.
+// No second ray, history or full-screen texture. Never borrow from misses.
+groupshared float4 MirrorColorT[64];
+groupshared float4 MirrorRowData[64];
+
+void ResolveMirrorRows(inout FToonMirrorSample S, uint Lane)
+{
+    if (HitStructureMode < 2) return;
+    MirrorColorT[Lane] = float4(S.Color, S.T);
+    MirrorRowData[Lane] = float4(S.Row, S.Thin, S.Density, S.ReceiverDepth);
+    GroupMemoryBarrierWithGroupSync();
+    float Mix = 0;
+    bool Bar = S.Row > 0;
+    [branch] if (S.Status > 0 && (!Bar || S.Thin > 0))
+    {
+        int2 C = int2(Lane & 7u, Lane >> 3u);
+        float3 Other = 0;
+        float Total = 0;
+        [loop] for (int Y = max(0, C.y - 1); Y <= min(7, C.y + 1); ++Y)
+        [loop] for (int X = max(0, C.x - 1); X <= min(7, C.x + 1); ++X)
+        {
+            uint J = Y * 8 + X;
+            float4 Row = MirrorRowData[J];
+            float4 Tap = MirrorColorT[J];
+            float Delta = Bar ? Tap.w - S.T : S.T - Tap.w;
+            if ((Row.x > 0) == Bar || Tap.w <= 0 || Delta < 4 || Delta > 700 ||
+                abs(S.ReceiverDepth - Row.w) > max(1.0f, 0.02f * S.ReceiverDepth)) continue;
+            float W = X == C.x || Y == C.y ? 1.0f : 0.5f;
+            float Amount = Bar ? S.Thin * (1 - S.Density) : Row.y * Row.z;
+            Other += W * Amount * (Tap.rgb - S.Color);
+            Mix += W * Amount;
+            Total += W;
+        }
+        float Norm = rcp(max(1.0f, Total));
+        S.Color += Other * Norm;
+        Mix *= Norm;
+    }
+    if (HitStructureMode == 3) S.Color = float3(S.Blend, Mix, Bar ? 1 : 0);
+}

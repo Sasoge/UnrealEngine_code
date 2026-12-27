@@ -600,6 +600,9 @@ static FToonStructureView* GetOrUploadStructure(FRDGBuilder& GraphBuilder, const
         Section.Reserve(Rows.Num());
         for (const FRow& Row : Rows) { Section.Add(Row.PhysicalSection); }
         ProjectToonCoverage(View, Entry, MakeConstArrayView(Data), MakeConstArrayView(Section));
+#if WITH_EDITOR
+        Entry.PhysicalSections = MoveTemp(Section);
+#endif
     }
     Entry.WidthRange.X = FMath::Max(0.01f, FullPixels.GetValueOnRenderThread());
     Entry.WidthRange.Y = FMath::Max(Entry.WidthRange.X + 0.01f, FadePixels.GetValueOnRenderThread());

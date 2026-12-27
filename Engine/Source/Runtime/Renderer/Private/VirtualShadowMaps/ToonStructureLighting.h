@@ -27,6 +27,10 @@ struct FToonStructureView
     FToonCoverageProjection Coverage;
     uint32 Shading = 0;
     FVector2f WidthRange = FVector2f::ZeroVector;
+#if WITH_EDITOR
+    // Unpadded cross sections, in row order. Mirror rays can hit off-screen rows.
+    TArray<FVector2f> PhysicalSections;
+#endif
 };
 
 struct FToonStructureFrame
