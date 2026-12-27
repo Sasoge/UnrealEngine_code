@@ -90,13 +90,16 @@ bool FindToonRetry(float3 O, float3 D, FProbeHit Coarse, inout uint4 Candidates,
     float4 Bounds = GlobalVolumeTranslatedCenterAndExtent[Clip];
     float Voxel = 2 * Bounds.w * GlobalVolumeTexelSize;
     float T = Cursor;
-    const float Limit = min(Coarse.T + 3200.0f, 35000.0f);
+    // A thin foreground silhouette can be a street away from the actual hit.
+    // Keep the short one-batch diagnostic budget unchanged.
+    const float Limit = min(Coarse.T + (TOON_SDF_RETRY == 2 ? 8000.0f : 3200.0f), 35000.0f);
+    const uint StepLimit = TOON_SDF_RETRY == 2 ? 56u : 20u;
     uint4 Previous;
     [unroll] for (uint J = 0; J < DISTANCE_FIELD_OBJECT_GRID_CELL_SIZE; ++J)
     {
         Previous[J] = UnpackObjectGridCellIndex(Candidates[J]).GPUSceneInstanceIndex;
     }
-    [loop] while (Steps < 20 && T < Limit)
+    [loop] while (Steps < StepLimit && T < Limit)
     {
         const float3 Position = O + D * T;
         // Never wrap a volume UV into the opposite side of the clipmap.
@@ -267,7 +270,7 @@ float QueryToonSurface(float3 O, float3 D, FProbeHit Coarse, out FToonHitMateria
     // Only a completed local miss may advance. The cursor, GDF step count
     // and node budget are shared across batches, including empty silhouettes.
     float Cursor = Coarse.T + Coarse.Expansion + Voxel;
-    const uint MaxRetries = TOON_SDF_RETRY == 2 ? 4u : TOON_SDF_RETRY;
+    const uint MaxRetries = TOON_SDF_RETRY == 2 ? 6u : TOON_SDF_RETRY;
     const uint MaxBatches = 1u + MaxRetries + (TOON_SDF_RETRY == 2 ? 1u : 0u);
     [loop] for (uint Attempt = 0; Attempt < MaxBatches; ++Attempt)
     {
