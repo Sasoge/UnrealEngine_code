@@ -22,12 +22,15 @@ float3 EnvironmentNormal(int2 P)
 
 // A single depth step is a silhouette, not evidence that the foreground is small.
 // Test opposite directions. A sloped plane also fails the two-sided ridge test.
-float2 EnvironmentPair(int2 P, int2 D, float Z, float InvFootprint, float3 N)
+float2 EnvironmentPair(int2 P, int2 Margin, int2 Delta, float Z, float InvFootprint, float3 N)
 {
-    if (!BarInside(P + D) || !BarInside(P - D)) return 0;
+    // Keep opposite taps independent. An incomplete pair reads the centre
+    // instead of crossing into another view, and contributes neither signal.
+    bool Valid = all(Margin >= abs(Delta));
+    int2 D = Valid ? Delta : 0;
     float2 Offset = (float2(EnvironmentDepth(P + D), EnvironmentDepth(P - D)) - Z) * InvFootprint;
     float Similarity = max(dot(N, EnvironmentNormal(P + D)), dot(N, EnvironmentNormal(P - D)));
-    return ToonDetailPair(Offset, Similarity);
+    return Valid ? ToonDetailPair(Offset, Similarity) : 0;
 }
 
 // The first ring recognizes subpixel changes. Wider probes see both boundaries
@@ -35,6 +38,8 @@ float2 EnvironmentPair(int2 P, int2 D, float Z, float InvFootprint, float3 N)
 float2 EnvironmentFootprint(int2 P, float Z, float InvFootprint, float3 N, out float Narrow)
 {
     const int2 Axes[4] = { int2(1,0), int2(0,1), int2(1,1), int2(1,-1) };
+    int2 Local = P - int2(View.ViewRectMin.xy);
+    int2 Margin = min(Local, int2(View.ViewSizeAndInvSize.xy) - 1 - Local);
     float2 Fine = 0;
     float2 Outer = 0;
     [unroll]
@@ -43,9 +48,9 @@ float2 EnvironmentFootprint(int2 P, float Z, float InvFootprint, float3 N, out f
         float Length = I < 2u ? 1.0 : 1.41421356;
         float Radius = EnvironmentSettings.x * 0.5 / Length;
         int R = max(1, int(ceil(Radius)));
-        float2 Close = EnvironmentPair(P, Axes[I], Z, InvFootprint, N);
+        float2 Close = EnvironmentPair(P, Margin, Axes[I], Z, InvFootprint, N);
         Fine = max(Fine, Close * saturate(Radius));
-        float2 Wide = EnvironmentPair(P, Axes[I] * R, Z, InvFootprint, N);
+        float2 Wide = EnvironmentPair(P, Margin, Axes[I] * R, Z, InvFootprint, N);
         Outer = max(Outer, Wide * saturate(Radius - 1));
     }
     Narrow = Fine.x;
@@ -167,18 +172,19 @@ void ResolveEnvironmentDetail(int2 P, inout float4 Color, inout float4 Ink, inou
         {
             int2 Q = Side == 0 ? P + D : P - D;
             float SameDepth = 1 - smoothstep(0.55, 1.65, abs(Offset[Side]));
-            if (SameDepth <= 0) continue;
+            // Test depth, owner, shading model and material together. Reject
+            // with zero weight so the reads need not wait on each other.
             float2 Neighbor = EnvironmentOwner(Q);
-            if (Neighbor.x != Owner.x || Neighbor.y <= 0) continue;
-            if (DecodeShadingModelId(SceneTexturesStruct.GBufferBTexture.Load(int3(Q,0)).a) != Model) continue;
+            uint OtherModel = DecodeShadingModelId(SceneTexturesStruct.GBufferBTexture.Load(int3(Q,0)).a);
             float OtherMetadata = HasMetadata ? EnvironmentMetadata.Load(int3(Q,0)).a : 0;
-            if (OtherMetadata < 0 || DecodeToonMaterialClass(OtherMetadata) != Material) continue;
+            bool Valid = SameDepth > 0 && Neighbor.x == Owner.x && Neighbor.y > 0 &&
+                OtherModel == Model && OtherMetadata >= 0 && DecodeToonMaterialClass(OtherMetadata) == Material;
             float3 OtherBase = SceneTexturesStruct.GBufferCTexture.Load(int3(Q,0)).rgb;
             float Contrast = length(Base - OtherBase) / max(0.06, length(Base + OtherBase));
-            float Amount = W * SameDepth * Neighbor.y * (1 - smoothstep(0.09, 0.42, Contrast));
-            Body += sqrt(max(BarScene.Load(int3(Q,0)).rgb,0)) * Amount;
+            float Amount = Valid ? W * SameDepth * Neighbor.y * (1 - smoothstep(0.09, 0.42, Contrast)) : 0;
+            Body += Valid ? sqrt(max(BarScene.Load(int3(Q,0)).rgb,0)) * Amount : 0;
 #if EXPORT_BAR_INK
-            Line += BarInk.Load(int3(Q,0)) * Amount;
+            Line += Valid ? BarInk.Load(int3(Q,0)) * Amount : 0;
 #endif
             Support += Amount;
         }

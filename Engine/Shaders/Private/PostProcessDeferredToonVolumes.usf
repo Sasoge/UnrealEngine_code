@@ -440,7 +440,7 @@ uint SelectDeferredToonLightBand(float Response, float ArtisticShadow)
     uint Selected = 0u;
     if (Response > 0.0f && ArtisticShadow < ToonShadowThreshold)
     {
-        for (uint Index = 1u; Index < min(LightBandCount, 8u); ++Index)
+        [unroll(7)] for (uint Index = 1u; Index < min(LightBandCount, 8u); ++Index)
         {
             if (Response >= TOON_VECTOR(LightBandParams, Index).x)
             {
@@ -489,12 +489,15 @@ bool FitToonBandCrossing(float2 UV, float Depth, float Response, float Threshold
     const float Radius = Specular ? 1.0 : 3.0;
     const float2 Axis[4] = { float2(-1,0), float2(1,0), float2(0,-1), float2(0,1) };
     float4 Taps;
+    // All four taps are required. Validate them together so a failed tap
+    // does not serialize the remaining depth and light reads.
+    bool ValidTaps = true;
     [unroll] for (uint I = 0; I < 4; ++I)
     {
         float2 TapUV = UV + Radius * Axis[I] * Input_ExtentInverse;
-        if (any(TapUV < Input_UVViewportBilinearMin) || any(TapUV > Input_UVViewportBilinearMax)) { return false; }
+        ValidTaps = ValidTaps && all(TapUV >= Input_UVViewportBilinearMin) && all(TapUV <= Input_UVViewportBilinearMax);
         float Z = SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler, TapUV, 0).r;
-        if (Z <= 0 || abs(ConvertFromDeviceZ(Z) - Depth) > max(1.0, Depth * 0.02)) { return false; }
+        ValidTaps = ValidTaps && Z > 0 && abs(ConvertFromDeviceZ(Z) - Depth) <= max(1.0, Depth * 0.02);
         if (Specular)
         {
             float3 RGB = SpecularBufferTexture.SampleLevel(GlobalPointClampedSampler, TapUV, 0).rgb * PrimaryView.OneOverPreExposure;
@@ -504,10 +507,11 @@ bool FitToonBandCrossing(float2 UV, float Depth, float Response, float Threshold
         {
             float R = EffectiveLightBufferTexture.SampleLevel(GlobalPointClampedSampler, TapUV, 0).a * PrimaryView.OneOverPreExposure;
             float TapShadow = SceneTexturesStruct.LightingBufferTexture.SampleLevel(GlobalPointClampedSampler, TapUV, 0).a;
-            if (abs(R - Response) > Response * 0.25 || TapShadow >= ToonShadowThreshold) { return false; }
+            ValidTaps = ValidTaps && abs(R - Response) <= Response * 0.25 && TapShadow < ToonShadowThreshold;
             Taps[I] = R;
         }
     }
+    if (!ValidTaps) { return false; }
     float2 Gradient = (Taps.yw - Taps.xz) / (2.0 * Radius);
     Span = abs(Gradient.x) + abs(Gradient.y);
     if (Span < max(1e-7, Response * 1e-6)) { return false; }
@@ -704,23 +708,26 @@ bool FitBroadSpecularCrossing(float2 UV, float Depth, float Response, float Thre
     float Support = 0;
     float2 Centroid = 0;
     float3 SecondMoment = 0;
+    // Issue one row of independent samples at a time. Keep the outer
+    // loop small enough for the four-volume variant of the shader.
     [loop] for (int Y = 0; Y < 5; ++Y)
     {
-        [loop] for (int X = 0; X < 5; ++X)
+        [unroll] for (int X = 0; X < 5; ++X)
         {
             float2 Position = Scale * float2(Axis[X],Axis[Y]);
             float2 TapUV = UV + Position * Input_ExtentInverse;
             float Z = SceneTexturesStruct.SceneDepthTexture.SampleLevel(GlobalPointClampedSampler, TapUV, 0).r;
-            if (Z <= 0 || abs(ConvertFromDeviceZ(Z) - Depth) > max(0.2, Depth * 0.025)) { continue; }
+            bool Valid = Z > 0 && abs(ConvertFromDeviceZ(Z) - Depth) <= max(0.2, Depth * 0.025);
             float R = ToonSpecularLuminance(SpecularBufferTexture.SampleLevel(GlobalBilinearClampedSampler, TapUV, 0).rgb * PrimaryView.OneOverPreExposure);
-            if (abs(R - Threshold) > 0.28 * Threshold) { continue; }
-            float Weight = Weights[X] * Weights[Y] / 625.0;
+            Valid = Valid && abs(R - Threshold) <= 0.28 * Threshold;
+            float Weight = Valid ? Weights[X] * Weights[Y] / 625.0 : 0;
+            float WeightedDelta = Valid ? Weight * (R - Threshold) : 0;
             // Centre about the threshold to keep the gradient accurate on flat HDR ramps.
             Support += Weight;
             Centroid += Weight * Position;
             SecondMoment += Weight * Position.xxy * Position.xyy;
-            Mean += Weight * (R - Threshold);
-            Moment += Weight * (R - Threshold) * Position;
+            Mean += WeightedDelta;
+            Moment += WeightedDelta * Position;
         }
     }
     // Near a silhouette the support is asymmetric. Fit the ramp on the
@@ -755,7 +762,7 @@ FToonSpecularBand ResolveToonSpecularBand(float3 VisibleSpecular, float2 UV, flo
     FToonSpecularBand Band = (FToonSpecularBand)0;
     Band.Distance = -1;
     float Response = ToonSpecularLuminance(VisibleSpecular);
-    if (Response <= 0) { return Band; }
+    [branch] if (Response <= 0) { return Band; }
 
     bool Multi = DirectSpecularStyle == 2u && SpecularBandCount > 0u;
     uint Count = Multi ? min(SpecularBandCount, 8u) : 1u;
@@ -764,7 +771,7 @@ FToonSpecularBand ResolveToonSpecularBand(float3 VisibleSpecular, float2 UV, flo
     uint Closest = 0u;
     float Gap = 1e38;
     float Threshold = 0;
-    for (uint Index = 0u; Index < Count; ++Index)
+    [unroll(8)] for (uint Index = 0u; Index < Count; ++Index)
     {
         float2 Params = Multi ? TOON_VECTOR(SpecularBandParams, Index).xy : float2(DirectSpecularThreshold, 1);
         if (Response >= Params.x) { Band.Level = Params.y; }
@@ -1219,11 +1226,25 @@ void EvaluateToonVolume(
     float3 TextureDx = ddx(TexturePosition);
     float3 TextureDy = ddy(TexturePosition);
     float4 ShadowTexel = 0.0f;
-    if (bShadowTextureValid != 0u && !Simplified)
+    [branch] if (bShadowTextureValid != 0u && !Simplified)
     {
-        ShadowTexel = SampleDeferredToonShadowTexture(TexturePosition.yz * ShadowTextureTiling + ShadowTextureOffset, float2(11, 37), TextureDx.yz * ShadowTextureTiling, TextureDy.yz * ShadowTextureTiling) * ProjectionWeight.x
-            + SampleDeferredToonShadowTexture(TexturePosition.zx * ShadowTextureTiling + ShadowTextureOffset, float2(71, 19), TextureDx.zx * ShadowTextureTiling, TextureDy.zx * ShadowTextureTiling) * ProjectionWeight.y
-            + SampleDeferredToonShadowTexture(TexturePosition.xy * ShadowTextureTiling + ShadowTextureOffset, float2(23, 83), TextureDx.xy * ShadowTextureTiling, TextureDy.xy * ShadowTextureTiling) * ProjectionWeight.z;
+        // The gradients above are explicit. Only strictly zero axes can
+        // be skipped without changing the triplanar blend on tilted faces.
+        [branch] if (ProjectionWeight.x > 0)
+        {
+            ShadowTexel += SampleDeferredToonShadowTexture(TexturePosition.yz * ShadowTextureTiling + ShadowTextureOffset,
+                float2(11, 37), TextureDx.yz * ShadowTextureTiling, TextureDy.yz * ShadowTextureTiling) * ProjectionWeight.x;
+        }
+        [branch] if (ProjectionWeight.y > 0)
+        {
+            ShadowTexel += SampleDeferredToonShadowTexture(TexturePosition.zx * ShadowTextureTiling + ShadowTextureOffset,
+                float2(71, 19), TextureDx.zx * ShadowTextureTiling, TextureDy.zx * ShadowTextureTiling) * ProjectionWeight.y;
+        }
+        [branch] if (ProjectionWeight.z > 0)
+        {
+            ShadowTexel += SampleDeferredToonShadowTexture(TexturePosition.xy * ShadowTextureTiling + ShadowTextureOffset,
+                float2(23, 83), TextureDx.xy * ShadowTextureTiling, TextureDy.xy * ShadowTextureTiling) * ProjectionWeight.z;
+        }
     }
     float3 ShadowColorFootprint = fwidth(ShadowTexel.rgb);
 #if TOON_BATCHED_VOLUMES
@@ -1525,7 +1546,7 @@ void EvaluateToonVolume(
         float3 LitMaterial = UseResponses ? lerp(1.0f.xxx, ResponseBase, Influence.x) : WeightedBase;
         float3 DarkMaterial = UseResponses ? lerp(1.0f.xxx, ResponseBase, Influence.y) : WeightedBase;
         float3 GradedDirect = GradeDiffuseBand(LitBand, MappedBandColor, MappedBandColorWeight, SelectedLightBandValue, NativeDirect, LitBand ? LitMaterial : DarkMaterial, Incident);
-        if (BandEdge.OtherCoverage > 0)
+        [branch] if (BandEdge.OtherCoverage > 0)
         {
             float4 OtherParams = TOON_VECTOR(LightBandParams, BandEdge.Other);
             float3 OtherColor = PaletteBandColor(BandEdge.Other, VolumeColor, ShadowTexel, PaletteOffset);

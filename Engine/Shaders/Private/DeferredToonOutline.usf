@@ -279,115 +279,126 @@ float3 Edges(float2 UV, float4 CenterFeature, float4 Style, float4 Sources, floa
     float ColorEdge = 0;
     // Point samples on the render grid; fractional coverage handles display-pixel
     // widths below a render pixel.
-    static const int2 Directions[8] = {
-        int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1),
-        int2(1, 1), int2(-1, -1), int2(1, -1), int2(-1, 1)
-    };
-    [loop] for (int Direction = 0; Direction < 8; ++Direction)
+    // Scan rings from the centre out. Opposite directions share a step
+    // and two depth reads, but still test foreground ownership separately.
+    static const int2 Axes[4] = { int2(1,0), int2(0,1), int2(1,1), int2(1,-1) };
+    float2 PixelScale = max(RenderToDisplayScale, 0.01);
+    float MaxRadius = max3(EdgeWidths.x, EdgeWidths.y, BaseHalfWidth) * max(PixelScale.x, PixelScale.y);
+    [loop] for (int Radius = 1; Radius <= 4; ++Radius)
     {
-        float2 Axis = float2(Directions[Direction]);
-        float DisplayStep = length(Axis / max(RenderToDisplayScale, 0.01));
-        [loop] for (int Radius = 1; Radius <= 4; ++Radius)
+        if (MaxRadius <= float(Radius - 1)) { break; }
+        [unroll] for (int Pair = 0; Pair < 4; ++Pair)
         {
+            float2 Unit = float2(Axes[Pair]);
+            float DisplayStep = length(Unit / PixelScale);
             float2 Coverage = saturate(EdgeWidths / DisplayStep - float(Radius - 1));
             float BaseCoverage = saturate(BaseHalfWidth / DisplayStep - float(Radius - 1));
-            if (max3(Coverage.x, Coverage.y, BaseCoverage) <= 0.0) { break; }
-            float2 NeighborUV = UV + Axis * float(Radius) * Input_ExtentInverse;
-            float2 OppositeUV = UV - Axis * float(Radius) * Input_ExtentInverse;
-            if (!Inside(NeighborUV)) { continue; } // Do not frame the viewport.
-            float NeighborDepth = InverseDepth(NeighborUV);
-            bool HasOpposite = Inside(OppositeUV);
-            float OppositeDepth = HasOpposite ? InverseDepth(OppositeUV) : CenterDepth;
-            float Jump = DepthDiscontinuity(CenterDepth, NeighborDepth, OppositeDepth, HasOpposite && OppositeDepth > 0.0);
-            float Boundary = smoothstep(DepthThreshold, DepthThreshold * 1.25, Jump);
-            // Silhouettes live on the foreground side only, including sky edges.
-            if (NeighborDepth < CenterDepth && Boundary > 0.0)
+            if (max3(Coverage.x, Coverage.y, BaseCoverage) <= 0.0) { continue; }
+            float2 Offset = Unit * float(Radius) * Input_ExtentInverse;
+            float2 Positive = UV + Offset, Negative = UV - Offset;
+            bool InsidePlus = Inside(Positive), InsideMinus = Inside(Negative);
+            float DepthPlus = InsidePlus ? InverseDepth(Positive) : CenterDepth;
+            float DepthMinus = InsideMinus ? InverseDepth(Negative) : CenterDepth;
+            [unroll] for (int SideIndex = 0; SideIndex < 2; ++SideIndex)
             {
-                bool DrawDepth = true;
-                if (ClusterDepth && NeighborDepth > 0.0)
+                if (!(SideIndex == 0 ? InsidePlus : InsideMinus)) { continue; }
+                float2 Axis = SideIndex == 0 ? Unit : -Unit;
+                float2 NeighborUV = SideIndex == 0 ? Positive : Negative;
+                float2 OppositeUV = SideIndex == 0 ? Negative : Positive;
+                bool HasOpposite = SideIndex == 0 ? InsideMinus : InsidePlus;
+                float NeighborDepth = SideIndex == 0 ? DepthPlus : DepthMinus;
+                float OppositeDepth = SideIndex == 0 ? DepthMinus : DepthPlus;
+                float Jump = DepthDiscontinuity(CenterDepth, NeighborDepth, OppositeDepth, HasOpposite && OppositeDepth > 0.0);
+                float Boundary = smoothstep(DepthThreshold, DepthThreshold * 1.25, Jump);
+                // Silhouettes live on the foreground side only, including sky edges.
+                if (NeighborDepth < CenterDepth && Boundary > 0.0)
                 {
-                    DrawDepth = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0).a <= 1.5f;
-                }
-                if (Tiers.y > 0 && HasOpposite && OppositeDepth < CenterDepth &&
-                    DepthDiscontinuity(CenterDepth, OppositeDepth, NeighborDepth, NeighborDepth > 0.0) > DepthThreshold)
-                {
-                    ThinMiddleFeature = true; // Both sides see past this narrow foreground feature.
-                }
-                if (DrawDepth) { Result.x = max(Result.x, Boundary * Coverage.x); }
-            }
-            if (max(Coverage.y, BaseCoverage) > 0.0 && Boundary <= 0.0 && NeighborDepth > 0.0)
-            {
-                float4 NeighborFeature = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0);
-                bool NeighborHasDistance = NeighborFeature.r > 0 && frac(NeighborFeature.r) > 0;
-                if (NeighborFeature.r > 0) { NeighborFeature.r = floor(NeighborFeature.r); }
-                bool SameOwner = NeighborFeature.g == CenterFeature.g;
-                if (BaseCoverage > 0.0 && SameOwner && NeighborFeature.a > 0.5 && NeighborFeature.r >= 0.0)
-                {
-                    float3 NeighborBase = SceneTexturesStruct.GBufferCTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0).rgb;
-                    float Contrast = length(NeighborBase - CenterBase) / max(max(length(CenterBase), length(NeighborBase)), 0.05);
-                    float Edge = smoothstep(0.8 * BaseColorStyle.y, BaseColorStyle.y, Contrast);
-                    float InkGain = BaseColorStyle.z;
-                    if (InkGain > 1.0)
+                    bool DrawDepth = true;
+                    if (ClusterDepth && NeighborDepth > 0.0)
                     {
-                        // Keep the light-side fringe fine as the dark side gains a stronger core.
-                        // Similar-luminance hues share the gain continuously across the boundary.
-                        float3 Delta = NeighborBase - CenterBase;
-                        float Side = dot(Delta, float3(0.2126, 0.7152, 0.0722)) / max(length(Delta), 1e-5);
-                        InkGain = lerp(rcp(InkGain), InkGain, smoothstep(-0.15, 0.15, Side));
+                        DrawDepth = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0).a <= 1.5f;
                     }
-                    Result.z = max(Result.z, saturate(BaseCoverage * InkGain) * Edge);
-                }
-                bool DifferentRegion = CenterFeature.r > 0.0 && NeighborFeature.r > 0.0 && NeighborFeature.r != CenterFeature.r;
-                // Use the first ring of the existing edge search. Signed Sobel
-                // taps cancel isolated dots. Do not cross a region or tier seam.
-                if (SurfaceInk && Style.w > 0 && Radius == 1 && SameOwner && NeighborFeature.a > 0.5
-                    && TransitionTone(NeighborFeature) >= 0)
-                {
-                    float Delta = TransitionTone(NeighborFeature) - CenterTone;
-                    float TapDelta = (Direction < 4 ? 0.5 : 0.25) * clamp(Delta, -1.0, 1.0);
-                    FarGradient += Axis * TapDelta;
-                    FarVariation += abs(TapDelta);
-                    if (CheckColor && Direction < 4 && HasOpposite)
+                    if (Tiers.y > 0 && HasOpposite && OppositeDepth < CenterDepth &&
+                        DepthDiscontinuity(CenterDepth, OppositeDepth, NeighborDepth, NeighborDepth > 0.0) > DepthThreshold)
                     {
-                        ColorEdge = max(ColorEdge, FarColorBoundary(CenterFill, NeighborUV, OppositeUV,
-                            NeighborUV + Axis * Input_ExtentInverse));
+                        ThinMiddleFeature = true; // Both sides see past this narrow foreground feature.
                     }
+                    if (DrawDepth) { Result.x = max(Result.x, Boundary * Coverage.x); }
                 }
-                // Draw on the darker side. Require a second pixel of the same
-                // fill behind it so isolated dark samples do not acquire ink.
-                if (FarContour && !SurfaceInk && SameOwner && NeighborFeature.a > 0.5 && NeighborFeature.r < CenterFeature.r && HasOpposite)
+                if (max(Coverage.y, BaseCoverage) > 0.0 && Boundary <= 0.0 && NeighborDepth > 0.0)
                 {
-                    float4 Behind = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, OppositeUV, 0);
-                    float2 AcrossUV = NeighborUV + Axis * Input_ExtentInverse;
-                    float4 Across = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, AcrossUV, 0);
-                    if (Inside(AcrossUV) && Behind.g == CenterFeature.g && Behind.a > 0.5 && Behind.r == CenterFeature.r
-                        && Across.g == CenterFeature.g && Across.a > 0.5 && Across.r == NeighborFeature.r)
+                    float4 NeighborFeature = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0);
+                    bool NeighborHasDistance = NeighborFeature.r > 0 && frac(NeighborFeature.r) > 0;
+                    if (NeighborFeature.r > 0) { NeighborFeature.r = floor(NeighborFeature.r); }
+                    bool SameOwner = NeighborFeature.g == CenterFeature.g;
+                    if (BaseCoverage > 0.0 && SameOwner && NeighborFeature.a > 0.5 && NeighborFeature.r >= 0.0)
                     {
-                        Result.y = max(Result.y, 0.42 * Coverage.y);
+                        float3 NeighborBase = SceneTexturesStruct.GBufferCTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0).rgb;
+                        float Contrast = length(NeighborBase - CenterBase) / max(max(length(CenterBase), length(NeighborBase)), 0.05);
+                        float Edge = smoothstep(0.8 * BaseColorStyle.y, BaseColorStyle.y, Contrast);
+                        float InkGain = BaseColorStyle.z;
+                        if (InkGain > 1.0)
+                        {
+                            // Keep the light-side fringe fine as the dark side gains a stronger core.
+                            // Similar-luminance hues share the gain continuously across the boundary.
+                            float3 Delta = NeighborBase - CenterBase;
+                            float Side = dot(Delta, float3(0.2126, 0.7152, 0.0722)) / max(length(Delta), 1e-5);
+                            InkGain = lerp(rcp(InkGain), InkGain, smoothstep(-0.15, 0.15, Side));
+                        }
+                        Result.z = max(Result.z, saturate(BaseCoverage * InkGain) * Edge);
                     }
-                }
-                if (NeighborFeature.a > 0.5 && SameOwner && DifferentRegion)
-                {
-                    float Ink = BandInkCoverage(BandDistance, NeighborHasDistance, HalfWidth, Coverage.y);
-                    Result.y = max(Result.y, Ink);
-                }
-                if (ShadowFill && SameOwner && NeighborFeature.r == CenterFeature.r && OutlineFlags(NeighborFeature.a) == CenterFeature.a && HasOpposite)
-                {
-                    float Edge = ShadowFillBoundary(CenterBase, CenterFill, NeighborUV, OppositeUV, NeighborUV + Axis * Input_ExtentInverse);
-                    Result.y = max(Result.y, Coverage.y * Edge);
-                }
-                if (NeighborFeature.a > 0.5 && NeighborFeature.r >= 0.0 && SameOwner && HasLayers)
-                {
-                    float4 NeighborLayers = OutlineLayersTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0);
-                    float4 NeighborTexture = OutlineTextureAndReflection.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0);
-                    if (Radius == 1 && Direction < 4 && Sources.y > 0.0
-                        && all(CenterTexture.rgb >= 0.0) && all(NeighborTexture.rgb >= 0.0))
+                    bool DifferentRegion = CenterFeature.r > 0.0 && NeighborFeature.r > 0.0 && NeighborFeature.r != CenterFeature.r;
+                    // Use the first ring of the existing edge search. Signed Sobel
+                    // taps cancel isolated dots. Do not cross a region or tier seam.
+                    if (SurfaceInk && Style.w > 0 && Radius == 1 && SameOwner && NeighborFeature.a > 0.5
+                        && TransitionTone(NeighborFeature) >= 0)
                     {
-                        float3 D = 0.5 * (NeighborTexture.rgb - CenterTexture.rgb);
-                        TextureDx += Axis.x * D;
-                        TextureDy += Axis.y * D;
+                        float Delta = TransitionTone(NeighborFeature) - CenterTone;
+                        float TapDelta = (Pair < 2 ? 0.5 : 0.25) * clamp(Delta, -1.0, 1.0);
+                        FarGradient += Axis * TapDelta;
+                        FarVariation += abs(TapDelta);
+                        if (CheckColor && Pair < 2 && HasOpposite)
+                        {
+                            ColorEdge = max(ColorEdge, FarColorBoundary(CenterFill, NeighborUV, OppositeUV,
+                                NeighborUV + Axis * Input_ExtentInverse));
+                        }
                     }
-                    Result.z = max(Result.z, ExtraBoundary(CenterLayers,NeighborLayers,CenterTexture,NeighborTexture,Sources,Extra,Coverage.y,HalfWidth,float(Radius) * length(Axis), 1 - Tiers.y));
+                    // Draw on the darker side. Require a second pixel of the same
+                    // fill behind it so isolated dark samples do not acquire ink.
+                    if (FarContour && !SurfaceInk && SameOwner && NeighborFeature.a > 0.5 && NeighborFeature.r < CenterFeature.r && HasOpposite)
+                    {
+                        float4 Behind = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, OppositeUV, 0);
+                        float2 AcrossUV = NeighborUV + Axis * Input_ExtentInverse;
+                        float4 Across = OutlineFeaturesTexture.SampleLevel(GlobalPointClampedSampler, AcrossUV, 0);
+                        if (Inside(AcrossUV) && Behind.g == CenterFeature.g && Behind.a > 0.5 && Behind.r == CenterFeature.r
+                            && Across.g == CenterFeature.g && Across.a > 0.5 && Across.r == NeighborFeature.r)
+                        {
+                            Result.y = max(Result.y, 0.42 * Coverage.y);
+                        }
+                    }
+                    if (NeighborFeature.a > 0.5 && SameOwner && DifferentRegion)
+                    {
+                        float Ink = BandInkCoverage(BandDistance, NeighborHasDistance, HalfWidth, Coverage.y);
+                        Result.y = max(Result.y, Ink);
+                    }
+                    if (ShadowFill && SameOwner && NeighborFeature.r == CenterFeature.r && OutlineFlags(NeighborFeature.a) == CenterFeature.a && HasOpposite)
+                    {
+                        float Edge = ShadowFillBoundary(CenterBase, CenterFill, NeighborUV, OppositeUV, NeighborUV + Axis * Input_ExtentInverse);
+                        Result.y = max(Result.y, Coverage.y * Edge);
+                    }
+                    if (NeighborFeature.a > 0.5 && NeighborFeature.r >= 0.0 && SameOwner && HasLayers)
+                    {
+                        float4 NeighborLayers = OutlineLayersTexture.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0);
+                        float4 NeighborTexture = OutlineTextureAndReflection.SampleLevel(GlobalPointClampedSampler, NeighborUV, 0);
+                        if (Radius == 1 && Pair < 2 && Sources.y > 0.0
+                            && all(CenterTexture.rgb >= 0.0) && all(NeighborTexture.rgb >= 0.0))
+                        {
+                            float3 D = 0.5 * (NeighborTexture.rgb - CenterTexture.rgb);
+                            TextureDx += Axis.x * D;
+                            TextureDy += Axis.y * D;
+                        }
+                        Result.z = max(Result.z, ExtraBoundary(CenterLayers,NeighborLayers,CenterTexture,NeighborTexture,Sources,Extra,Coverage.y,HalfWidth,float(Radius) * length(Axis), 1 - Tiers.y));
+                    }
                 }
             }
         }
