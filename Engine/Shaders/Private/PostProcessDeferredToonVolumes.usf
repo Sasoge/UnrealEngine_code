@@ -511,13 +511,17 @@ bool FitToonBandCrossing(float2 UV, float Depth, float Response, float Threshold
     float2 Gradient = (Taps.yw - Taps.xz) / (2.0 * Radius);
     Span = abs(Gradient.x) + abs(Gradient.y);
     if (Span < max(1e-7, Response * 1e-6)) { return false; }
+    // At a cast-shadow edge, one of the three-pixel taps can land in
+    // the penumbra while the centre and the opposite tap are equally lit.
+    // Averaging that step moves a second false band into the lit surface.
+    float2 Pair = abs(Gradient.x) >= abs(Gradient.y) ? Taps.xy : Taps.zw;
+    float2 Delta = float2(Response - Pair.x, Pair.y - Response);
+    if (Specular || max(abs(Delta.x), abs(Delta.y)) > Response * 0.025f)
+    {
+        if (Delta.x * Delta.y <= 0 || min(abs(Delta.x), abs(Delta.y)) < 0.15 * max(abs(Delta.x), abs(Delta.y))) { return false; }
+    }
     if (Specular)
     {
-        // A coherent slope crosses the centre from both sides. A step between
-        // materials or a one-pixel peak cannot support this reconstruction.
-        float2 Pair = abs(Gradient.x) >= abs(Gradient.y) ? Taps.xy : Taps.zw;
-        float2 Delta = float2(Response - Pair.x, Pair.y - Response);
-        if (Delta.x * Delta.y <= 0 || min(abs(Delta.x), abs(Delta.y)) < 0.15 * max(abs(Delta.x), abs(Delta.y))) { return false; }
         if (abs(Taps.x + Taps.y - 2.0 * Response) + abs(Taps.z + Taps.w - 2.0 * Response) > Span) { return false; }
     }
     Offset = (dot(Taps, 0.2.xxxx) + 0.2 * Response) - Threshold;

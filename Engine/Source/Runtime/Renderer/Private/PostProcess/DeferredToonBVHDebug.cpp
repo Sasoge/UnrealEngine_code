@@ -52,6 +52,14 @@ static TAutoConsoleVariable<int32> SDFStructure(
     TEXT("3 diagnostics (red faces, green coverage correction, blue registered hit), ")
     TEXT("4 reflected cone coverage, 5 cone diagnostics (red direct, green gap fill, blue missing layer)."),
     ECVF_RenderThreadSafe);
+static TAutoConsoleVariable<int32> SDFOutline(
+    TEXT("r.Toon.SDF.Outline"), 1,
+    TEXT("Reflected contours in shaded Toon mirrors: 0 off, 1 on, 2 preview contours on the receiver."),
+    ECVF_RenderThreadSafe);
+static TAutoConsoleVariable<float> SDFOutlineStrength(
+    TEXT("r.Toon.SDF.OutlineStrength"), 0.75f,
+    TEXT("Opacity of the reflected contours before temporal upscaling (0-1)."),
+    ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> SDFFarBuildings(
     TEXT("r.Toon.SDF.FarBuildings"), 1,
     TEXT("Mirror building detail by reflected path length: 0 off, 1 automatic, 2 show facade (blue) and grouped openings (green)."),
@@ -224,6 +232,7 @@ class FTraceCS : public FGlobalShader
         SHADER_PARAMETER(FVector2f, HitStructureWidths)
         SHADER_PARAMETER(uint32, HitStructureMode)
         SHADER_PARAMETER(uint32, HitHoleFill)
+        SHADER_PARAMETER(uint32, HitInk)
         SHADER_PARAMETER(uint32, HitFarMode)
         SHADER_PARAMETER(float, HitTierTransition)
         SHADER_PARAMETER(float, HitWindowPixels)
@@ -289,6 +298,28 @@ class FTraceCS : public FGlobalShader
     }
 };
 IMPLEMENT_GLOBAL_SHADER(FTraceCS, "/Engine/Private/DeferredToonBVH.usf", "MainCS", SF_Compute);
+
+// Read completed neighbouring hits across trace workgroup boundaries.
+class FMirrorInkCS : public FGlobalShader
+{
+    DECLARE_GLOBAL_SHADER(FMirrorInkCS)
+    SHADER_USE_PARAMETER_STRUCT(FMirrorInkCS, FGlobalShader)
+    BEGIN_SHADER_PARAMETER_STRUCT(FParameters,)
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2D, MirrorHits)
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2D, MirrorSource)
+        SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, InkOutput)
+        SHADER_PARAMETER(FIntPoint, InkMin)
+        SHADER_PARAMETER(FIntPoint, InkSize)
+        SHADER_PARAMETER(float, InkStrength)
+        SHADER_PARAMETER(float, InkExposure)
+        SHADER_PARAMETER(uint32, InkPreview)
+    END_SHADER_PARAMETER_STRUCT()
+    static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& P)
+    {
+        return ShouldCompileDistanceFieldShaders(P.Platform) && IsFeatureLevelSupported(P.Platform, ERHIFeatureLevel::SM5);
+    }
+};
+IMPLEMENT_GLOBAL_SHADER(FMirrorInkCS, "/Engine/Private/DeferredToonMirrorInk.usf", "MainCS", SF_Compute);
 
 // Mirrors DeferredToonHitLighting.ush. Only the shaded permutation uploads these
 // small view-local tables. No lighting is baked into the shared material cache.
@@ -718,9 +749,12 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
     const bool bStructureDebug = bUseStructure && (P->HitStructureMode == 3 || P->HitStructureMode == 5);
     P->HitHoleFill = bShadeHits && !ShowsVisibility(Setting) && !bStructureDebug && Permutation.Get<FTraceCS::FRetry>() == 2
         ? FMath::Clamp(SDFHoleFill.GetValueOnRenderThread(), 0, 2) : 0;
+    const int32 InkMode = FMath::Clamp(SDFOutline.GetValueOnRenderThread(), 0, 2);
+    const float InkStrength = FMath::Clamp(SDFOutlineStrength.GetValueOnRenderThread(), 0.f, 1.f);
+    const bool bBeauty = bShadeHits && !ShowsVisibility(Setting) && !bStructureDebug && P->HitHoleFill != 2;
     if (bShadeHits)
     {
-        const bool bAllowFar = !ShowsVisibility(Setting) && !bStructureDebug && P->HitHoleFill != 2 && GetToonFarStructureMode(View) != 0;
+        const bool bAllowFar = bBeauty && GetToonFarStructureMode(View) != 0;
         P->HitFarMode = bAllowFar ? FMath::Clamp(SDFFarBuildings.GetValueOnRenderThread(), 0, 2) : 0;
         P->HitTierTransition = GetDeferredToonTierTransition();
         P->HitWindowPixels = GetToonMirrorWindowPixels();
@@ -735,9 +769,28 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
             ? GSystemTextures.GetDefaultStructuredBuffer(GraphBuilder, sizeof(FVector4f))
             : CreateStructuredBuffer(GraphBuilder, TEXT("ToonSDF.HitWindows"), Grid));
     }
+    // Never change the alpha/status contract of diagnostic modes or readbacks.
+    const bool bInk = bBeauty && !bRead && P->HitFarMode != 2 && InkMode && (InkStrength > 0 || InkMode == 2);
+    P->HitInk = bInk ? 1u : 0u;
     TShaderMapRef<FTraceCS> Shader(View.ShaderMap, Permutation);
     FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("Toon%s Mode%d %dx%d", bSDF ? TEXT("SDF") : TEXT("BVH"), P->ProbeMode, Rect.Width(), Rect.Height()),
                                  Shader, P, FComputeShaderUtils::GetGroupCount(Rect.Size(), FIntPoint(8, 8)));
+    if (bInk)
+    {
+        auto* Ink = GraphBuilder.AllocParameters<FMirrorInkCS::FParameters>();
+        Ink->MirrorHits = Output;
+        Ink->MirrorSource = Source;
+        Ink->InkMin = Rect.Min;
+        Ink->InkSize = Rect.Size();
+        Ink->InkStrength = InkStrength;
+        Ink->InkExposure = View.PreExposure;
+        Ink->InkPreview = InkMode == 2;
+        Output = GraphBuilder.CreateTexture(Output->Desc, TEXT("ToonSDF.Inked"));
+        Ink->InkOutput = GraphBuilder.CreateUAV(Output);
+        TShaderMapRef<FMirrorInkCS> InkShader(View.ShaderMap);
+        FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("ToonSDF.MirrorInk"), InkShader, Ink,
+            FComputeShaderUtils::GetGroupCount(Rect.Size(), FIntPoint(8, 8)));
+    }
     if (!bRead)
     {
         return FScreenPassTextureSlice::CreateFromScreenPassTexture(GraphBuilder, FScreenPassTexture(Output, Rect));

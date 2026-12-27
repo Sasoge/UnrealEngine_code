@@ -1,0 +1,86 @@
+// Reflected contours use the completed secondary hits, not receiver depth
+// or primary-view GBuffer edges. Keep all neighbours within this view.
+#include "Common.ush"
+
+Texture2D<float4> MirrorHits;
+Texture2D<float4> MirrorSource;
+RWTexture2D<float4> InkOutput;
+int2 InkMin;
+int2 InkSize;
+float InkStrength;
+float InkExposure;
+uint InkPreview;
+
+float4 ReadMirrorHit(int2 P)
+{
+    return MirrorHits.Load(int3(clamp(P, InkMin, InkMin + InkSize - 1), 0));
+}
+
+float FillContrast(float3 A, float3 B)
+{
+    float3 Delta = abs(A - B);
+    float3 Peak = max(A, B);
+    return max3(Delta.x, Delta.y, Delta.z) / max(max3(Peak.x, Peak.y, Peak.z), 0.04f * InkExposure);
+}
+
+float MirrorContours(int2 P, float4 C)
+{
+    float Strong = 0, Weak = 0;
+    const int2 Axis[4] = { int2(1,0), int2(-1,0), int2(0,1), int2(0,-1) };
+    [unroll] for (int I = 0; I < 4; ++I)
+    {
+        int2 A = Axis[I];
+        float4 B = ReadMirrorHit(P + A);
+        // The inflated GDF silhouette can extend a few texels past the
+        // actual roof. An unobstructed local miss may border a sky region.
+        bool Open = B.a == -1 || B.a == -4;
+        if (B.a <= 0 && !Open) continue;
+        float Gap = Open ? 1 : smoothstep(0.055f, 0.16f, (B.a - C.a) / max(C.a, 0.5f));
+        float Contrast = B.a > 0 ? FillContrast(C.rgb, B.rgb) : 0;
+        if (Gap <= 0 && Contrast < 0.21f) continue;
+
+        float4 Behind = ReadMirrorHit(P - A);
+        float4 Across = ReadMirrorHit(P + 2 * A);
+        if (Behind.a <= 0 || abs(Behind.a - C.a) > max(0.15f, C.a * 0.07f)) continue;
+        // Require a continuing background. Reject isolated open rays as well
+        // as single-pixel slivers, even when their contrast is high.
+        if (Open)
+        {
+            if (Across.a == -1 || (Across.a == -4 && ReadMirrorHit(P + 3 * A).a == -1))
+                Strong = 1;
+            continue;
+        }
+        if (Across.a <= 0) continue;
+        float Slope = max(abs(C.a - Behind.a), abs(B.a - Across.a));
+        Strong = max(Strong, Gap * (1 - smoothstep(0.35f, 0.95f, Slope / max(B.a - C.a, 0.001f))));
+
+        // On a continuous surface favour the darker side of a supported color
+        // step. A depth contour wins over the color edge at the same pixel.
+        if (abs(B.a - C.a) < max(0.15f, min(B.a, C.a) * 0.06f))
+        {
+            float Variation = max(FillContrast(Behind.rgb, C.rgb), FillContrast(B.rgb, Across.rgb));
+            float Supported = 1 - smoothstep(0.25f, 0.80f, Variation / max(Contrast, 0.001f));
+            float Side = Luminance(C.rgb) < Luminance(B.rgb) ? 0.78f : 0.14f;
+            Weak = max(Weak, Side * Supported * smoothstep(0.21f, 0.53f, Contrast));
+        }
+    }
+    return max(Strong, Weak);
+}
+
+[numthreads(8,8,1)]
+void MainCS(uint2 Local : SV_DispatchThreadID)
+{
+    if (any(Local >= uint2(InkSize))) return;
+    int2 P = InkMin + int2(Local);
+    float4 C = MirrorHits.Load(int3(P, 0));
+    float4 Source = MirrorSource.Load(int3(P, 0));
+    float3 Color = C.a == -3 ? C.rgb : Source.rgb;
+    float Mask = 0;
+    [branch] if (C.a > 0)
+    {
+        Mask = MirrorContours(P, C);
+        Color = C.rgb * (1 - InkStrength * Mask);
+    }
+    if (InkPreview && C.a != 0) Color = (Mask * InkExposure).xxx;
+    InkOutput[P] = float4(Color, Source.a);
+}
