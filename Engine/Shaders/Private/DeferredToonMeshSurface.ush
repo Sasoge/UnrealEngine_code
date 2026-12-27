@@ -218,6 +218,35 @@ float TraceToonCandidates(float3 O, float3 D, uint4 Candidates, float StartT, fl
     return LocalHit.Instance ? 1 : -4;
 }
 
+// Both the primary ray and the short complementary layer ray use the
+// actual winning triangle, instance transform, UVs and material binding.
+float DecodeToonSurface(FProbeHit LocalHit, uint HitInstanceId, float3 D, uint RetrySteps,
+    inout FToonHitMaterial HitMaterial, inout float3 MeshNormal, inout float3 GeometricNormal)
+{
+    const uint4 Attributes = SurfaceAttributes[LocalHit.Triangle];
+    if (TOON_SHADE_HITS || ProbeMode == 15 || ProbeMode == 17 || ProbeMode == 18)
+    {
+        const float3x3 NormalToWorld = transpose((float3x3)GetInstanceSceneData(HitInstanceId).WorldToLocal.M);
+        MeshNormal = InterpolateToonNormal(LocalHit, Attributes.w, NormalToWorld, D);
+#if TOON_HIT_VSM || TOON_HIT_SDF
+        // Apply shadow bias along the actual triangle, not its smoothed shading normal.
+        const uint Edge = LocalHit.Triangle * 3u + 1u;
+        float3 Face = normalize(mul(cross(BVHTriangles[Edge].xyz, BVHTriangles[Edge + 1u].xyz), NormalToWorld));
+        GeometricNormal = dot(Face, D) > 0 ? -Face : Face;
+#endif
+        if (ProbeMode == 17 || ProbeMode == 18) return 1;
+    }
+    const uint4 Material = SurfaceBindings[LocalHit.Instance - 1 + LocalHit.Slot];
+    if (!Material.x) return RetrySteps ? -4 : -6;
+    if (ProbeMode == 13)
+    {
+        HitMaterial.BaseColor = 0.07f + 0.75f * frac(float3(0.41f,0.23f,0.67f) * Material.w + Material.z * 0.17f);
+        return 1;
+    }
+    HitMaterial = ReadToonMaterial(Material, Attributes.xyz, LocalHit.Barycentrics);
+    return 1;
+}
+
 float QueryToonSurface(float3 O, float3 D, FProbeHit Coarse, out FToonHitMaterial HitMaterial, out float3 MeshNormal,
     out float3 GeometricNormal, out float LocalT, out uint RetrySteps)
 {
@@ -269,26 +298,5 @@ float QueryToonSurface(float3 O, float3 D, FProbeHit Coarse, out FToonHitMateria
     if (ProbeMode == 12) return 1;
     LocalT = StartT + LocalHit.T;
     if (ProbeMode == 19 || ProbeMode == 20) return 1;
-    const uint4 Attributes = SurfaceAttributes[LocalHit.Triangle];
-    if (TOON_SHADE_HITS || ProbeMode == 15 || ProbeMode == 17 || ProbeMode == 18)
-    {
-        const float3x3 NormalToWorld = transpose((float3x3)GetInstanceSceneData(HitInstanceId).WorldToLocal.M);
-        MeshNormal = InterpolateToonNormal(LocalHit, Attributes.w, NormalToWorld, D);
-#if TOON_HIT_VSM || TOON_HIT_SDF
-        // Apply shadow bias along the actual triangle, not its smoothed shading normal.
-        const uint Edge = LocalHit.Triangle * 3u + 1u;
-        float3 Face = normalize(mul(cross(BVHTriangles[Edge].xyz, BVHTriangles[Edge + 1u].xyz), NormalToWorld));
-        GeometricNormal = dot(Face, D) > 0 ? -Face : Face;
-#endif
-        if (ProbeMode == 17 || ProbeMode == 18) return 1;
-    }
-    const uint4 Material = SurfaceBindings[LocalHit.Instance - 1 + LocalHit.Slot];
-    if (!Material.x) return RetrySteps ? -4 : -6;
-    if (ProbeMode == 13)
-    {
-        HitMaterial.BaseColor = 0.07f + 0.75f * frac(float3(0.41f,0.23f,0.67f) * Material.w + Material.z * 0.17f);
-        return 1;
-    }
-    HitMaterial = ReadToonMaterial(Material, Attributes.xyz, LocalHit.Barycentrics);
-    return 1;
+    return DecodeToonSurface(LocalHit, HitInstanceId, D, RetrySteps, HitMaterial, MeshNormal, GeometricNormal);
 }

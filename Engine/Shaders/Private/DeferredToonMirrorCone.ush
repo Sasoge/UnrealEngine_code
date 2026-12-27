@@ -1,0 +1,236 @@
+#pragma once
+
+// Local layer pairing: query the registered row plane between the reflector
+// and a confirmed hit. Only the last seven metres are eligible as a backdrop.
+static const float MirrorLayerReach = 700.0f;
+
+struct FMirrorRowPlane
+{
+    uint Id;
+    float Distance;
+    float U;
+    float Height;
+    bool Direct;
+};
+
+void TestMirrorPlane(uint Row, float3 P, float3 D, float T, inout FMirrorRowPlane Best)
+{
+    float4 Start = ToonStructureRows[4u * Row];
+    if (Start.w < 2) return;
+    float4 V = ToonStructureRows[4u * Row + 2u];
+    float DV = dot(D, V.xyz);
+    if (abs(DV) < 0.075f) return;
+    float3 Delta = P - Start.xyz;
+    float Back = dot(Delta, V.xyz) / DV;
+    if (Back < -V.w / abs(DV) || Back > MirrorLayerReach || T - Back < 1 || Back <= Best.Distance) return;
+
+    float4 U = ToonStructureRows[4u * Row + 1u];
+    float4 A = ToonStructureRows[4u * Row + 3u];
+    float Pitch = length(A.xyz);
+    float3 Axis = A.xyz / Pitch;
+    float3 OnPlane = Delta - D * Back;
+    float X = dot(OnPlane, U.xyz);
+    float H = dot(OnPlane, Axis);
+    if (X < -Pitch || X > Start.w * Pitch || abs(H) > A.w + 0.5f * Pitch) return;
+    float Along = dot(Delta, U.xyz);
+    float Nearest = clamp(round(Along / Pitch), 0, Start.w - 1);
+    bool Direct = abs(Along - Nearest * Pitch) <= U.w && abs(dot(Delta, V.xyz)) <= V.w
+        && abs(dot(Delta, Axis)) <= A.w;
+    // A wall/occluder in front of the row may never become its background.
+    if (!Direct && Back <= V.w / abs(DV)) return;
+    Best.Id = Row;
+    Best.Distance = Back;
+    Best.U = X;
+    Best.Height = H;
+    Best.Direct = Direct;
+}
+
+FMirrorRowPlane FindMirrorPlane(float3 P, float3 D, float T)
+{
+    FMirrorRowPlane Best = (FMirrorRowPlane)0;
+    Best.Id = ToonVSMRowCount;
+    Best.Distance = -MirrorLayerReach;
+    [branch] if (ToonVSMRowCount <= TOON_STRUCTURE_LINEAR_ROWS)
+    {
+        [loop] for (uint J = 0; J < ToonVSMRowCount; ++J)
+            TestMirrorPlane(J, P, D, T, Best);
+        return Best;
+    }
+
+    // Traverse the shared structure grid backwards. Each cell indexes the
+    // whole finite row, including gaps. No reliance on adjacent screen hits.
+    float4 Grid = ToonStructureRows[4u * ToonVSMRowCount];
+    float3 Q = (P - Grid.xyz) * Grid.w;
+    float3 StepT = rcp(max(abs(D), 1.e-7f)) / Grid.w;
+    float3 Next = lerp(1 - frac(Q), frac(Q), step(0, D)) * StepT;
+    float Begin = 0;
+    float Limit = min(T, MirrorLayerReach);
+    // Grid cells are >= 256 cm. A 700 cm segment crosses at most 7 boundaries.
+    [loop] for (uint Cell = 0; Cell < 8 && Begin < Limit; ++Cell)
+    {
+        float End = min(Limit, min(Next.x, min(Next.y, Next.z)));
+        uint2 Range = ToonStructureCandidates(P - D * (0.5f * (Begin + End)));
+        [loop] for (uint I = 0; I < Range.y; ++I)
+        {
+            uint Row = ToonStructureRowAt(Range.x + I);
+            if (Row != Best.Id) TestMirrorPlane(Row, P, D, T, Best);
+        }
+        Next += step(Next, End) * StepT;
+        Begin = End;
+    }
+    return Best;
+}
+
+// Intersect a neighboring receiver ray with the same plane. Reject the
+// mirror rim and disocclusions before estimating the footprint.
+float3 MirrorPlaneDelta(int2 Pixel, float3 P, float3 N, float3 V, float T, float Depth)
+{
+    int2 Q = clamp(Pixel, ProbeMin, ProbeMin + ProbeSize - 1);
+    float Z = SceneTexturesStruct.SceneDepthTexture.Load(int3(Q, 0)).r;
+    float3 Other = DecodeNormal(SceneTexturesStruct.GBufferATexture.Load(int3(Q, 0)).xyz);
+    if (Z <= 0 || dot(Other, N) < 0.98f) return 0;
+    float3 O = SvPositionToTranslatedWorld(float4(float2(Q) + 0.5f, Z, 1));
+    float3 Incident = O - View.TranslatedWorldCameraOrigin;
+    float3 M = normalize(Other);
+    float3 R = reflect(normalize(Incident), M);
+    float Den = dot(R, V);
+    if (abs(Den) < 0.04f || abs(length(Incident) - Depth) > 0.03f * Depth) return 0;
+    float3 Offset = O + M * 0.6f - P;
+    float HitT = -dot(Offset, V) / Den;
+    return abs(HitT - T) < T * 0.2f ? Offset + R * HitT : 0;
+}
+
+// Integrate the same triangular kernel as primary-view BarOverlap.
+float MirrorOverlap(float X, float Radius, float Extent)
+{
+    float2 A = clamp(float2(X + Radius, X - Radius) / Extent, -1, 1);
+    A *= 1 - 0.5f * abs(A);
+    return A.x - A.y;
+}
+
+// x = foreground coverage, y = transition from native to reconstructed color.
+float2 MirrorConeWeights(FMirrorRowPlane Plane, int2 Pixel, float3 P, float3 N, float3 D, float T, float Depth)
+{
+    uint Row = Plane.Id;
+    float4 First = ToonStructureRows[4u * Row];
+    float3 U = ToonStructureRows[4u * Row + 1u].xyz;
+    float3 V = ToonStructureRows[4u * Row + 2u].xyz;
+    float4 A = ToonStructureRows[4u * Row + 3u];
+    float Pitch = length(A.xyz);
+    float3 Axis = A.xyz / Pitch;
+    float2 Half = HitSections[Row];
+    float Slant = abs(dot(D, U) / dot(D, V));
+    float Radius = Half.x + Slant * Half.y;
+    float3 X = MirrorPlaneDelta(Pixel + int2(1,0), P, N, V, T, Depth) - MirrorPlaneDelta(Pixel - int2(1,0), P, N, V, T, Depth);
+    float3 Y = MirrorPlaneDelta(Pixel + int2(0,1), P, N, V, T, Depth) - MirrorPlaneDelta(Pixel - int2(0,1), P, N, V, T, Depth);
+    float MinSize = (T + Depth) * 2 * View.ViewSizeAndInvSize.z / max(abs(View.ViewToClip[0][0]), 0.001f);
+    float Span = max(MinSize * sqrt(1 + Slant * Slant), 0.5f * length(float2(dot(X,U), dot(Y,U))));
+    float Vertical = max(MinSize, 0.5f * length(float2(dot(X,Axis), dot(Y,Axis))));
+    float WidthPx = 2 * Radius / Span;
+    float PitchPx = Pitch / Span;
+    float Thin = 1 - smoothstep(0.8f, 2.2f, WidthPx);
+    float Dense = 1 - smoothstep(1.3f, 2.7f, PitchPx);
+    float Fill = 0;
+    float Center = round(Plane.U / Pitch);
+    [unroll] for (int K = -1; K <= 1; ++K)
+    {
+        float Index = Center + K;
+        if (Index >= 0 && Index < First.w)
+            Fill += MirrorOverlap(Plane.U - Index * Pitch, Radius, 1.6f * Span);
+    }
+    float HalfRun = 0.5f * (First.w - 1) * Pitch;
+    float RowMask = MirrorOverlap(Plane.U - HalfRun, HalfRun + 0.5f * Pitch, 1.6f * Span);
+    Fill = lerp(saturate(Fill), RowMask * saturate(2 * Radius / Pitch), Dense);
+    // Preserve the contrast of thin, widely spaced ink strokes. Apply the
+    // same continuous transfer to both ray outcomes before the vertical mask.
+    float Sparse = 1 - smoothstep(0.26f, 0.50f, 2 * Radius / Pitch);
+    Fill += Sparse * Fill * (1 - Fill);
+    Fill *= MirrorOverlap(Plane.Height, A.w, Vertical);
+    return float2(Fill, max(Thin, Dense));
+}
+
+// For a gap, aim at the closest real member of the row. For a direct hit,
+// start behind its rear face and recover the wall along the original ray.
+// Only query local mesh candidates, never restart the long SDF march.
+bool MirrorOtherLayer(FMirrorRowPlane Plane, float3 P, float3 D, uint Clip,
+    out float3 Position, out FToonHitMaterial Material, out float3 Normal, out float3 Geometric)
+{
+    Position = Normal = Geometric = 0;
+    Material = (FToonHitMaterial)0;
+    uint Row = Plane.Id;
+    float4 First = ToonStructureRows[4u * Row];
+    float4 U = ToonStructureRows[4u * Row + 1u];
+    float4 V = ToonStructureRows[4u * Row + 2u];
+    float4 A = ToonStructureRows[4u * Row + 3u];
+    float Pitch = length(A.xyz);
+    float Index = clamp(round(Plane.U / Pitch), 0, First.w - 1);
+    float3 Target = First.xyz + U.xyz * (Index * Pitch) + (A.xyz / Pitch) * clamp(Plane.Height, -0.94f * A.w, 0.94f * A.w);
+    float Clearance = V.w / abs(dot(D, V.xyz));
+    float3 Start = Plane.Direct ? P + D * Clearance : Target - D * (Clearance + 2);
+    float Limit = Plane.Direct ? MirrorLayerReach : 2 * Clearance + 4;
+    FProbeHit Layer = (FProbeHit)0;
+    uint Instance = 0;
+    uint4 Previous = ~0u;
+    [loop] for (uint I = 0; I < (Plane.Direct ? 4u : 2u); ++I)
+    {
+        float3 Test = Plane.Direct ? Start + D * (I * 150.0f) : Target - D * (I * 64.0f);
+        float4 Bounds = GlobalVolumeTranslatedCenterAndExtent[Clip];
+        [loop] while (any(abs(Test - Bounds.xyz) >= Bounds.w * (1 - GlobalVolumeTexelSize)))
+        {
+            if (++Clip >= NumGlobalSDFClipmaps) return false;
+            Bounds = GlobalVolumeTranslatedCenterAndExtent[Clip];
+        }
+        float3 UV = ComputeGlobalUV(Test, Clip);
+        FGlobalDistanceFieldPage Page = GetGlobalDistanceFieldPage(UV, Clip);
+        if (!Page.bValid) continue;
+        uint4 Candidates = LoadToonCandidates(UV, Page);
+        if (all(Candidates == Previous)) continue;
+        Previous = Candidates;
+        float3 Unused;
+        float Status = TraceToonCandidates(Start, D, Candidates, 0, Limit, Layer, Instance, Unused);
+        if (Status == -5) return false;
+        if (Status <= 0) continue;
+        Position = Start + Layer.T * D;
+        FToonVSMFaces Match = GetToonVSMFaces(Position);
+        if (Plane.Direct ? Match.Active : (!Match.Active || (Match.Key - 1u) / 4096u != Row)) return false;
+        return DecodeToonSurface(Layer, Instance, D, 0, Material, Normal, Geometric) > 0;
+    }
+    return false;
+}
+
+float3 ShadeMirrorCone(int2 Pixel, float3 Offset, float3 N, float3 D, float T, float3 P, uint Clip,
+    float3 MeshNormal, float3 Geometric, FToonHitMaterial Material)
+{
+    FMirrorRowPlane Plane = FindMirrorPlane(P, D, T);
+    float2 W = 0;
+    float3 OnPlane = P - D * Plane.Distance;
+    [branch] if (Plane.Id < ToonVSMRowCount)
+        W = MirrorConeWeights(Plane, Pixel, OnPlane, N, D, T - Plane.Distance, length(Offset));
+    bool TryPair = W.y > 0.001f && (Plane.Direct ? W.x < 0.999f : W.x > 0.001f);
+    FToonHitMaterial Other = (FToonHitMaterial)0;
+    float3 Q = 0, OtherN = 0, OtherG = 0;
+    bool Paired = false;
+    [branch] if (TryPair)
+        Paired = MirrorOtherLayer(Plane, OnPlane, D, Clip, Q, Other, OtherN, OtherG);
+    if (HitStructureMode == 5)
+    {
+        if (!Paired) return float3(0, 0, TryPair ? 1 : 0);
+        return Plane.Direct ? float3(W.y, 0, 0) : float3(0, W.x * W.y, 0);
+    }
+
+    // If the complementary sample failed, preserve the original surface.
+    bool Gap = Paired && !Plane.Direct;
+    FToonHitMaterial Body = Material;
+    if (Gap) Body = Other;
+    FToonMirrorSample Primary = ShadeStructuredHit(Pixel, Offset, N, D, Gap ? T - Plane.Distance : T,
+        Gap ? Q : P, Gap ? OtherN : MeshNormal, Gap ? OtherG : Geometric, Body, 1);
+    [branch] if (!Paired) return Primary.Color;
+
+    float3 BackP = Gap ? P : Q;
+    float3 BackN = Gap ? MeshNormal : OtherN;
+    float3 BackG = Gap ? Geometric : OtherG;
+    if (Gap) Other = Material;
+    float3 Back = ShadeToonHit(BackP, BackN, Other, ToonHitVisibility(BackP, BackN, BackG).z);
+    float3 Mix = lerp(sqrt(max(Back, 0)), sqrt(max(Primary.Color, 0)), W.x);
+    return lerp(Gap ? Back : Primary.Color, Mix * Mix, W.y);
+}

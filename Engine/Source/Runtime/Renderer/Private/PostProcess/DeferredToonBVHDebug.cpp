@@ -48,7 +48,8 @@ static TAutoConsoleVariable<int32> CacheShadowTiles(
 static TAutoConsoleVariable<int32> SDFStructure(
     TEXT("r.Toon.SDF.Structure"), 2,
     TEXT("SM6 mirror hit shading for registered bars: 0 off, 1 representative faces, 2 faces and thin-bar coverage, ")
-    TEXT("3 diagnostics (red faces, green coverage correction, blue registered hit)."),
+    TEXT("3 diagnostics (red faces, green coverage correction, blue registered hit), ")
+    TEXT("4 reflected cone coverage, 5 cone diagnostics (red direct, green gap fill, blue missing layer)."),
     ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> SDFRetry(
     TEXT("r.Toon.SDF.Retry"), 2,
@@ -196,7 +197,7 @@ class FTraceCS : public FGlobalShader
     class FHitSDF : SHADER_PERMUTATION_INT("TOON_HIT_SDF", 3); // 0 off, 1 global, 2 mesh
     class FAtlasLayout : SHADER_PERMUTATION_INT("OFFSET_DATA_STRUCT", 3);
     class FCompactTiles : SHADER_PERMUTATION_BOOL("COMPACT_CULLED_SHADOW_OBJECTS");
-    class FHitStructure : SHADER_PERMUTATION_BOOL("TOON_HIT_STRUCTURE");
+    class FHitStructure : SHADER_PERMUTATION_INT("TOON_HIT_STRUCTURE", 3); // Off, neighbor resolve, ray cone
     using FPermutationDomain = TShaderPermutationDomain<FUseGlobalSDF, FUseSurface, FUseMesh, FRetry, FShadeHits, FHitVSM,
         FHitSDF, FAtlasLayout, FCompactTiles, FHitStructure>;
     BEGIN_SHADER_PARAMETER_STRUCT(FParameters,)
@@ -686,11 +687,11 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
         View.GetFeatureLevel() >= ERHIFeatureLevel::SM6 ? PrepareToonStructureLighting(GraphBuilder, View) : nullptr;
     const bool bUseStructure = Structure && Structure->Shading == 1 && !Structure->PhysicalSections.IsEmpty() &&
         uint32(Structure->PhysicalSections.Num()) == Structure->Receivers.ToonVSMRowCount;
-    Permutation.Set<FTraceCS::FHitStructure>(bUseStructure);
+    Permutation.Set<FTraceCS::FHitStructure>(bUseStructure ? (StructureMode >= 4 ? 2 : 1) : 0);
     if (bUseStructure)
     {
         P->MirrorRows = Structure->Receivers;
-        P->HitStructureMode = FMath::Min(StructureMode, 3);
+        P->HitStructureMode = FMath::Min(StructureMode, 5);
         P->HitStructureWidths = Structure->WidthRange;
         P->HitSections = GraphBuilder.CreateSRV(CreateStructuredBuffer(
             GraphBuilder, TEXT("ToonSDF.HitSections"), MakeConstArrayView(Structure->PhysicalSections)));

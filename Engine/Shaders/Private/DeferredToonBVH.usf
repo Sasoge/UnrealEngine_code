@@ -220,6 +220,9 @@ FProbeHit TraceScene(float3 O, float3 D)
 #include "DeferredToonHitLighting.ush"
 #if TOON_HIT_STRUCTURE
 #include "DeferredToonHitStructure.ush"
+#if TOON_HIT_STRUCTURE == 2
+#include "DeferredToonMirrorCone.ush"
+#endif
 #endif
 #endif
 #endif
@@ -232,14 +235,14 @@ float3 ShowNormalBands(float3 Normal)
         (Light > 0.05f ? float3(0.16f, 0.26f, 0.46f) : float3(0.029f, 0.048f, 0.155f));
 }
 
-#if TOON_HIT_STRUCTURE
+#if TOON_HIT_STRUCTURE == 1
 void TraceStructuredPixel(uint2 Local, out FToonMirrorSample Sample)
 #else
 [numthreads(8,8,1)]
 void MainCS(uint2 Local : SV_DispatchThreadID)
 #endif
 {
-#if TOON_HIT_STRUCTURE
+#if TOON_HIT_STRUCTURE == 1
     Sample = (FToonMirrorSample)0;
 #endif
     if (any(Local>=uint2(ProbeSize))) return;
@@ -302,7 +305,13 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
                 // LocalT includes the retry start. The coarse SDF intersection can be
                 // in another volume. Keep native scene color where the cache is missing.
                 float3 HitPosition = Origin + D * LocalT;
-#if TOON_HIT_STRUCTURE
+#if TOON_HIT_STRUCTURE == 2
+                float3 Diffuse = 0;
+                [branch] if (Status > 0)
+                    Diffuse = ShadeMirrorCone(Pixel, Offset, N, D, LocalT, HitPosition, Hit.Slot, MeshNormal, GeometricNormal, HitMaterial);
+                TraceOutput[Pixel] = ProbeMode == 25 ? float4(Diffuse, Status) :
+                    (Status > 0 ? float4(Diffuse * View.PreExposure, Source.a) : Source);
+#elif TOON_HIT_STRUCTURE == 1
                 Sample.Status = Status;
                 [branch] if (Status > 0)
                 {
@@ -418,12 +427,12 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
             Result=float4(Color,Source.a);
         }
     }
-#if !TOON_HIT_STRUCTURE
+#if TOON_HIT_STRUCTURE != 1
     TraceOutput[Pixel]=Result;
 #endif
 }
 
-#if TOON_HIT_STRUCTURE
+#if TOON_HIT_STRUCTURE == 1
 [numthreads(8,8,1)]
 void MainCS(uint2 Local : SV_DispatchThreadID, uint Lane : SV_GroupIndex)
 {
