@@ -7,6 +7,7 @@
 #include "HAL/IConsoleManager.h"
 #include "Engine/World.h"
 
+void StartupToonMirrorPreview();
 void ShutdownToonBVHSnapshot();
 void CleanupToonBVHSnapshot(UWorld*, bool, bool);
 void ClearToonMirrorCapture(UWorld* World);
@@ -21,6 +22,7 @@ class FDeferredToonDebuggerModule : public IModuleInterface
 public:
     virtual void StartupModule() override
     {
+        StartupToonMirrorPreview();
         BVHCleanup = FWorldDelegates::OnWorldCleanup.AddLambda([](UWorld* World, bool bSessionEnded, bool bCleanupResources)
         {
             CleanupToonBVHSnapshot(World, bSessionEnded, bCleanupResources);

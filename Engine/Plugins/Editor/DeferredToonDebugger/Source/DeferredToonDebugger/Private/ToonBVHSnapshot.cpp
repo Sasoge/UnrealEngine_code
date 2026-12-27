@@ -2,7 +2,14 @@
 #include "Algo/Partition.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SplineMeshComponent.h"
+#include "Editor.h"
+#include "Editor/EditorEngine.h"
 #include "Engine/StaticMesh.h"
+#include "Misc/App.h"
+#include "Misc/ConfigCacheIni.h"
+#include "Misc/CoreDelegates.h"
+#include "StaticMeshCompiler.h"
+#include "TextureCompiler.h"
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
 #include "Materials/Material.h"
@@ -570,22 +577,95 @@ static void BuildSnapshot(const TArray<FString>& Args, UWorld* World, bool bSurf
 static void Build(const TArray<FString>& Args, UWorld* World) { BuildSnapshot(Args, World, false); }
 static void BuildSurfaces(const TArray<FString>& Args, UWorld* World) { BuildSnapshot(Args, World, true); }
 static FAutoConsoleCommandWithWorldAndArgs BuildSurfaceCommand(
-    TEXT("Toon.SDF.Build"), TEXT("Bake shared UV0, normals, base color, roughness and metallic for SDF modes 12-17, 19, 21-22. [64|128|256|clear]"),
+    TEXT("Toon.SDF.Build"), TEXT("Bake shared UV0, normals, base color, roughness and metallic for SDF mirror shading and inspection. [64|128|256|clear]"),
     FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&BuildSurfaces), ECVF_Cheat);
 static FAutoConsoleCommandWithWorldAndArgs BuildCommand(
     TEXT("Toon.BVH.Build"),
     TEXT("Snapshot current opaque static meshes for r.Toon.BVH. Rebuild after edits, or append clear to release."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Build), ECVF_Cheat);
+
+// Only an opted-in editor project needs a preview. PIE duplicates the primitives, so
+// its scene IDs and surface bindings cannot be borrowed from the editor world.
+static FDelegateHandle PreviewEndFrame;
+static FString PreviewMap;
+static TWeakObjectPtr<UWorld> PreviewWorld;
+static bool bPreviewActive = false;
+
+static void SetPreviewDefaults(bool bEnable)
+{
+    if (bPreviewActive == bEnable) { return; }
+    bPreviewActive = bEnable;
+    static const FName Tag(TEXT("DeferredToonDebugger.MirrorPreview"));
+    auto Apply = [bEnable](const TCHAR* Name, const TCHAR* Value)
+    {
+        if (IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(Name))
+        {
+            if (bEnable) { Var->Set(Value, ECVF_SetByPluginLowPriority, Tag); }
+            else { Var->Unset(ECVF_SetByPluginLowPriority, Tag); }
+        }
+    };
+    Apply(TEXT("r.Toon.SDF.Structure"), TEXT("4"));
+    Apply(TEXT("r.Toon.SDF"), TEXT("31"));
+}
+
+static void UpdatePreview()
+{
+    if (!GEditor || IsEngineExitRequested() || IsGarbageCollecting()) { return; }
+    UWorld* World = GEditor->PlayWorld ? GEditor->PlayWorld.Get() : GEditor->GetEditorWorldContext().World();
+    if (!World || World == PreviewWorld.Get() || !World->Scene || !World->IsInitialized() ||
+        World->bIsTearingDown || World->IsBeingCleanedUp()) { return; }
+
+    if (UWorld::RemovePIEPrefix(World->GetPackage()->GetName()) != PreviewMap)
+    {
+        SetPreviewDefaults(false);
+        PreviewWorld = World;
+        return;
+    }
+
+    // Cold editor startup can re-register primitives after the first texture jobs
+    // complete. Let the initial frame batch settle before recording scene IDs.
+    // AddMesh also skips meshes that are still compiling.
+    constexpr uint64 StartupFrames = 32;
+    if (GFrameCounter < StartupFrames || FStaticMeshCompilingManager::Get().GetNumRemainingMeshes() ||
+        FTextureCompilingManager::Get().GetNumRemainingTextures()) { return; }
+    PreviewWorld = World;
+    if (SurfaceWorld.Get() != World)
+    {
+        UE_LOG(LogTemp, Display, TEXT("ToonSDF mirror preview: building for %s"), *World->GetPathName());
+        BuildSurfaces({}, World);
+    }
+    SetPreviewDefaults(SurfaceWorld.Get() == World);
+}
+}
+
+void StartupToonMirrorPreview()
+{
+    using namespace ToonBVHBuilder;
+    if (GIsEditor && !IsRunningCommandlet() && !IsRunningDedicatedServer() && FApp::CanEverRender() &&
+        GConfig->GetString(TEXT("Toon.MirrorPreview"), TEXT("Map"), PreviewMap, GEngineIni) && !PreviewMap.IsEmpty())
+    {
+        // MaterialBaking can pump the core ticker while waiting for shaders. Never
+        // invoke it inside that ticker, which does not support recursive ticks.
+        PreviewEndFrame = FCoreDelegates::OnEndFrame.AddStatic(&UpdatePreview);
+    }
 }
 
 void ShutdownToonBVHSnapshot()
 {
+    FCoreDelegates::OnEndFrame.Remove(ToonBVHBuilder::PreviewEndFrame);
+    ToonBVHBuilder::PreviewWorld.Reset();
+    ToonBVHBuilder::SetPreviewDefaults(false);
     ToonBVHBuilder::ClearSurfaces();
     ToonBVHBuilder::Clear();
 }
 
 void CleanupToonBVHSnapshot(UWorld* World, bool, bool)
 {
+    if (ToonBVHBuilder::PreviewWorld.Get(true) == World)
+    {
+        ToonBVHBuilder::PreviewWorld.Reset();
+        ToonBVHBuilder::SetPreviewDefaults(false);
+    }
     if (ToonBVHBuilder::SurfaceWorld.Get(true) == World) { ToonBVHBuilder::ClearSurfaces(); }
     if (ToonBVHBuilder::Owner.Get(true) == World)
     {

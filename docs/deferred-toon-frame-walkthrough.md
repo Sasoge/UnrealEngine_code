@@ -1606,6 +1606,23 @@ GPU 未独占也未锁频。默认档移动时合计最高 3.816 ms，其中 3.5
 
 Win64 Development 编辑器 Renderer 构建成功。仍有先前关卡的材质回退、物理质量和预热时虚拟阴影页池警告。测试未改关卡与材质。
 
+### 5.17 按关卡自动预览 SDF 镜面（2026-12-27）
+
+第 5.16 节的手动命令仍可用。引擎默认关闭预览。需要自动预览时，在项目的 `Config/DefaultEngine.ini` 指定地图包名，不带对象后缀。本机 `test` 已配置如下。
+
+```ini
+[Toon.MirrorPreview]
+Map=/Game/CartoonStreet/Levels/Level_Day_Kogecha
+```
+
+- [编辑器插件](../Engine/Plugins/Editor/DeferredToonDebugger/Source/DeferredToonDebugger/Private/ToonBVHSnapshot.cpp) 在帧末检查当前世界，优先处理 PIE。首次启动等待至少 32 帧，并等待网格和纹理编译队列清空，再执行相当于 `Toon.SDF.Build 128` 的材质与几何快照。成功后以插件优先级设置 `r.Toon.SDF 31` 和 `r.Toon.SDF.Structure 4`，沿用引擎默认的自适应续追、局部补色及阴影分块缓存。Lumen 仍关闭。接收条件不变，包括组件标签 `ToonReflection` 或已有反射贴花遮罩，表面粗糙度不超过 0.12。
+- 当前快照只绑定一个场景。PIE 与编辑器的组件 ID 不同，因此进入播放和退出播放各重建一次。离开指定关卡时移除插件的控制台覆盖，用户显式输入的值优先。可用 `r.Toon.SDF 0` 和 `r.Toon.SDF 31` 临时对比。编辑网格、材质或重新注册组件后可手动运行 `Toon.SDF.Build 128`。不随每帧编辑自动重烘焙。此入口仅用于编辑器和同进程 PIE，不涵盖打包游戏。
+- 冷启动过早记录场景 ID 时，同一机位出现 22,475 个无绑定样本。延后构建后本次复测该项为 0。32 帧是本机启动预热经验值，不能保证所有项目的晚注册组件都已就绪。材质烘焙等待流送时会主动调用核心 Ticker，在其回调内烘焙曾触发重入断言，因此构建改由 `OnEndFrame` 触发。
+
+**验证**　Win64 Development 编译通过。离屏直接启动 `test.uproject`，未指定地图，未用命令开启镜面或手动构建。检查 `SM_roundmirror_03`，另有 `SM_roundmirror_01` 带接收标签。1109 × 933 输入下，编辑器首次打开、退出 PIE、切回关卡的有效命中均为 58,638。PIE 不同视场下为 161,902。切到 `Level_ALLMesh` 时模式恢复为 0、结构模式恢复为 2。仍有原关卡 Chaos 零质量提示，最终验证进程正常退出。
+
+**一次性开销**　每次捕获 86 个网格、4,132 个组件、59 个材质。首次进入构建 1.47 秒，进入 PIE 0.75 秒，退出 PIE 1.19 秒，重开地图 0.79 秒。上述为同步构建耗时。此处未更改逐帧着色器，镜面阶段的 GPU 耗时见第 5.16 节的独立测试。
+
 ## 6. 描边、TSR 和跨帧数据
 
 主着色除 HDR 颜色外，还按需输出描边特征、光照层标签和纹理边界。描边阶段结合深度差、归属、距离档和这些特征，先提边，再按几何与当前边缘支撑稳定覆盖。花叶材质的聚簇标记参与内部边界筛选。当前 TSR 延后上墨路径中，`Outline Composite` 产出独立墨色输入；TSR 重建场景颜色，也在自身历史更新阶段重建墨色与覆盖。常规后处理中进行 Bloom、色调映射等，最后 `DeferredToon FinalInk` 将重建的墨色合成到输出画面。这个顺序同时关系到线的黑度和亚像素稳定性。[主后处理顺序](../Engine/Source/Runtime/Renderer/Private/PostProcess/PostProcessing.cpp) · [描边各阶段](../Engine/Source/Runtime/Renderer/Private/PostProcess/DeferredToonOutline.cpp) · [TSR 墨色重建](../Engine/Shaders/Private/TemporalSuperResolution/TSRUpdateHistory.usf)
