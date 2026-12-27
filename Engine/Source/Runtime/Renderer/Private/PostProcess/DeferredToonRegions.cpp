@@ -104,6 +104,30 @@ namespace
     IMPLEMENT_GLOBAL_SHADER(FDeferredToonRegionDetailPS, "/Engine/Private/DeferredToonRegions.usf", "DetailPS", SF_Pixel);
 }
 
+#if WITH_EDITOR
+// Secondary hits cannot reuse the primary camera's nearest-box distance.
+// W < 0 selects per-path distances, otherwise W is a fixed tier.
+FVector4f GetToonMirrorDistances(const FViewInfo& View, FVector4f Settings)
+{
+    const bool bInherit = Settings.W == FDeferredToonVolumeSceneProxy::InheritDistanceTier;
+    const auto* Profile = View.Family->GetExtentionData<FDeferredToonDistanceViewData>();
+    const int32 Force = FMath::Clamp(CVarForceTier.GetValueOnRenderThread(), -1, 3);
+    if (Force >= 0)
+    {
+        Settings.W = float(bInherit && !Profile ? FMath::Min(Force, 2) : Force);
+    }
+    else if (bInherit)
+    {
+        if (Profile) { return FVector4f(Profile->DistancesCm, -1.f); }
+        const float Detail = CVarRegionDetailDistance.GetValueOnRenderThread();
+        const float Mid = Detail > 0.f ? Detail : 2500.f;
+        const float Far = CVarRegionFarDistance.GetValueOnRenderThread();
+        return Far > Mid ? FVector4f(Mid, Far, 1.e20f, -1.f) : FVector4f(0, 0, 0, 0);
+    }
+    return Settings;
+}
+#endif
+
 float GetDeferredToonTierTransition()
 {
     return FMath::Clamp(CVarTierTransition.GetValueOnRenderThread(), 0.f, 0.5f);

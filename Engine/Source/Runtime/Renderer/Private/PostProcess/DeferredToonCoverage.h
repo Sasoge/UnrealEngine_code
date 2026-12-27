@@ -10,6 +10,9 @@ class FDeferredToonVolumeSceneProxy;
 
 FVector2f GetToonEnvironmentSettings();
 float GetToonFarColorInk();
+#if WITH_EDITOR
+float GetToonMirrorWindowPixels();
+#endif
 uint32 GetToonFarStructureMode(const FViewInfo& View);
 
 struct FToonCoverageProjection

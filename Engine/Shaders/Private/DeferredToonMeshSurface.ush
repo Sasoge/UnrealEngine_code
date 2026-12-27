@@ -50,6 +50,8 @@ struct FToonHitMaterial
     float Roughness;
     float Metallic;
     uint ClassId;
+    uint InstanceId;
+    uint MeanRGB;
 };
 
 FToonHitMaterial ReadToonMaterial(uint4 Material, uint3 UVs, float2 Bary)
@@ -63,7 +65,9 @@ FToonHitMaterial ReadToonMaterial(uint4 Material, uint3 UVs, float2 Bary)
     Hit.BaseColor = float3((Packed >> 24), (Packed >> 16) & 255u, (Packed >> 8) & 255u) / 255.0f;
     Hit.Roughness = float((Packed >> 2) & 63u) / 63.0f;
     Hit.Metallic = float(Packed & 3u) / 3.0f;
-    Hit.ClassId = Material.z;
+    Hit.ClassId = Material.z & 255u;
+    Hit.MeanRGB = Material.z;
+    Hit.InstanceId = 0;
     return Hit;
 }
 
@@ -250,10 +254,11 @@ float DecodeToonSurface(FProbeHit LocalHit, uint HitInstanceId, float3 D, uint R
     if (!Material.x) return RetrySteps ? -4 : -6;
     if (ProbeMode == 13)
     {
-        HitMaterial.BaseColor = 0.07f + 0.75f * frac(float3(0.41f,0.23f,0.67f) * Material.w + Material.z * 0.17f);
+        HitMaterial.BaseColor = 0.07f + 0.75f * frac(float3(0.41f,0.23f,0.67f) * Material.w + (Material.z & 255u) * 0.17f);
         return 1;
     }
     HitMaterial = ReadToonMaterial(Material, Attributes.xyz, LocalHit.Barycentrics);
+    HitMaterial.InstanceId = HitInstanceId;
     return 1;
 }
 

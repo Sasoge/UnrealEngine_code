@@ -81,25 +81,6 @@ FMirrorRowPlane FindMirrorPlane(float3 P, float3 D, float T)
     return Best;
 }
 
-// Intersect a neighboring receiver ray with the same plane. Reject the
-// mirror rim and disocclusions before estimating the footprint.
-float3 MirrorPlaneDelta(int2 Pixel, float3 P, float3 N, float3 V, float T, float Depth)
-{
-    int2 Q = clamp(Pixel, ProbeMin, ProbeMin + ProbeSize - 1);
-    float Z = SceneTexturesStruct.SceneDepthTexture.Load(int3(Q, 0)).r;
-    float3 Other = DecodeNormal(SceneTexturesStruct.GBufferATexture.Load(int3(Q, 0)).xyz);
-    if (Z <= 0 || dot(Other, N) < 0.98f) return 0;
-    float3 O = SvPositionToTranslatedWorld(float4(float2(Q) + 0.5f, Z, 1));
-    float3 Incident = O - View.TranslatedWorldCameraOrigin;
-    float3 M = normalize(Other);
-    float3 R = reflect(normalize(Incident), M);
-    float Den = dot(R, V);
-    if (abs(Den) < 0.04f || abs(length(Incident) - Depth) > 0.03f * Depth) return 0;
-    float3 Offset = O + M * 0.6f - P;
-    float HitT = -dot(Offset, V) / Den;
-    return abs(HitT - T) < T * 0.2f ? Offset + R * HitT : 0;
-}
-
 // Integrate the same triangular kernel as primary-view BarOverlap.
 float MirrorOverlap(float X, float Radius, float Extent)
 {
@@ -230,7 +211,8 @@ float3 ShadeMirrorCone(int2 Pixel, float3 Offset, float3 N, float3 D, float T, f
     float3 BackN = Gap ? MeshNormal : OtherN;
     float3 BackG = Gap ? Geometric : OtherG;
     if (Gap) Other = Material;
-    float3 Back = ShadeToonHit(BackP, BackN, Other, ToonHitVisibility(BackP, BackN, BackG).z);
+    float3 Back = ShadeMirrorBuilding(Pixel, length(Offset), N, D, max(0, dot(BackP - P, D) + T),
+        BackP, BackN, Other, ToonHitVisibility(BackP, BackN, BackG).z);
     float3 Mix = lerp(sqrt(max(Back, 0)), sqrt(max(Primary.Color, 0)), W.x);
     return lerp(Gap ? Back : Primary.Color, Mix * Mix, W.y);
 }

@@ -60,6 +60,13 @@ FVector2f GetToonEnvironmentSettings()
         FMath::Clamp(CVarToonEnvironmentStrength.GetValueOnRenderThread(), 0.f, 1.f));
 }
 
+#if WITH_EDITOR
+float GetToonMirrorWindowPixels()
+{
+    return CVarToonFarWindows.GetValueOnRenderThread() ? FMath::Clamp(CVarToonWindowPixels.GetValueOnRenderThread(), 4.f, 48.f) : 0.f;
+}
+#endif
+
 uint32 GetToonFarStructureMode(const FViewInfo& View)
 {
     const int32 Mode = FMath::Clamp(CVarToonFarStructure.GetValueOnRenderThread(), 0, 3);

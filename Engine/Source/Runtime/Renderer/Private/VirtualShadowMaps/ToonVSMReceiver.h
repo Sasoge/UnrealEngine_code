@@ -29,6 +29,9 @@ struct FToonWindowPlane
     // of the half-axis, so both follow instance scale. Relief stays in local cm.
     FVector3f Grille = FVector3f::ZeroVector;
 };
+#if WITH_EDITOR
+TConstArrayView<FVector4f> GetToonMirrorWindowGrid(const FViewInfo& View, FVector3f& Origin, uint32& Header);
+#endif
 TConstArrayView<FToonWindowPlane> GetToonWindowPlanes(const FViewInfo& View);
 
 BEGIN_SHADER_PARAMETER_STRUCT(FToonVSMReceiverParameters, )

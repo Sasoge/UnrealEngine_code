@@ -24,6 +24,9 @@ FToonMirrorSample ShadeStructuredHit(int2 Pixel, float3 Offset, float3 N, float3
     S.Status = Status;
     S.ReceiverDepth = length(Offset);
     FToonVSMFaces F = GetToonVSMFaces(P);
+    // In the building mask, the bar layer contributes no facade or window
+    // weight. Cone composition can still show the opening behind it.
+    if (HitFarMode == 2 && F.Active) return S;
     float Weight = 0;
     float3 QueryNormal = MeshNormal;
     [branch] if (F.Active)
@@ -58,7 +61,10 @@ FToonMirrorSample ShadeStructuredHit(int2 Pixel, float3 Offset, float3 N, float3
     }
     float Visibility = ToonHitVisibility(P, QueryNormal, GeometricNormal).z;
     [branch] if (S.Blend < 1)
-        S.Color = ShadeToonHit(P, MeshNormal, Material, Visibility);
+    {
+        [branch] if (F.Active) S.Color = ShadeToonHit(P, MeshNormal, Material, Visibility);
+        else S.Color = ShadeMirrorBuilding(Pixel, S.ReceiverDepth, N, D, T, P, MeshNormal, Material, Visibility);
+    }
     [branch] if (S.Blend > 0)
     {
         float3 U = ShadeToonHit(P, F.U, Material, Visibility);

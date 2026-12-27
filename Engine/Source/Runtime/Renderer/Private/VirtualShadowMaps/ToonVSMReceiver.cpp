@@ -39,6 +39,11 @@ namespace ToonVSMReceiver
         FVector Origin = FVector::ZeroVector;
         TArray<FVector4f> Grid;
 
+#if WITH_EDITOR
+        FVector WindowOrigin = FVector::ZeroVector;
+        TArray<FVector4f> WindowData;
+#endif
+
         void BuildGrid()
         {
             Grid.Reset();
@@ -57,6 +62,12 @@ namespace ToonVSMReceiver
                 Total += Bounds.Last();
             }
 
+            PackGrid(Bounds, Total, Origin, Grid);
+        }
+
+        // Both tables have four float4s per primitive followed by the cell index.
+        static void PackGrid(const TArray<FBox>& Bounds, const FBox& Total, FVector& Origin, TArray<FVector4f>& Grid)
+        {
             Origin = Total.Min;
             double Width = 256.0;
             FIntVector Size;
@@ -99,7 +110,7 @@ namespace ToonVSMReceiver
             for (int32 Id = 0; Id < Cells.Num(); ++Id)
             {
                 FVector4f& Pair = Grid[2 + Id / 2];
-                Pair[2 * (Id % 2)] = float(Rows.Num() * 16 + Lane);
+                Pair[2 * (Id % 2)] = float(Bounds.Num() * 16 + Lane);
                 Pair[2 * (Id % 2) + 1] = float(Cells[Id].Num());
                 Largest = FMath::Max(Largest, Cells[Id].Num());
                 for (const int32 Row : Cells[Id])
@@ -109,8 +120,36 @@ namespace ToonVSMReceiver
                 }
             }
             UE_LOG(LogToonVSMReceiver, Verbose, TEXT("Structure grid %d cells, %d references, max %d candidates, %d bytes"),
-                Cells.Num(), References, Largest, (Rows.Num() * 4 + Grid.Num()) * 16);
+                Cells.Num(), References, Largest, (Bounds.Num() * 4 + Grid.Num()) * 16);
         }
+
+#if WITH_EDITOR
+        // Unlike the primary-view window tiles this includes off-screen openings.
+        // Build once with the scene snapshot, in coordinates relative to the grid.
+        void BuildWindowGrid()
+        {
+            if (!bEnvironmentDetail || Windows.IsEmpty() || Windows.Num() > 16384) { return; }
+            TArray<FBox> Bounds;
+            FBox Total(ForceInit);
+            for (const auto& G : Windows)
+            {
+                const FVector Radius = G.Along.GetAbs() + G.Up.GetAbs() + G.Normal.GetAbs() * 28.0 + FVector(1.);
+                Bounds.Emplace(G.Center - Radius, G.Center + Radius);
+                Total += Bounds.Last();
+            }
+            TArray<FVector4f> Index;
+            PackGrid(Bounds, Total, WindowOrigin, Index);
+            WindowData.Reserve(Windows.Num() * 4 + Index.Num());
+            for (const auto& G : Windows)
+            {
+                WindowData.Emplace(FVector3f(G.Center - WindowOrigin), float(G.Panes));
+                WindowData.Emplace(FVector3f(G.Along.GetSafeNormal()), float(G.Along.Size()));
+                WindowData.Emplace(FVector3f(G.Up.GetSafeNormal()), float(G.Up.Size()));
+                WindowData.Emplace(FVector3f(G.Normal.GetSafeNormal()), float(G.Normal.Size() * (G.Grille.X != 0.f ? G.Grille.Z + 2.f : 28.f)));
+            }
+            WindowData.Append(Index);
+        }
+#endif
     };
 
     struct FLocalRow
@@ -370,6 +409,9 @@ namespace ToonVSMReceiver
             G.ReturnBottom = G.Balcony.Y - 2.f * FrontRow.HalfSize.Z / float(G.Up.Size());
         }
         Result.BuildGrid();
+#if WITH_EDITOR
+        Result.BuildWindowGrid();
+#endif
         UE_LOG(LogToonVSMReceiver, Verbose, TEXT("Toon window groups: %d"), Result.Windows.Num());
         UE_LOG(LogToonVSMReceiver, Verbose, TEXT("Level structures: %d components, %d rows, %d rods, environment detail %d"),
             Level.Bindings.Num(), Result.Rows.Num(), Rods, int32(Result.bEnvironmentDetail));
@@ -532,6 +574,20 @@ bool IsToonEnvironmentDetailEnabled(const FViewInfo& View)
     const FSnapshot* Snapshot = RenderLevels.Find(Scene);
     return Snapshot && Snapshot->bEnvironmentDetail;
 }
+
+#if WITH_EDITOR
+TConstArrayView<FVector4f> GetToonMirrorWindowGrid(const FViewInfo& View, FVector3f& Origin, uint32& Header)
+{
+    if (IsToonEnvironmentDetailEnabled(View))
+    {
+        const auto& Data = ToonVSMReceiver::RenderLevels.FindChecked(View.Family->Scene);
+        Origin = FVector3f(Data.WindowOrigin + View.ViewMatrices.GetPreViewTranslation());
+        Header = Data.WindowData.IsEmpty() ? 0u : uint32(Data.Windows.Num()) * 4u;
+        return Data.WindowData;
+    }
+    return {};
+}
+#endif
 
 TConstArrayView<FToonWindowPlane> GetToonWindowPlanes(const FViewInfo& View)
 {

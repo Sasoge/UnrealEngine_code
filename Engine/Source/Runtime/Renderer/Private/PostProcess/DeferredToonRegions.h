@@ -26,6 +26,9 @@ struct FDeferredToonRegionPlan
 FDeferredToonRegionPlan BuildDeferredToonRegionPlan(TConstArrayView<FDeferredToonVolumeSceneProxy*> Volumes, bool bAllowRegions);
 void ClassifyDeferredToonRegionDetail(FDeferredToonRegionPlan& Plan, TConstArrayView<FDeferredToonVolumeSceneProxy*> Volumes,
     const FViewInfo& View);
+#if WITH_EDITOR
+FVector4f GetToonMirrorDistances(const FViewInfo& View, FVector4f Settings);
+#endif
 float GetDeferredToonTierTransition();
 bool IsDeferredToonRegionDetailPreviewEnabled();
 FScreenPassTextureSlice DrawDeferredToonRegionDetail(FRDGBuilder& GraphBuilder, const FViewInfo& View,

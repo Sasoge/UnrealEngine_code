@@ -2,6 +2,7 @@
 
 #if WITH_EDITOR
 #include "DeferredToonBVH.h"
+#include "PostProcess/DeferredToonRegions.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "DeferredToonVolumeSceneProxy.h"
 #include "DistanceFieldLightingShared.h"
@@ -50,6 +51,10 @@ static TAutoConsoleVariable<int32> SDFStructure(
     TEXT("SM6 mirror hit shading for registered bars: 0 off, 1 representative faces, 2 faces and thin-bar coverage, ")
     TEXT("3 diagnostics (red faces, green coverage correction, blue registered hit), ")
     TEXT("4 reflected cone coverage, 5 cone diagnostics (red direct, green gap fill, blue missing layer)."),
+    ECVF_RenderThreadSafe);
+static TAutoConsoleVariable<int32> SDFFarBuildings(
+    TEXT("r.Toon.SDF.FarBuildings"), 1,
+    TEXT("Mirror building detail by reflected path length: 0 off, 1 automatic, 2 show facade (blue) and grouped openings (green)."),
     ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> SDFHoleFill(
     TEXT("r.Toon.SDF.HoleFill"), 1,
@@ -219,6 +224,12 @@ class FTraceCS : public FGlobalShader
         SHADER_PARAMETER(FVector2f, HitStructureWidths)
         SHADER_PARAMETER(uint32, HitStructureMode)
         SHADER_PARAMETER(uint32, HitHoleFill)
+        SHADER_PARAMETER(uint32, HitFarMode)
+        SHADER_PARAMETER(float, HitTierTransition)
+        SHADER_PARAMETER(float, HitWindowPixels)
+        SHADER_PARAMETER(uint32, HitWindowHeader)
+        SHADER_PARAMETER(FVector3f, HitWindowOrigin)
+        SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, HitWindows)
         SHADER_PARAMETER(uint32, HitBoxCount)
         SHADER_PARAMETER(FVector3f, HitLightDirection)
         SHADER_PARAMETER(FVector3f, HitLightColor)
@@ -285,6 +296,7 @@ struct FToonHitBox
 {
     FVector4f Axes[3];
     FVector4f Settings; // style index, region flag, edge falloff, blend weight
+    FVector4f Distances;
     FVector4f Curve[4];
 };
 struct FToonHitStyle
@@ -294,7 +306,7 @@ struct FToonHitStyle
     FVector4f Bands[8];
     FVector4f Palette[56];
 };
-static_assert(sizeof(FToonHitBox) == 8 * 16 && sizeof(FToonHitStyle) == 72 * 16);
+static_assert(sizeof(FToonHitBox) == 9 * 16 && sizeof(FToonHitStyle) == 72 * 16);
 
 static void FillHitStyle(const FDeferredToonVolumeSceneProxy& V, FToonHitStyle& Style)
 {
@@ -394,6 +406,7 @@ static const FLightSceneProxy* BindHitLighting(FRDGBuilder& GraphBuilder, const 
             Box.Axes[I] = FVector4f(Inverse.M[0][I] / Extent, Inverse.M[1][I] / Extent,
                 Inverse.M[2][I] / Extent, Inverse.M[3][I] / Extent);
         }
+        Box.Distances = GetToonMirrorDistances(View, V->RegionDistanceSettings);
         Box.Settings = FVector4f(Style, V->bRegionComposition ? 1.f : 0.f, V->EdgeFalloff, V->BlendWeight);
         static_assert(FDeferredToonVolumeSceneProxy::CurveSampleCount == 16);
         for (int32 I = 0; I < 16; ++I) { Box.Curve[I / 4][I % 4] = V->FalloffSamples[I]; }
@@ -705,6 +718,23 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
     const bool bStructureDebug = bUseStructure && (P->HitStructureMode == 3 || P->HitStructureMode == 5);
     P->HitHoleFill = bShadeHits && !ShowsVisibility(Setting) && !bStructureDebug && Permutation.Get<FTraceCS::FRetry>() == 2
         ? FMath::Clamp(SDFHoleFill.GetValueOnRenderThread(), 0, 2) : 0;
+    if (bShadeHits)
+    {
+        const bool bAllowFar = !ShowsVisibility(Setting) && !bStructureDebug && P->HitHoleFill != 2 && GetToonFarStructureMode(View) != 0;
+        P->HitFarMode = bAllowFar ? FMath::Clamp(SDFFarBuildings.GetValueOnRenderThread(), 0, 2) : 0;
+        P->HitTierTransition = GetDeferredToonTierTransition();
+        P->HitWindowPixels = GetToonMirrorWindowPixels();
+        P->HitWindowHeader = 0;
+        P->HitWindowOrigin = FVector3f::ZeroVector;
+        TConstArrayView<FVector4f> Grid;
+        if (P->HitFarMode && P->HitWindowPixels > 0)
+        {
+            Grid = GetToonMirrorWindowGrid(View, P->HitWindowOrigin, P->HitWindowHeader);
+        }
+        P->HitWindows = GraphBuilder.CreateSRV(Grid.IsEmpty()
+            ? GSystemTextures.GetDefaultStructuredBuffer(GraphBuilder, sizeof(FVector4f))
+            : CreateStructuredBuffer(GraphBuilder, TEXT("ToonSDF.HitWindows"), Grid));
+    }
     TShaderMapRef<FTraceCS> Shader(View.ShaderMap, Permutation);
     FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("Toon%s Mode%d %dx%d", bSDF ? TEXT("SDF") : TEXT("BVH"), P->ProbeMode, Rect.Width(), Rect.Height()),
                                  Shader, P, FComputeShaderUtils::GetGroupCount(Rect.Size(), FIntPoint(8, 8)));

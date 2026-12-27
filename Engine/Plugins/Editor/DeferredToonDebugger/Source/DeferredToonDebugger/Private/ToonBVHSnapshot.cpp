@@ -364,11 +364,17 @@ struct FSurfaceBuilder
             const FBakedPlane Metallic(Result, MP_Metallic, Side);
             RoughnessFallbacks += Roughness.Pixels.IsEmpty();
             MetallicFallbacks += Metallic.Pixels.IsEmpty();
+            // Store the coarsest linear RGB mip in the unused high bytes of
+            // the material class word. No additional atlas or per-frame filter.
+            uint64 R = 0, G = 0, B = 0;
             auto Pixel = [&](int32 K)
             {
                 const FColor C = Base.Sample(K);
                 FColor L = Base.bLinear ? C : FLinearColor::FromSRGBColor(C).ToFColor(false);
                 // Opaque surfaces only. Keep RGB unchanged and store R6:M2 in the low byte.
+                R += L.R;
+                G += L.G;
+                B += L.B;
                 L.A = (Roughness.Quantize(K, 63, 0.5f) << 2) | Metallic.Quantize(K, 3, 0.0f);
                 return L.ToPackedRGBA();
             };
@@ -379,7 +385,7 @@ struct FSurfaceBuilder
             // Compare the complete payload: a flat base may still have a patterned finish.
             for (int32 J = 0; J + 3 < NumPixels; J += 4)
             {
-                const FRecord Block{Pixel(J), Pixel(J + 1), Pixel(J + 2), Pixel(J + 3)};
+                const FRecord Block{J == 0 ? First : Pixel(J), Pixel(J + 1), Pixel(J + 2), Pixel(J + 3)};
                 bConstant &= Block.X == First && Block.Y == First && Block.Z == First && Block.W == First;
                 Data.Colors.Add(Block);
             }
@@ -391,8 +397,10 @@ struct FSurfaceBuilder
             }
             float ClassId = 0;
             Inputs[I].Material->GetScalarParameterValue(FMaterialParameterInfo(TEXT("KG_Class")), ClassId);
+            const auto Mean = [NumPixels](uint64 Sum) { return uint32((Sum + NumPixels / 2) / NumPixels); };
+            const uint32 MeanRGB = (Mean(R) << 24) | (Mean(G) << 16) | (Mean(B) << 8);
             Info[I] = FRecord{uint32(Offset + 1), bConstant ? 1u : uint32(Side),
-                uint32(FMath::Clamp(FMath::RoundToInt(ClassId), 0, 255)), uint32(I + 1)};
+                MeanRGB | uint32(FMath::Clamp(FMath::RoundToInt(ClassId), 0, 255)), uint32(I + 1)};
             ++Baked;
         }
         // The component ID is stable across GPU Scene slot reassignments. Never index by a stale instance ID.

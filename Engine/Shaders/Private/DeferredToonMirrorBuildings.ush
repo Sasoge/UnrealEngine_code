@@ -1,0 +1,160 @@
+#pragma once
+
+#include "DeferredToonTiers.ush"
+
+uint HitFarMode;
+float HitTierTransition;
+float HitWindowPixels;
+uint HitWindowHeader;
+float3 HitWindowOrigin;
+StructuredBuffer<float4> HitWindows;
+
+// Intersect a neighboring receiver ray with the same plane. Reject the
+// mirror rim and disocclusions before estimating the footprint.
+float3 MirrorPlaneDelta(int2 Pixel, float3 P, float3 N, float3 V, float T, float Depth)
+{
+    int2 Q = clamp(Pixel, ProbeMin, ProbeMin + ProbeSize - 1);
+    float Z = SceneTexturesStruct.SceneDepthTexture.Load(int3(Q, 0)).r;
+    float3 Other = DecodeNormal(SceneTexturesStruct.GBufferATexture.Load(int3(Q, 0)).xyz);
+    if (Z <= 0 || dot(Other, N) < 0.98f) return 0;
+    float3 O = SvPositionToTranslatedWorld(float4(float2(Q) + 0.5f, Z, 1));
+    float3 Incident = O - View.TranslatedWorldCameraOrigin;
+    float3 M = normalize(Other);
+    float3 R = reflect(normalize(Incident), M);
+    float Den = dot(R, V);
+    if (abs(Den) < 0.04f || abs(length(Incident) - Depth) > 0.03f * Depth) return 0;
+    float3 Offset = O + M * 0.6f - P;
+    float HitT = -dot(Offset, V) / Den;
+    return abs(HitT - T) < T * 0.2f ? Offset + R * HitT : 0;
+}
+
+// Lookup uses the refined secondary hit, never a primary-view screen tile.
+struct FMirrorOpening
+{
+    float4 Center; // w: number of panes
+    float4 U;
+    float4 V;
+    float4 Normal; // w: depth tolerance in world cm
+    float2 UV;
+    float PlaneT;
+};
+
+bool FindMirrorOpening(float3 P, float3 D, float T, out FMirrorOpening Result)
+{
+    Result = (FMirrorOpening)0;
+    if (!HitWindowHeader) return false;
+    float3 Q = P - HitWindowOrigin;
+    int3 Cell = int3(floor(Q * HitWindows[HitWindowHeader].w));
+    int3 Size = int3(HitWindows[HitWindowHeader + 1].xyz);
+    if (any(Cell < 0) || any(Cell >= Size)) return false;
+    uint Id = Cell.x + Size.x * (Cell.y + Size.y * Cell.z);
+    float4 Pair = HitWindows[HitWindowHeader + 2 + (Id >> 1)];
+    uint2 Range = uint2((Id & 1) ? Pair.zw : Pair.xy);
+    float Best = 1;
+    [loop] for (uint I = 0; I < Range.y; ++I)
+    {
+        uint Lane = Range.x + I;
+        uint Base = 4u * uint(HitWindows[Lane >> 2][Lane & 3]);
+        float4 C = HitWindows[Base];
+        float4 A = HitWindows[Base + 3];
+        float Cosine = -dot(D, A.xyz);
+        float Depth = dot(Q - C.xyz, A.xyz);
+        if (Cosine <= 0.12f || abs(Depth) >= Best * A.w) continue;
+        float4 U = HitWindows[Base + 1], V = HitWindows[Base + 2];
+        float3 Local = Q - C.xyz + D * (Depth / Cosine);
+        float2 UV = float2(dot(Local, U.xyz), dot(Local, V.xyz));
+        if (any(abs(UV) >= float2(U.w, V.w))) continue;
+        Result.Center = C;
+        Result.U = U;
+        Result.V = V;
+        Result.Normal = A;
+        Result.UV = UV;
+        Result.PlaneT = T + Depth / Cosine;
+        Best = abs(Depth) / A.w;
+    }
+    return Best < 1;
+}
+
+// A short segment restricted to the winning instance retrieves one stable
+// material for the opening. No second GDF march or scene-wide candidate query.
+bool ReadMirrorOpening(FMirrorOpening W, uint Instance, out FToonHitMaterial Mat)
+{
+    Mat = (FToonHitMaterial)0;
+    FInstanceSceneData Object = GetInstanceSceneData(Instance);
+    uint4 Mesh = FindToonMesh(GetPrimitiveData(Object.PrimitiveId).PrimitiveComponentId);
+    if (!Mesh.x) return false;
+    float3 Anchor = HitWindowOrigin + W.Center.xyz - W.U.xyz * (0.37f * W.U.w) + W.V.xyz * (0.29f * W.V.w);
+    float4x4 X = transpose(DFFastToTranslatedWorld(Object.WorldToLocal, PrimaryView.PreViewTranslation));
+    FProbeHit Local = (FProbeHit)0;
+    Local.T = W.Normal.w * 2;
+    TraceMesh(Mesh.w, Anchor + W.Normal.xyz * W.Normal.w, -W.Normal.xyz, Mesh.yz, X[0], X[1], X[2], Local);
+    if (!Local.Instance || Local.Visits >= 2048) return false;
+    uint4 Binding = SurfaceBindings[Local.Instance - 1 + Local.Slot];
+    if (!Binding.x) return false;
+    Mat = ReadToonMaterial(Binding, SurfaceAttributes[Local.Triangle].xyz, Local.Barycentrics);
+    return true;
+}
+
+float3 ShadeMirrorBuilding(int2 Pixel, float Depth, float3 N, float3 D, float T, float3 P, float3 MeshN,
+    FToonHitMaterial Material, float Visibility)
+{
+    int Region;
+    float Coverage;
+    float3 RegionColor;
+    float3 Color = ShadeToonHit(P, MeshN, Material, Visibility, Region, Coverage, RegionColor);
+    if (!HitFarMode) return Color;
+    float3 Original = HitFarMode == 2 ? 0 : Color;
+    if (Region < 0 || Material.ClassId > 1) return Original;
+    float4 Cut = HitBoxes[Region].Distances;
+    float Code = Cut.w < 0 ? ToonDistanceCode(Depth + T, Cut.xyz, HitTierTransition) : Cut.w;
+    float4 Tier = ToonTierWeights(Code * 0.125f);
+    float Far = Tier.z + Tier.w;
+    // Small panes on a convex mirror can disappear before the far tier.
+    // Only automatic tiers may ease into grouping during the latter middle range.
+    float Middle = saturate((Depth + T - Cut.x) / max(1, Cut.y - Cut.x));
+    float Windows = Far + (Cut.w < 0 ? Tier.y * smoothstep(0.25f, 0.85f, Middle) : 0);
+    if (Windows <= 0 || (Far <= 0 && !HitWindowHeader)) return Original;
+
+    uint Style = uint(HitBoxes[Region].Settings.x);
+    float3 Target = RegionColor;
+    float Facade = Material.ClassId == 1 ? Far : 0;
+    float Group = 0;
+    // Keep the existing light band and cast shadow, suppress surface mottling.
+    [branch] if (Facade > 0)
+    {
+        FToonHitMaterial Flat = Material;
+        uint RGB = Material.MeanRGB;
+        Flat.BaseColor = float3(RGB >> 24, (RGB >> 16) & 255u, (RGB >> 8) & 255u) / 255.0f;
+        float3 Light = max(HitLightColor, 0) * (saturate(dot(MeshN, HitLightDirection)) * Visibility / PI);
+        Target = lerp(RegionColor, GradeToonHit(Style, Flat, Light, Light * Flat.BaseColor * (1 - Flat.Metallic)), Facade);
+    }
+    FMirrorOpening W;
+    [branch] if (FindMirrorOpening(P, D, T, W))
+    {
+        float3 Plane = P + D * (W.PlaneT - T);
+        float3 DX = 0.5f * (MirrorPlaneDelta(Pixel + int2(1, 0), Plane, N, W.Normal.xyz, W.PlaneT, Depth)
+                          - MirrorPlaneDelta(Pixel - int2(1, 0), Plane, N, W.Normal.xyz, W.PlaneT, Depth));
+        float3 DY = 0.5f * (MirrorPlaneDelta(Pixel + int2(0, 1), Plane, N, W.Normal.xyz, W.PlaneT, Depth)
+                          - MirrorPlaneDelta(Pixel - int2(0, 1), Plane, N, W.Normal.xyz, W.PlaneT, Depth));
+        float FlatPixel = (Depth + W.PlaneT) * 2 * View.ViewSizeAndInvSize.z / max(abs(View.ViewToClip[0][0]), 0.001f);
+        float2 Footprint = max(FlatPixel.xx, float2(length(float2(dot(DX, W.U.xyz), dot(DY, W.U.xyz))),
+                                                   length(float2(dot(DX, W.V.xyz), dot(DY, W.V.xyz)))));
+        float2 Span = float2(W.U.w, W.V.w);
+        float2 HalfPixels = Span / max(Footprint, 0.001f);
+        float Pane = 2 * sqrt(HalfPixels.x * HalfPixels.y / W.Center.w);
+        float Weight = Windows * (1 - smoothstep(0.6f, 1.4f, Pane / max(HitWindowPixels, 1)));
+        FToonHitMaterial Glass;
+        [branch] if (Weight > 0 && ReadMirrorOpening(W, Material.InstanceId, Glass))
+        {
+            float3 Light = max(HitLightColor, 0) * (saturate(dot(W.Normal.xyz, HitLightDirection)) * Visibility / PI);
+            float3 Fill = GradeToonHit(Style, Glass, Light, Light * Glass.BaseColor * (1 - Glass.Metallic));
+            float2 Edge = (Span - abs(W.UV)) / max(Footprint, 0.001f);
+            float Ink = (1 - smoothstep(0.0f, 1.05f, min(Edge.x, Edge.y))) * smoothstep(1, 3, min(HalfPixels.x, HalfPixels.y));
+            Group = Weight;
+            Target = lerp(Target, Fill * (1 - 0.65f * Ink), Group);
+        }
+    }
+    // Replace only the winning region's contribution; preserve the overlay
+    // stack and avoid applying the same box feather a second time.
+    return HitFarMode == 2 ? Coverage * float3(0, Group, Facade * (1 - Group)) : Color + Coverage * (Target - RegionColor);
+}
