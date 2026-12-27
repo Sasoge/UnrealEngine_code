@@ -6,18 +6,6 @@ StructuredBuffer<float2> HitSections;
 float2 HitStructureWidths;
 uint HitStructureMode;
 
-struct FToonMirrorSample
-{
-    float3 Color;
-    float Status;
-    float T;
-    float Row;
-    float Blend;
-    float Thin;
-    float Density;
-    float ReceiverDepth;
-};
-
 // Differentiate the reflected ray across the bar. A convex reflector can
 // shrink the same bar far more than a planar mirror at the same distance.
 float MirrorRayDelta(int2 Pixel, float3 Incident, float3 N, float3 D, float3 Across)
@@ -83,15 +71,9 @@ FToonMirrorSample ShadeStructuredHit(int2 Pixel, float3 Offset, float3 N, float3
 
 // Only mix a registered thin bar with a confirmed deeper hit through a gap.
 // No second ray, history or full-screen texture. Never borrow from misses.
-groupshared float4 MirrorColorT[64];
-groupshared float4 MirrorRowData[64];
-
 void ResolveMirrorRows(inout FToonMirrorSample S, uint Lane)
 {
     if (HitStructureMode < 2) return;
-    MirrorColorT[Lane] = float4(S.Color, S.T);
-    MirrorRowData[Lane] = float4(S.Row, S.Thin, S.Density, S.ReceiverDepth);
-    GroupMemoryBarrierWithGroupSync();
     float Mix = 0;
     bool Bar = S.Row > 0;
     [branch] if (S.Status > 0 && (!Bar || S.Thin > 0))

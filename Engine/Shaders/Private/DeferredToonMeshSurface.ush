@@ -84,8 +84,9 @@ float ToonLocalReach(float Voxel)
 // Walk past a conservative silhouette on the same ray. A different cell alone is
 // insufficient: neighbouring cells often reference the very same instance.
 bool FindToonRetry(float3 O, float3 D, FProbeHit Coarse, inout uint4 Candidates,
-    inout float StartT, inout float EndT, inout float Cursor, inout uint Steps)
+    inout float StartT, inout float EndT, inout float Cursor, inout uint Steps, out float BlockedT)
 {
+    BlockedT = 0;
     uint Clip = Coarse.Slot;
     float4 Bounds = GlobalVolumeTranslatedCenterAndExtent[Clip];
     float Voxel = 2 * Bounds.w * GlobalVolumeTexelSize;
@@ -122,7 +123,11 @@ bool FindToonRetry(float3 O, float3 D, FProbeHit Coarse, inout uint4 Candidates,
             const float3 PageUV = ComputeGlobalDistanceFieldPageUV(UV, Page);
             const float Value = Texture3DSampleLevel(GlobalDistanceFieldPageAtlasTexture, GlobalDistanceFieldPageAtlasTextureSampler, PageUV, 0).x;
             Distance = DecodeGlobalDistanceFieldPageDistance(Value, Range);
-            if (Distance < -Voxel) return false;
+            if (Distance < -Voxel)
+            {
+                BlockedT = T;
+                return false;
+            }
             if (Distance < 0.75f * Voxel)
             {
                 const uint4 Next = LoadToonCandidates(UV, Page);
@@ -144,6 +149,8 @@ bool FindToonRetry(float3 O, float3 D, FProbeHit Coarse, inout uint4 Candidates,
                 }
             }
         }
+        // Only expose a stopped search if the last sample still has surface support.
+        if (Steps == StepLimit && Distance < Voxel) BlockedT = T;
         T += max(1.5f * Voxel, Distance);
     }
     return false;
@@ -251,13 +258,14 @@ float DecodeToonSurface(FProbeHit LocalHit, uint HitInstanceId, float3 D, uint R
 }
 
 float QueryToonSurface(float3 O, float3 D, FProbeHit Coarse, out FToonHitMaterial HitMaterial, out float3 MeshNormal,
-    out float3 GeometricNormal, out float LocalT, out uint RetrySteps)
+    out float3 GeometricNormal, out float LocalT, out uint RetrySteps, out float BlockedT)
 {
     HitMaterial = (FToonHitMaterial)0;
     MeshNormal = 0;
     GeometricNormal = 0;
     LocalT = -1;
     RetrySteps = 0;
+    BlockedT = 0;
     const float Voxel = 2 * GlobalVolumeTranslatedCenterAndExtent[Coarse.Slot].w * GlobalVolumeTexelSize;
     const float3 UV = ComputeGlobalUV(O + D * (Coarse.T + Coarse.Expansion), Coarse.Slot);
     const FGlobalDistanceFieldPage Page = GetGlobalDistanceFieldPage(UV, Coarse.Slot);
@@ -292,8 +300,12 @@ float QueryToonSurface(float3 O, float3 D, FProbeHit Coarse, out FToonHitMateria
         }
 #if TOON_SDF_RETRY
         if (Status != -4) return Attempt == 0 ? Status : -4;
-        if (Attempt >= MaxRetries) return -4;
-        if (!FindToonRetry(O, D, Coarse, Candidates, StartT, EndT, Cursor, RetrySteps)) return -4;
+        if (Attempt >= MaxRetries)
+        {
+            BlockedT = Cursor;
+            return -4;
+        }
+        if (!FindToonRetry(O, D, Coarse, Candidates, StartT, EndT, Cursor, RetrySteps, BlockedT)) return -4;
 #else
         return Status;
 #endif

@@ -1,0 +1,58 @@
+#pragma once
+
+uint HitHoleFill;
+
+struct FToonMirrorSample
+{
+    float3 Color;
+    float Status;
+    float T;
+    float Row;
+    float Blend;
+    float Thin;
+    float Density;
+    float ReceiverDepth;
+    float BlockedT;
+};
+
+groupshared float4 MirrorColorT[64];
+groupshared float4 MirrorRowData[64];
+
+// Only borrow from confirmed hits close to where this ray stopped. A
+// transparent gap opening into empty space has no blocked distance.
+bool ResolveMirrorHole(inout FToonMirrorSample S, uint Lane, float3 Source)
+{
+    int2 C = int2(Lane & 7u, Lane >> 3u);
+    float3 Color = 0;
+    float Weight = 0;
+    uint Available = 0, Hits = 0, Matches = 0;
+    float DepthTolerance = max(1.0f, 0.03f * S.ReceiverDepth);
+    // The stop is a conservative front estimate. Prefer the layer beyond it
+    // and reject nearer occluders more aggressively.
+    float2 Range = max(150.0f, float2(0.20f, 0.50f) * S.BlockedT);
+    [loop] for (int Y = max(0, C.y - 2); Y <= min(7, C.y + 2); ++Y)
+    [loop] for (int X = max(0, C.x - 2); X <= min(7, C.x + 2); ++X)
+    {
+        int2 Delta = int2(X, Y) - C;
+        int R2 = Delta.x * Delta.x + Delta.y * Delta.y;
+        if (R2 == 0) continue;
+        uint J = Y * 8 + X;
+        ++Available;
+        float4 Tap = MirrorColorT[J];
+        if (Tap.w <= 0 || abs(MirrorRowData[J].w - S.ReceiverDepth) > DepthTolerance) continue;
+        ++Hits;
+        float Difference = Tap.w - S.BlockedT;
+        float DepthWeight = saturate(1 - abs(Difference) / (Difference < 0 ? Range.x : Range.y));
+        if (DepthWeight <= 0) continue;
+        ++Matches;
+        float W = DepthWeight / R2;
+        Color += W * Tap.rgb;
+        Weight += W;
+    }
+    if (Hits * 4 < Available * 3 || Matches < 2 || Weight < 0.35f) return false;
+    Color /= Weight;
+    // Retain naturally dark fallbacks. Only suppress a bright discontinuity.
+    if (Luminance(Source) <= 1.5f * Luminance(Color) * View.PreExposure) return false;
+    S.Color = Color;
+    return true;
+}

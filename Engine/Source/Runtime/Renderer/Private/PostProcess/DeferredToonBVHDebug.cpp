@@ -51,6 +51,11 @@ static TAutoConsoleVariable<int32> SDFStructure(
     TEXT("3 diagnostics (red faces, green coverage correction, blue registered hit), ")
     TEXT("4 reflected cone coverage, 5 cone diagnostics (red direct, green gap fill, blue missing layer)."),
     ECVF_RenderThreadSafe);
+static TAutoConsoleVariable<int32> SDFHoleFill(
+    TEXT("r.Toon.SDF.HoleFill"), 1,
+    TEXT("Local mirror gap reconstruction after adaptive mesh retries: 0 off, 1 repair isolated misses, ")
+    TEXT("2 show repaired pixels in green. Diffuse readback keeps the original trace status."),
+    ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> SDFRetry(
     TEXT("r.Toon.SDF.Retry"), 2,
     TEXT("Local mesh miss recovery for Toon mirrors: 0 off, 1 single candidate batch, 2 adaptive batches (default)."),
@@ -213,6 +218,7 @@ class FTraceCS : public FGlobalShader
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float2>, HitSections)
         SHADER_PARAMETER(FVector2f, HitStructureWidths)
         SHADER_PARAMETER(uint32, HitStructureMode)
+        SHADER_PARAMETER(uint32, HitHoleFill)
         SHADER_PARAMETER(uint32, HitBoxCount)
         SHADER_PARAMETER(FVector3f, HitLightDirection)
         SHADER_PARAMETER(FVector3f, HitLightColor)
@@ -696,6 +702,9 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
         P->HitSections = GraphBuilder.CreateSRV(CreateStructuredBuffer(
             GraphBuilder, TEXT("ToonSDF.HitSections"), MakeConstArrayView(Structure->PhysicalSections)));
     }
+    const bool bStructureDebug = bUseStructure && (P->HitStructureMode == 3 || P->HitStructureMode == 5);
+    P->HitHoleFill = bShadeHits && !ShowsVisibility(Setting) && !bStructureDebug && Permutation.Get<FTraceCS::FRetry>() == 2
+        ? FMath::Clamp(SDFHoleFill.GetValueOnRenderThread(), 0, 2) : 0;
     TShaderMapRef<FTraceCS> Shader(View.ShaderMap, Permutation);
     FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("Toon%s Mode%d %dx%d", bSDF ? TEXT("SDF") : TEXT("BVH"), P->ProbeMode, Rect.Width(), Rect.Height()),
                                  Shader, P, FComputeShaderUtils::GetGroupCount(Rect.Size(), FIntPoint(8, 8)));

@@ -218,6 +218,7 @@ FProbeHit TraceScene(float3 O, float3 D)
 #include "DeferredToonMeshSurface.ush"
 #if TOON_SHADE_HITS
 #include "DeferredToonHitLighting.ush"
+#include "DeferredToonMirrorHoles.ush"
 #if TOON_HIT_STRUCTURE
 #include "DeferredToonHitStructure.ush"
 #if TOON_HIT_STRUCTURE == 2
@@ -235,14 +236,14 @@ float3 ShowNormalBands(float3 Normal)
         (Light > 0.05f ? float3(0.16f, 0.26f, 0.46f) : float3(0.029f, 0.048f, 0.155f));
 }
 
-#if TOON_HIT_STRUCTURE == 1
-void TraceStructuredPixel(uint2 Local, out FToonMirrorSample Sample)
+#if TOON_SHADE_HITS
+void TraceMirrorPixel(uint2 Local, out FToonMirrorSample Sample)
 #else
 [numthreads(8,8,1)]
 void MainCS(uint2 Local : SV_DispatchThreadID)
 #endif
 {
-#if TOON_HIT_STRUCTURE == 1
+#if TOON_SHADE_HITS
     Sample = (FToonMirrorSample)0;
 #endif
     if (any(Local>=uint2(ProbeSize))) return;
@@ -300,37 +301,29 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
                 float Status = -1;
                 uint RetrySteps = 0;
                 float LocalT = -1;
-                if (HasHit) Status = QueryToonSurface(Origin, D, Hit, HitMaterial, MeshNormal, GeometricNormal, LocalT, RetrySteps);
+                float BlockedT = 0;
+                if (HasHit) Status = QueryToonSurface(Origin, D, Hit, HitMaterial, MeshNormal, GeometricNormal, LocalT, RetrySteps, BlockedT);
 #if TOON_SHADE_HITS
                 // LocalT includes the retry start. The coarse SDF intersection can be
                 // in another volume. Keep native scene color where the cache is missing.
                 float3 HitPosition = Origin + D * LocalT;
-#if TOON_HIT_STRUCTURE == 2
-                float3 Diffuse = 0;
-                [branch] if (Status > 0)
-                    Diffuse = ShadeMirrorCone(Pixel, Offset, N, D, LocalT, HitPosition, Hit.Slot, MeshNormal, GeometricNormal, HitMaterial);
-                TraceOutput[Pixel] = ProbeMode == 25 ? float4(Diffuse, Status) :
-                    (Status > 0 ? float4(Diffuse * View.PreExposure, Source.a) : Source);
-#elif TOON_HIT_STRUCTURE == 1
                 Sample.Status = Status;
+                Sample.T = Status > 0 ? LocalT : 0;
+                Sample.BlockedT = BlockedT;
+                Sample.ReceiverDepth = length(Offset);
+#if TOON_HIT_STRUCTURE == 2
                 [branch] if (Status > 0)
-                {
-                    Sample = ShadeStructuredHit(Pixel, Offset, N, D, LocalT, HitPosition,
-                        MeshNormal, GeometricNormal, HitMaterial, Status);
-                }
+                    Sample.Color = ShadeMirrorCone(Pixel, Offset, N, D, LocalT, HitPosition, Hit.Slot, MeshNormal, GeometricNormal, HitMaterial);
+#elif TOON_HIT_STRUCTURE == 1
+                [branch] if (Status > 0)
+                    Sample = ShadeStructuredHit(Pixel, Offset, N, D, LocalT, HitPosition, MeshNormal, GeometricNormal, HitMaterial, Status);
 #else
                 float3 Visibility = 0;
                 [branch] if (Status > 0) Visibility = ToonHitVisibility(HitPosition, MeshNormal, GeometricNormal);
-                if (ProbeMode == 27 || ProbeMode == 28 || ProbeMode == 32 || ProbeMode == 33)
-                {
-                    TraceOutput[Pixel] = ProbeMode == 28 ? float4(Visibility, Status)
-                        : float4(PreviewToonHitVisibility(Visibility, Status) * View.PreExposure, Source.a);
-                    return;
-                }
-                float3 Diffuse = 0;
-                [branch] if (Status > 0) Diffuse = ShadeToonHit(HitPosition, MeshNormal, HitMaterial, Visibility.z);
-                TraceOutput[Pixel] = ProbeMode == 25 ? float4(Diffuse, Status) :
-                    (Status > 0 ? float4(Diffuse * View.PreExposure, Source.a) : Source);
+                if (ProbeMode == 28) Sample.Color = Visibility;
+                else if (ProbeMode == 27 || ProbeMode == 32 || ProbeMode == 33)
+                    Sample.Color = PreviewToonHitVisibility(Visibility, Status);
+                else if (Status > 0) Sample.Color = ShadeToonHit(HitPosition, MeshNormal, HitMaterial, Visibility.z);
 #endif
                 return;
 #else
@@ -427,23 +420,47 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
             Result=float4(Color,Source.a);
         }
     }
-#if TOON_HIT_STRUCTURE != 1
+#if !TOON_SHADE_HITS
     TraceOutput[Pixel]=Result;
 #endif
 }
 
-#if TOON_HIT_STRUCTURE == 1
+#if TOON_SHADE_HITS
 [numthreads(8,8,1)]
 void MainCS(uint2 Local : SV_DispatchThreadID, uint Lane : SV_GroupIndex)
 {
     FToonMirrorSample Sample;
-    TraceStructuredPixel(Local, Sample);
-    // All lanes, including non-receivers and partial tiles, reach the barrier.
-    ResolveMirrorRows(Sample, Lane);
+    TraceMirrorPixel(Local, Sample);
+    // One shared, immutable set of real hits for both operations. Never
+    // let a repaired pixel become support for another miss or a thin bar.
+    bool Share = HitHoleFill != 0;
+#if TOON_HIT_STRUCTURE == 1
+    Share = Share || HitStructureMode >= 2;
+#endif
+    if (Share)
+    {
+        MirrorColorT[Lane] = float4(Sample.Color, Sample.T);
+        MirrorRowData[Lane] = float4(Sample.Row, Sample.Thin, Sample.Density, Sample.ReceiverDepth);
+        GroupMemoryBarrierWithGroupSync();
+    }
     if (any(Local >= uint2(ProbeSize))) return;
     const int2 Pixel = int2(Local) + ProbeMin;
     const float4 Source = InputColor.Load(int3(Pixel, 0));
-    TraceOutput[Pixel] = ProbeMode == 25 ? float4(Sample.Color, Sample.Status) :
-        (Sample.Status > 0 ? float4(Sample.Color * View.PreExposure, Source.a) : Source);
+#if TOON_HIT_STRUCTURE == 1
+    ResolveMirrorRows(Sample, Lane);
+#endif
+    bool Repaired = false;
+    [branch] if (HitHoleFill && Sample.Status == -4 && Sample.BlockedT > 0)
+        Repaired = ResolveMirrorHole(Sample, Lane, Source.rgb);
+    if (Repaired && HitHoleFill == 2) Sample.Color = float3(0, 1, 0);
+    if (ProbeMode == 25 || ProbeMode == 28)
+    {
+        // A replacement color isn't a new geometric hit.
+        TraceOutput[Pixel] = float4(Sample.Color, Sample.Status);
+        return;
+    }
+    bool ShowVisibility = (ProbeMode == 27 || ProbeMode == 32 || ProbeMode == 33) && Sample.Status != 0;
+    TraceOutput[Pixel] = (Sample.Status > 0 || Repaired || ShowVisibility)
+        ? float4(Sample.Color * View.PreExposure, Source.a) : Source;
 }
 #endif
