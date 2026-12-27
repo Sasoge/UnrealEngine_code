@@ -45,8 +45,8 @@ static TAutoConsoleVariable<int32> CacheShadowTiles(
     TEXT("Reuse Mesh SDF sun caster lists while light, object data and culling bounds are unchanged. 0 rebuilds each frame."),
     ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> SDFRetry(
-    TEXT("r.Toon.SDF.Retry"), 1,
-    TEXT("Allow one bounded continuation after a local mesh miss in the editor SDF probe. 0 disables the extra search."),
+    TEXT("r.Toon.SDF.Retry"), 2,
+    TEXT("Local mesh miss recovery for Toon mirrors: 0 off, 1 single candidate batch, 2 adaptive batches (default)."),
     ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> ColorDump(TEXT("r.Toon.SDF.ColorDump"), 0,
     TEXT("New positive id reads back linear RGB and validity in modes 7-9 or 12-16, signed world normals and validity in mode 17, ")
@@ -184,7 +184,7 @@ class FTraceCS : public FGlobalShader
     class FUseGlobalSDF : SHADER_PERMUTATION_BOOL("TOON_USE_GLOBAL_SDF");
     class FUseSurface : SHADER_PERMUTATION_BOOL("TOON_USE_SURFACE_CACHE");
     class FUseMesh : SHADER_PERMUTATION_BOOL("TOON_USE_MESH_CACHE");
-    class FRetry : SHADER_PERMUTATION_BOOL("TOON_SDF_RETRY");
+    class FRetry : SHADER_PERMUTATION_INT("TOON_SDF_RETRY", 3);
     class FShadeHits : SHADER_PERMUTATION_BOOL("TOON_SHADE_HITS");
     class FHitVSM : SHADER_PERMUTATION_BOOL("TOON_HIT_VSM");
     class FHitSDF : SHADER_PERMUTATION_INT("TOON_HIT_SDF", 3); // 0 off, 1 global, 2 mesh
@@ -651,7 +651,7 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
     Permutation.Set<FTraceCS::FUseGlobalSDF>(bSDF);
     Permutation.Set<FTraceCS::FUseSurface>(bSurface);
     Permutation.Set<FTraceCS::FUseMesh>(bMesh);
-    Permutation.Set<FTraceCS::FRetry>(bMesh && Setting != 12 && SDFRetry.GetValueOnRenderThread() > 0);
+    Permutation.Set<FTraceCS::FRetry>(bMesh && Setting != 12 ? FMath::Clamp(SDFRetry.GetValueOnRenderThread(), 0, 2) : 0);
     const bool bShadeHits = bMesh && ShadesHits(Setting);
     Permutation.Set<FTraceCS::FShadeHits>(bShadeHits);
     const FLightSceneProxy* Sun = bShadeHits ? BindHitLighting(GraphBuilder, View, *P) : nullptr;
