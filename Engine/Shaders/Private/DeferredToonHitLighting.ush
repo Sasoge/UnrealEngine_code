@@ -5,6 +5,14 @@
 #include "VirtualShadowMaps/VirtualShadowMapProjectionCommon.ush"
 int HitSunVSM;
 #endif
+#if TOON_HIT_SDF
+float HitShadowDistance;
+#endif
+#if TOON_HIT_SDF == 2
+#define DF_SHADOW_QUALITY 2
+#include "DistanceFieldLightingShared.ush"
+#include "DistanceFieldShadowingShared.ush"
+#endif
 
 // See BindHitLighting in DeferredToonBVHDebug.cpp. Box axes operate directly on
 // translated-world hits, including hits behind the camera and retry hits.
@@ -64,12 +72,42 @@ float3 GradeToonHit(uint Style, FToonHitMaterial Hit, float3 Reference, float3 N
     return GradeToonDiffuseLinear(uint(Settings.x), Band > 0, Tint, Params.w, Params.y, Native, Material, Reference);
 }
 
-// R = facing, G > 0 = valid VSM sample, B = visibility. An unavailable page leaves
-// the unshadowed result intact. Query only the main light's existing clipmap.
+// R = facing, G > 0 = query available, B = visibility. Each experiment uses
+// exactly one backend. An unavailable query preserves the unshadowed result.
 float3 ToonHitVisibility(float3 P, float3 N, float3 GeometricNormal)
 {
     float Facing = saturate(dot(N, HitLightDirection));
-#if TOON_HIT_VSM
+#if TOON_HIT_SDF
+    [branch] if (Facing > 0)
+    {
+        // Bias from the refined triangle, not the inflated primary SDF hit.
+        float Bias = 1.0f + 2.0f * saturate(1.0f - dot(GeometricNormal, HitLightDirection));
+#if TOON_HIT_SDF == 1
+        float4 Outer = GlobalVolumeTranslatedCenterAndExtent[NumGlobalSDFClipmaps - 1];
+        if (any(abs(P - Outer.xyz) >= Outer.w * (1.0f - GlobalVolumeTexelSize))) return float3(1, 0, 1);
+        FGlobalSDFTraceInput Ray = SetupGlobalSDFTraceInput(P, HitLightDirection, 0, HitShadowDistance, 1, 1);
+        Ray.bExpandSurfaceUsingRayTimeInsteadOfMaxDistance = false;
+        Ray.VoxelSizeRelativeBias = Bias;
+        FGlobalSDFTraceResult Result = RayTraceGlobalDistanceField(Ray);
+        return float3(1, 1 + Result.TotalStepsTaken, GlobalSDFTraceResultIsHit(Result) ? 0 : 1);
+#else
+        float3 Start = P + HitLightDirection * (2.0f * Bias);
+        if (any(abs(mul(float4(Start, 1), TranslatedWorldToShadow).xy) >= 1.0f)) return float3(1, 0, 1);
+        uint Offset, Count;
+        GetShadowTileCulledData(Start, Offset, Count);
+        uint Capacity;
+        ShadowTileArrayData.GetDimensions(Capacity);
+        if (Offset > Capacity || Count > Capacity - Offset) return float3(1, 0, 1);
+#if !COMPACT_CULLED_SHADOW_OBJECTS
+        if (Count > ShadowMaxObjectsPerTile) return float3(1, 0, 1);
+#endif
+        float Visibility = ShadowRayTraceThroughCulledObjects(Start, Start + HitLightDirection * HitShadowDistance,
+            HitShadowDistance, 0, 0.1f, 100, 0, Offset, Count, true, true, false, /*bExpandSurface*/ false);
+        // The native cone tracer also attenuates near its step limit. Keep hard Toon bands.
+        return float3(1, 1 + Count, step(0.5f, Visibility));
+#endif
+    }
+#elif TOON_HIT_VSM
     [branch] if (Facing > 0)
     {
         float3 Receiver = P + GeometricNormal * VirtualShadowMapGetNormalBiasLength(P);

@@ -294,7 +294,7 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
                 float3 HitPosition = Origin + D * LocalT;
                 float3 Visibility = 0;
                 [branch] if (Status > 0) Visibility = ToonHitVisibility(HitPosition, MeshNormal, GeometricNormal);
-                if (ProbeMode == 27 || ProbeMode == 28)
+                if (ProbeMode == 27 || ProbeMode == 28 || ProbeMode == 32 || ProbeMode == 33)
                 {
                     TraceOutput[Pixel] = ProbeMode == 28 ? float4(Visibility, Status)
                         : float4(PreviewToonHitVisibility(Visibility, Status) * View.PreExposure, Source.a);

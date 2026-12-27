@@ -223,7 +223,7 @@ float QueryToonSurface(float3 O, float3 D, FProbeHit Coarse, out FToonHitMateria
     {
         const float3x3 NormalToWorld = transpose((float3x3)GetInstanceSceneData(HitInstanceId).WorldToLocal.M);
         MeshNormal = InterpolateToonNormal(LocalHit, Attributes.w, NormalToWorld, D);
-#if TOON_HIT_VSM
+#if TOON_HIT_VSM || TOON_HIT_SDF
         // Apply shadow bias along the actual triangle, not its smoothed shading normal.
         const uint Edge = LocalHit.Triangle * 3u + 1u;
         float3 Face = normalize(mul(cross(BVHTriangles[Edge].xyz, BVHTriangles[Edge + 1u].xyz), NormalToWorld));

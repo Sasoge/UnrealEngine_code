@@ -4,6 +4,7 @@
 #include "DeferredToonBVH.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "DeferredToonVolumeSceneProxy.h"
+#include "DistanceFieldLightingShared.h"
 #include "GlobalShader.h"
 #include "GlobalDistanceFieldParameters.h"
 #include "GlobalRenderResources.h"
@@ -17,6 +18,11 @@
 #include "TextureResource.h"
 #include "VirtualShadowMaps/VirtualShadowMapArray.h"
 
+extern int32 GDistanceFieldOffsetDataStructure;
+extern int32 GDFShadowCompactCulledObjects;
+extern int32 GShadowScatterTileCulling;
+extern float GDFShadowTwoSidedMeshDistanceBiasScale;
+
 namespace ToonBVHDebug
 {
 static TAutoConsoleVariable<int32> Mode(
@@ -29,7 +35,8 @@ static TAutoConsoleVariable<int32> SDFMode(
     TEXT("Toon.SDF.Capture: 7 base color, 8 tinted bands, 9 validity. Toon.SDF.Build: 12 candidates, 13 local slot, 14 UV color, 15 vertex-normal bands, ")
     TEXT("16 validity, 17 world vertex normals, 19 retry (cyan recovered, yellow unresolved), 21 hit roughness, 22 hit metallic, ")
     TEXT("24 hit diffuse (unshadowed), 26 hit diffuse with main-light VSM, 27 VSM coverage (green lit, blue blocked, ")
-    TEXT("red unavailable, black back-facing, gray no surface). Positive modes override r.Toon.BVH."),
+    TEXT("red unavailable, black back-facing, gray no surface). 30/31 hit diffuse with Global/Mesh SDF sun shadows, ")
+    TEXT("32/33 corresponding visibility (same colors as 27). Positive modes override r.Toon.BVH."),
     ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> SDFRetry(
     TEXT("r.Toon.SDF.Retry"), 1,
@@ -38,7 +45,7 @@ static TAutoConsoleVariable<int32> SDFRetry(
 static TAutoConsoleVariable<int32> ColorDump(TEXT("r.Toon.SDF.ColorDump"), 0,
     TEXT("New positive id reads back linear RGB and validity in modes 7-9 or 12-16, signed world normals and validity in mode 17, ")
     TEXT("coarse cm, local cm, retry steps and validity in mode 19, roughness, metallic, class ID and validity in modes 21-22, ")
-    TEXT("scene-linear diffuse and validity in 24/26, or facing, VSM validity, visibility and hit status in 27, to Saved/ToonSDF."), ECVF_RenderThreadSafe);
+    TEXT("scene-linear diffuse and validity in 24/26/30/31, or facing, query validity, visibility and hit status in 27/32/33, to Saved/ToonSDF."), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> SDFDump(
     TEXT("r.Toon.SDF.Dump"), 0,
     TEXT("New positive id reads back distance, step index sum, offscreen flag, clipmap+1 in Saved/ToonSDF. Set r.Toon.BVH.Dump in the same frame for a paired capture."),
@@ -78,10 +85,17 @@ static TGlobalResource<FStorage> Storage;
 static TGlobalResource<FStorage> SharedMeshes;
 static bool ShowsMaterialProperties(int32 ModeValue) { return ModeValue == 21 || ModeValue == 22; }
 static bool WantsHitVSM(int32 ModeValue) { return ModeValue == 26 || ModeValue == 27; }
+static bool WantsGlobalShadow(int32 ModeValue) { return ModeValue == 30 || ModeValue == 32; }
+static bool WantsMeshShadow(int32 ModeValue) { return ModeValue == 31 || ModeValue == 33; }
+static bool ShowsVisibility(int32 ModeValue) { return ModeValue == 27 || ModeValue == 32 || ModeValue == 33; }
+static bool ShadesHits(int32 ModeValue)
+{
+    return ModeValue == 24 || WantsHitVSM(ModeValue) || WantsGlobalShadow(ModeValue) || WantsMeshShadow(ModeValue);
+}
 static bool UsesMeshCache(int32 ModeValue)
 {
     return (ModeValue >= 12 && ModeValue <= 17) || ModeValue == 19 || ShowsMaterialProperties(ModeValue)
-        || ModeValue == 24 || WantsHitVSM(ModeValue);
+        || ShadesHits(ModeValue);
 }
 
 class FSurface : public FRenderResource
@@ -111,7 +125,11 @@ class FTraceCS : public FGlobalShader
     class FRetry : SHADER_PERMUTATION_BOOL("TOON_SDF_RETRY");
     class FShadeHits : SHADER_PERMUTATION_BOOL("TOON_SHADE_HITS");
     class FHitVSM : SHADER_PERMUTATION_BOOL("TOON_HIT_VSM");
-    using FPermutationDomain = TShaderPermutationDomain<FUseGlobalSDF, FUseSurface, FUseMesh, FRetry, FShadeHits, FHitVSM>;
+    class FHitSDF : SHADER_PERMUTATION_INT("TOON_HIT_SDF", 3); // 0 off, 1 global, 2 mesh
+    class FAtlasLayout : SHADER_PERMUTATION_INT("OFFSET_DATA_STRUCT", 3);
+    class FCompactTiles : SHADER_PERMUTATION_BOOL("COMPACT_CULLED_SHADOW_OBJECTS");
+    using FPermutationDomain = TShaderPermutationDomain<FUseGlobalSDF, FUseSurface, FUseMesh, FRetry, FShadeHits, FHitVSM,
+        FHitSDF, FAtlasLayout, FCompactTiles>;
     BEGIN_SHADER_PARAMETER_STRUCT(FParameters,)
         SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
         SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneUniformParameters, Scene)
@@ -126,6 +144,12 @@ class FTraceCS : public FGlobalShader
         SHADER_PARAMETER(FVector3f, HitLightColor)
         SHADER_PARAMETER(int32, HitSunVSM)
         SHADER_PARAMETER_STRUCT_INCLUDE(FVirtualShadowMapSamplingParameters, HitShadowMaps)
+        SHADER_PARAMETER_STRUCT_INCLUDE(FDistanceFieldObjectBufferParameters, ShadowObjects)
+        SHADER_PARAMETER_STRUCT_INCLUDE(FDistanceFieldAtlasParameters, ShadowAtlas)
+        SHADER_PARAMETER_STRUCT_INCLUDE(FLightTileIntersectionParameters, ShadowTiles)
+        SHADER_PARAMETER(FMatrix44f, TranslatedWorldToShadow)
+        SHADER_PARAMETER(float, TwoSidedMeshDistanceBiasScale)
+        SHADER_PARAMETER(float, HitShadowDistance)
         SHADER_PARAMETER(uint32, BindingMask)
         SHADER_PARAMETER_STRUCT_INCLUDE(FGlobalDistanceFieldParameters2, GlobalDistanceFieldParameters)
         SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneTextureUniformParameters, SceneTextures)
@@ -151,6 +175,9 @@ class FTraceCS : public FGlobalShader
     {
         const FPermutationDomain Permutation(P.PermutationId);
         return IsFeatureLevelSupported(P.Platform, ERHIFeatureLevel::SM5) && IsPCPlatform(P.Platform) &&
+            (!Permutation.Get<FHitSDF>() || (Permutation.Get<FShadeHits>() && !Permutation.Get<FHitVSM>())) &&
+            (Permutation.Get<FHitSDF>() == 2 ? DoesPlatformSupportDistanceFieldShadowing(P.Platform)
+                : (!Permutation.Get<FAtlasLayout>() && !Permutation.Get<FCompactTiles>())) &&
             (!Permutation.Get<FRetry>() || Permutation.Get<FUseMesh>()) &&
             (!Permutation.Get<FShadeHits>() || Permutation.Get<FUseMesh>()) &&
             (!Permutation.Get<FHitVSM>() || (Permutation.Get<FShadeHits>() && DoesPlatformSupportVirtualShadowMaps(P.Platform))) &&
@@ -223,9 +250,10 @@ static void FillHitStyle(const FDeferredToonVolumeSceneProxy& V, FToonHitStyle& 
     }
 }
 
-static void BindHitLighting(FRDGBuilder& GraphBuilder, const FViewInfo& View, FTraceCS::FParameters& P)
+static const FLightSceneProxy* BindHitLighting(FRDGBuilder& GraphBuilder, const FViewInfo& View, FTraceCS::FParameters& P)
 {
     const FScene* Scene = View.Family->Scene->GetRenderScene();
+    const FLightSceneProxy* ShadowSun = nullptr;
     P.HitSunVSM = INDEX_NONE;
     P.HitLightDirection = P.HitLightColor = FVector3f::ZeroVector;
     for (const FLightSceneInfo* Light : Scene->DirectionalLights)
@@ -233,6 +261,10 @@ static void BindHitLighting(FRDGBuilder& GraphBuilder, const FViewInfo& View, FT
         if (Light->Id == Scene->ToonMainLightId && Light->ShouldRenderLight(View))
         {
             const auto Sun = GetDeferredLightParameters(View, *Light).LightParameters;
+            if (View.Family->EngineShowFlags.DynamicShadows && Light->Proxy->CastsDynamicShadow())
+            {
+                ShadowSun = Light->Proxy;
+            }
             P.HitLightDirection = Sun.Direction;
             P.HitLightColor = Sun.Color * Sun.DiffuseScale;
             // LightGridInjection obtains this id for the current view. Never apply a
@@ -290,6 +322,42 @@ static void BindHitLighting(FRDGBuilder& GraphBuilder, const FViewInfo& View, FT
     if (Boxes.IsEmpty()) { Boxes.AddZeroed(); Styles.AddZeroed(); }
     P.HitBoxes = GraphBuilder.CreateSRV(CreateStructuredBuffer(GraphBuilder, TEXT("ToonSDF.HitBoxes"), Boxes));
     P.HitStyles = GraphBuilder.CreateSRV(CreateStructuredBuffer(GraphBuilder, TEXT("ToonSDF.HitStyles"), Styles));
+    return ShadowSun;
+}
+
+// Unlike a camera shadow frustum this must cover receivers behind the eye.
+// Scatter native shadow casters (including Nanite proxies) along the sun axis.
+static bool BindMeshShadowTiles(FRDGBuilder& GraphBuilder, const FViewInfo& View,
+    const FLightSceneProxy* Sun, FTraceCS::FParameters& P)
+{
+    const auto& Data = View.Family->Scene->GetRenderScene()->DistanceFieldSceneData;
+    if (!GShadowScatterTileCulling || !DoesPlatformSupportDistanceFieldShadowing(View.GetShaderPlatform()) ||
+        Data.NumObjectsInBuffer == 0 || !Data.DistanceFieldBrickVolumeTexture || !Data.AssetDataBuffer ||
+        (GDistanceFieldOffsetDataStructure == 2 ? !Data.IndirectionAtlas : !Data.IndirectionTable))
+    {
+        return false;
+    }
+
+    RDG_EVENT_SCOPE(GraphBuilder, "ToonSDF.MeshShadowTiles");
+    const auto& Field = View.GlobalDistanceFieldInfo.ParameterData;
+    const FVector4f Outer = Field.TranslatedCenterAndExtent[Field.NumGlobalSDFClipmaps - 1];
+    const FVector Center = FVector(Outer.X, Outer.Y, Outer.Z) - View.ViewMatrices.GetPreViewTranslation();
+    // Pad by the maximum local refinement reach beyond a coarse GDF intersection.
+    const double Radius = FMath::Sqrt(3.0) * Outer.W + 700.0;
+    const FMatrix WorldToShadow = FTranslationMatrix(-Center) *
+        FRotationMatrix::MakeFromZ(Sun->GetDirection()).GetTransposed() *
+        FScaleMatrix(FVector(1.0 / Radius, 1.0 / Radius, -0.5 / Radius)) *
+        FTranslationMatrix(FVector(0, 0, 0.5));
+    P.TranslatedWorldToShadow = FMatrix44f(FTranslationMatrix(-View.ViewMatrices.GetPreViewTranslation()) * WorldToShadow);
+    P.TwoSidedMeshDistanceBiasScale = GDFShadowTwoSidedMeshDistanceBiasScale;
+    P.ShadowObjects = DistanceField::SetupObjectBufferParameters(GraphBuilder, Data);
+    P.ShadowAtlas = DistanceField::SetupAtlasParameters(GraphBuilder, Data);
+    FDistanceFieldCulledObjectBufferParameters Culled;
+    const FVector4f Bounds(Outer.X, Outer.Y, Outer.Z, float(Radius) + P.HitShadowDistance);
+    CullDistanceFieldObjectsForLight(GraphBuilder, View, Sun, DFPT_SignedDistanceField, WorldToShadow,
+        0, nullptr, FVector::ZeroVector, Bounds, float(Radius), /*bCullingForDirectShadowing*/ false,
+        /*bCullHeightfieldsNotInAtlas*/ false, P.ShadowObjects, Culled, P.ShadowTiles);
+    return true;
 }
 
 template <typename T>
@@ -474,8 +542,8 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
         if (Setting == 17) { ReadMode = 18; ReadName = TEXT("Normal"); }
         else if (Setting == 19) { ReadMode = 20; ReadName = TEXT("Retry"); }
         else if (ShowsMaterialProperties(Setting)) { ReadMode = 23; ReadName = TEXT("Material"); }
-        else if (Setting == 24 || Setting == 26) { ReadMode = 25; ReadName = TEXT("Diffuse"); }
-        else if (Setting == 27) { ReadMode = 28; ReadName = TEXT("Visibility"); }
+        else if (ShowsVisibility(Setting)) { ReadMode = 28; ReadName = TEXT("Visibility"); }
+        else if (ShadesHits(Setting)) { ReadMode = 25; ReadName = TEXT("Diffuse"); }
         else { ReadMode = 11; ReadName = TEXT("Color"); }
     }
     P->ProbeMode = bRead ? ReadMode : uint32((bSurface || bMesh) ? Setting : FMath::Min(Setting, 6));
@@ -484,9 +552,14 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
     Permutation.Set<FTraceCS::FUseSurface>(bSurface);
     Permutation.Set<FTraceCS::FUseMesh>(bMesh);
     Permutation.Set<FTraceCS::FRetry>(bMesh && Setting != 12 && SDFRetry.GetValueOnRenderThread() > 0);
-    const bool bShadeHits = bMesh && (Setting == 24 || WantsHitVSM(Setting));
+    const bool bShadeHits = bMesh && ShadesHits(Setting);
     Permutation.Set<FTraceCS::FShadeHits>(bShadeHits);
-    if (bShadeHits) { BindHitLighting(GraphBuilder, View, *P); }
+    const FLightSceneProxy* Sun = bShadeHits ? BindHitLighting(GraphBuilder, View, *P) : nullptr;
+    P->HitShadowDistance = 35000.0f;
+    const bool bMeshShadow = Sun && WantsMeshShadow(Setting) && BindMeshShadowTiles(GraphBuilder, View, Sun, *P);
+    Permutation.Set<FTraceCS::FHitSDF>(bMeshShadow ? 2 : (Sun && WantsGlobalShadow(Setting) ? 1 : 0));
+    Permutation.Set<FTraceCS::FCompactTiles>(bMeshShadow && GDFShadowCompactCulledObjects != 0);
+    Permutation.Set<FTraceCS::FAtlasLayout>(bMeshShadow ? GDistanceFieldOffsetDataStructure : 0);
     const bool bSampleVSM = bShadeHits && WantsHitVSM(Setting) && P->HitSunVSM >= 0 &&
         DoesPlatformSupportVirtualShadowMaps(View.GetShaderPlatform()) && ShadowMaps && ShadowMaps->IsEnabled() &&
         ShadowMaps->IsAllocated() && ShadowMaps->GetUniformBuffer(ViewIndex);
