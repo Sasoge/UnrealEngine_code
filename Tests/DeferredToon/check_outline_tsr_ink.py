@@ -39,9 +39,9 @@ def check(folder, temporal_only=False):
         for name in ('exposure-quarter','exposure-four','exposure-restored'):
             error=abs(gray(name)-exposure)
             assert np.quantile(error,.999)<.01, ('exposure leaked into coverage',name,float(error.max()))
-    def frames(name):
+    def frames(name, count=24):
         paths=sorted(folder.glob(name+'-*.png'))
-        assert len(paths)==24,(name,len(paths))
+        assert len(paths)==count,(name,len(paths))
         return np.stack([np.asarray(Image.open(p).convert('RGB'),dtype=np.float32).max(2)/255 for p in paths])
     for w in (1,2):
         tag=f'{aa}-w{w}'
@@ -59,6 +59,18 @@ def check(folder, temporal_only=False):
         assert all((f>.025).sum()>300 for f in moving),('moving mask disappeared',tag)
         report[tag]={'static_active_delta':float(delta.mean()),'static_active_p95':float(np.quantile(delta,.95)),
                      'active_pixels':int(support.sum()),'stop_trail_fraction':trails}
+    if aa=='taa' and (folder/'taa-slide-move-000.png').exists():
+        slide=frames('taa-slide-move')
+        stopped=frames('taa-slide-stop')
+        # Compare the same camera pose against an independent post-cut reference.
+        ref=frames('taa-slide-reference',4).max(0)
+        support=np.asarray(Image.fromarray(ref>.025).filter(ImageFilter.MaxFilter(9)))
+        assert (ref>.1).sum()>300 and (slide[0,~support]>.1).sum()>300, 'missing translation'
+        samples=np.concatenate([slide[-1:],stopped[:8]])
+        assert all((frame[support]>.1).sum() > .7*(ref>.1).sum() for frame in samples), 'lost valid ink'
+        ghosts=(samples[:,~support]>.1).sum(1)
+        assert ghosts.max()<100, ('disocclusion trails',ghosts.tolist())
+        report['taa-slide']={'unsupported_pixels':ghosts.tolist()}
     (folder/'metrics.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
     print(json.dumps(report,indent=2))
     print('PASS: local temporal regression' if temporal_only else

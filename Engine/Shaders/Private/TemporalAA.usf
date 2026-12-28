@@ -2018,6 +2018,14 @@ float4 ResolveToonInk(float2 ViewportUV, float4 Past, float Velocity, bool Ignor
 	float4 Lo = min(min(A, B), min(C, D));
 	float4 Hi = max(max(A, B), max(C, D));
 	Past = lerp(Past, clamp(Past, Lo, Hi), Moving);
+
+	// Translation can uncover a nearly stationary background (especially sky).
+	// Its velocity says nothing about the foreground stroke that just left.
+	// Reject unsupported ink without resetting supported subpixel history.
+	if (any(View.WorldCameraMovementSinceLastFrame != 0.0))
+	{
+		Past = min(Past, Hi);
+	}
 	float2 Offset = min(F, 1.0 - F);
 	// Prefer phases that actually sampled near this output pixel. A uniform
 	// history weight would widen static ink by almost one input texel.

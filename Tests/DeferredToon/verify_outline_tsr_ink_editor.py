@@ -56,6 +56,26 @@ for w in (1,2):
         (prefix+'-normal',1,lambda:debug(0),False),
     ]
 
+if taa and not city:
+    # Pure translation uncovers a stationary sky. A simultaneous pan gives
+    # the sky a velocity and hides failures of the ink rejection rule.
+    original_pose = pose
+    def pose(i):
+        name = phases[phase][0]
+        if name.startswith('taa-slide-'):
+            y = (23-i)*7 if name.endswith('-move') else 0
+            cam.set_actor_location_and_rotation(unreal.Vector(-650, -850+y, 160),
+                unreal.Rotator(pitch=0, yaw=rotation.yaw, roll=0), False, True)
+        else:
+            original_pose(i)
+
+    phases += [
+        ('taa-slide-move',24,lambda:(setup(67),ink(w=2),debug(120),cmd('r.TemporalAA.Debug.OverrideTemporalIndex -1')),True),
+        ('taa-slide-stop',24,lambda:None,False),
+        # A stopped history may itself still contain ghosts after 24 frames.
+        ('taa-slide-reference',4,lambda:pc.player_camera_manager.set_game_camera_cut_this_frame(),False),
+    ]
+
 if '-outlinetemporalonly' in unreal.SystemLibrary.get_command_line().lower():
     phases=[p for p in phases if p[0].startswith(aa+'-')]
 
