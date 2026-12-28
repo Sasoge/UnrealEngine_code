@@ -69,6 +69,13 @@ def capture():
             cmd(f"r.Toon.SDF.Outline {mode}")
             cmd(f"r.Toon.SDF.OutlineStrength {strength}")
             yield from shot(name + "_" + suffix)
+    # Check visible cloud strokes as well as the diagnostic mask, at the same pose.
+    cmd("r.Toon.DeferredVolumes.DebugView 0")
+    for ink, name in ((0, "cloud_fill"), (1, "cloud_ink")):
+        cmd(f"r.Toon.SDF.Outline {ink}")
+        yield from shot(name)
+    cmd("r.Toon.DeferredVolumes.DebugView 120")
+    yield from range(65)
     for i in range(1, 41):
         aim(-29 - .4 * i)
         yield

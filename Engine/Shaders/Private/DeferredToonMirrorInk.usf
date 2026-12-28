@@ -1,10 +1,12 @@
-// Reflected contours use the completed secondary hits, not receiver depth
-// or primary-view GBuffer edges. Keep all neighbours within this view.
+// Reflected contours use secondary hits and open-ray sky fill. Keep all
+// neighbour reads inside the view and independent of the writable ink target.
 #include "Common.ush"
 #include "DeferredToonMirrorReceiver.ush"
 
 Texture2D<float4> MirrorHits;
 Texture2D<float4> MirrorSource;
+Texture2D<float4> MirrorEnvironment;
+uint HasMirrorEnvironment;
 RWTexture2D<float4> InkOutput;
 #if TOON_MERGE_MIRROR_INK
 uint TagMirrorInkForTAA;
@@ -29,6 +31,44 @@ float FillContrast(float3 A, float3 B)
     float3 Delta = abs(A - B);
     float3 Peak = max(A, B);
     return max3(Delta.x, Delta.y, Delta.z) / max(max3(Peak.x, Peak.y, Peak.z), 0.04f * InkExposure);
+}
+
+// Only the open part of the reflection has a usable sky fill. Never take a
+// difference across the mirror rim, roof silhouette or a missing cache entry.
+float SkyContours(int2 P, float3 Center)
+{
+    float Mask = 0;
+    [unroll] for (int I = 0; I < 2; ++I)
+    {
+        int2 Axis = I == 0 ? int2(1, 0) : int2(0, 1);
+        float4 A = ReadMirrorHit(P - Axis);
+        float4 B = ReadMirrorHit(P + Axis);
+        if (A.a != -1 || B.a != -1 || FillContrast(A.rgb, B.rgb) <= 0.06f) continue;
+
+        // A filtered cloud edge can span two texels. Estimate its two fills,
+        // then locate the half-color crossing inside this pixel's footprint.
+        float4 OuterA = ReadMirrorHit(P - 2 * Axis);
+        float4 OuterB = ReadMirrorHit(P + 2 * Axis);
+        float3 Left = OuterA.a == -1 ? OuterA.rgb : A.rgb;
+        float3 Right = OuterB.a == -1 ? OuterB.rgb : B.rgb;
+        float3 Span = Right - Left;
+        float3 Project = Span / max(dot(Span, Span), 1e-10f);
+        float Offset = dot(Center - Left, Project) - 0.5f;
+        float Slope = dot(Offset < 0 ? B.rgb - Center : Center - A.rgb, Project);
+        float Coverage = saturate(0.97f - abs(Offset) / max(Slope, 1e-4f));
+        float Strength = smoothstep(0.10f, 0.32f, FillContrast(Left, Right));
+        // Validate visible edges against the environment layer when available.
+        // This rejects direct light and primary ink already on the receiver.
+        [branch] if (HasMirrorEnvironment && Coverage * Strength > 0)
+        {
+            float4 EnvA = MirrorEnvironment.Load(int3(clamp(P - Axis, InkMin, InkMin + InkSize - 1), 0));
+            float4 EnvB = MirrorEnvironment.Load(int3(clamp(P + Axis, InkMin, InkMin + InkSize - 1), 0));
+            if (min(EnvA.a, EnvB.a) > 0.5f)
+                Strength *= smoothstep(0.04f, 0.16f, FillContrast(EnvA.rgb, EnvB.rgb));
+        }
+        Mask = max(Mask, Coverage * Strength);
+    }
+    return Mask;
 }
 
 float MirrorContours(int2 P, float4 C)
@@ -85,7 +125,8 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
     bool HasFill = C.a > 0 || C.a == -3;
     float Mask = 0;
     [branch] if (C.a > 0) Mask = MirrorContours(P, C);
-    float Weight = HasFill ? MirrorReceiverWeight(P) : 0;
+    else if (C.a == -1) Mask = SkyContours(P, C.rgb);
+    float Weight = (HasFill || Mask > 0) ? MirrorReceiverWeight(P) : 0;
     float3 Color = Source.rgb;
 #if TOON_MERGE_MIRROR_INK
     // The temporal resolve consumes display-linear premultiplied RGB and coverage.
@@ -94,7 +135,7 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
     // Only Gen4 TAA reads this sign bit. TSR and all persistent histories use positive coverage.
     float TaggedCoverage = TagMirrorInkForTAA ? -MirrorCoverage : MirrorCoverage;
 #if TOON_MIRROR_INK_IN_PLACE
-    // Neighbourhood reads are confined to MirrorHits. Each thread owns exactly one ink texel.
+    // Neighbourhood reads use only read-only inputs. Each thread owns exactly one ink texel.
     [branch] if (MirrorCoverage > 0)
     {
         float4 Primary = CombinedInk[P];
@@ -112,6 +153,14 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
         Color = C.a != 0 ? (Weight * Mask * InkExposure).xxx : Source.rgb;
     else if (HasFill)
         Color = CompositeMirrorReceiver(Source.rgb, C.rgb * (1 - InkStrength * Mask), Weight);
+    else if (C.a == -1)
+    {
+        // Inline compositing precedes display mapping. Prevent the filmic
+        // shoulder from washing out strokes on very bright clouds.
+        float Coverage = Weight * InkStrength * Mask;
+        float Peak = max3(Color.r, Color.g, Color.b);
+        Color *= (1 - Coverage) / (1 + Coverage * max(Peak - 1, 0));
+    }
 #endif
     InkOutput[P] = float4(Color, Source.a);
 }

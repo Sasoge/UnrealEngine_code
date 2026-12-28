@@ -111,11 +111,11 @@ FScreenPassTexture AddDeferredToonOutlineInkPass(FRDGBuilder& GraphBuilder, cons
     P->OutputDevice = GetTonemapperOutputDeviceParameters(*View.Family);
     P->SceneTexture = SceneColor.Texture;
     P->InkTexture = Ink.Texture.IsValid() ? Ink.Texture.Texture : GSystemTextures.GetBlackDummy(GraphBuilder);
-    P->bPreviewCoverage = Ink.bPreviewCoverage;
+    P->bPreviewCoverage = Ink.IsCoveragePreview();
     P->bBarHistoryOnly = !Ink.Texture.IsValid();
     const float Weight = FMath::Clamp(CVarToonBarHistory.GetValueOnRenderThread(), 0.f, 0.9f);
     const bool bWritable = View.ViewState && !View.bIsSceneCapture && !View.bStatePrevViewInfoIsReadOnly;
-    const bool bKeep = bWritable && Ink.BarGuide && Weight > 0 && !Ink.bPreviewCoverage;
+    const bool bKeep = bWritable && Ink.BarGuide && Weight > 0 && !Ink.IsCoveragePreview();
     const auto* Prev = bKeep ? View.PrevViewInfo.ToonBarHistory.Get() : nullptr;
     if (Prev && (View.bCameraCut || View.bPrevTransformsReset || Prev->Frame + 1 != View.Family->FrameNumber
         || Prev->Settings != Ink.SettingsHash || Prev->DisplayRect != SceneColor.ViewRect || Prev->GuideRect != View.ViewRect
@@ -251,7 +251,7 @@ FScreenPassTextureSlice AddDeferredToonOutlinePasses(
     {
         FRDGTextureDesc InkDesc = Mask->Desc;
 #if WITH_EDITOR
-        if (ShouldAllowToonMirrorInkUAV(View, OutInk->bPreviewCoverage))
+        if (ShouldAllowToonMirrorInkUAV(View, OutInk->IsCoveragePreview()))
         {
             InkDesc.Flags |= TexCreate_UAV;
         }

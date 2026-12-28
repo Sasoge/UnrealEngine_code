@@ -472,14 +472,17 @@ void MainCS(uint2 Local : SV_DispatchThreadID, uint Lane : SV_GroupIndex)
     }
     // Intermediate only. Positive alpha is refined path length in metres,
     // -1 open, -2 uncertain, -3 repaired, -4 unblocked local miss, 0 outside.
-    // MirrorInk restores source alpha and keeps all failed hits out of ink.
+    // Open rays carry the existing pre-exposed sky fill for cloud contours.
+    // MirrorInk restores source alpha. Uncertain or repaired samples never seed ink.
     [branch] if (HitInk)
     {
         float Marker = Sample.Status == 0 ? 0 : (Sample.Status == -1 ? -1 : -2);
         if (Sample.Status == -4 && Sample.BlockedT <= 0) Marker = -4;
         if (Repaired) Marker = -3;
         if (Sample.Status > 0) Marker = clamp(Sample.T * 0.01f, 0.001f, 65504.0f);
-        TraceOutput[Pixel] = float4(Sample.Color * View.PreExposure, Marker);
+        float3 Fill = Sample.Color * View.PreExposure;
+        [branch] if (Marker == -1) Fill = Source.rgb;
+        TraceOutput[Pixel] = float4(Fill, Marker);
         return;
     }
     bool ShowVisibility = (ProbeMode == 27 || ProbeMode == 32 || ProbeMode == 33) && Sample.Status != 0;

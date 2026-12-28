@@ -1665,9 +1665,9 @@ Map=/Game/CartoonStreet/Levels/Level_Day_Kogecha
 
 街角道路镜中，主视图深度只能描出镜壳和镜片。为画出倒影里的楼顶、窗户及地面明暗交界，在 5.18 的建筑概括、栏杆覆盖混合及补洞完成后、时域放大之前处理镜内的二次命中。
 
-1. [追踪输出](../Engine/Shaders/Private/DeferredToonBVH.usf) 的中间纹理用 RGB 携带预曝光颜色，Alpha 正值记录从接收面到精确命中点的路径长度（米）。0 表示接收面外，−1 表示开放射线，−2 表示不确定，−3 表示已修补，−4 表示没有前方遮挡证据的局部未命中。仅在开启镜内描边时切换此约定。
-2. [ToonSDF.MirrorInk](../Engine/Shaders/Private/DeferredToonMirrorInk.usf) 等待本视图追踪完成后跨线程组读取四个方向。只有正值命中可以落笔。前后景的相对深度差在 5.5%～16% 间增强，检查前景连续性和背景延续，遇到局部未命中还需找到开放射线才描天空边界。深度接近时按相对 RGB 差与两侧颜色稳定性提取色块边界，暗侧权重 0.78、亮侧 0.14。取最强一笔，避免重叠加黑。保留补洞色，其余未命中沿用输入，恢复原场景 Alpha。
-3. [Renderer 调度](../Engine/Source/Runtime/Renderer/Private/PostProcess/DeferredToonBVHDebug.cpp) 通过 `r.Toon.SDF.Outline` 切换 0 关闭、1 开启（默认）、2 在镜面内看描边遮罩。`r.Toon.SDF.OutlineStrength` 默认 0.75，范围 0～1。正常模式强度为 0 时跳过该 Pass。阴影可见性、结构诊断、补洞诊断、远楼权重及原始读回绕开描边。原版描边使用一张额外的临时 PF_FloatRGBA 纹理，每像素 8 字节。墨线合并和原地更新见 5.21、5.22。全视图调度，非有效命中跳过邻域检测。没有新射线或跨帧缓存。
+1. [追踪输出](../Engine/Shaders/Private/DeferredToonBVH.usf) 的中间纹理用 RGB 携带预曝光颜色，Alpha 正值记录从接收面到精确命中点的路径长度（米）。0 表示接收面外，−1 表示开放射线，其 RGB 现存放镜面已有的预曝光底色（见 5.23），−2 表示不确定，−3 表示已修补，−4 表示没有前方遮挡证据的局部未命中。仅在开启镜内描边时切换此约定。
+2. [ToonSDF.MirrorInk](../Engine/Shaders/Private/DeferredToonMirrorInk.usf) 等待本视图追踪完成后跨线程组读取四个方向。几何描边只在正值命中处落笔，开放射线另做天空色块检测。前后景的相对深度差在 5.5%～16% 间增强，检查前景连续性和背景延续，遇到局部未命中还需找到开放射线才描天空边界。深度接近时按相对 RGB 差与两侧颜色稳定性提取色块边界，暗侧权重 0.78、亮侧 0.14。取最强一笔，避免重叠加黑。保留补洞色，其余未命中沿用输入，恢复原场景 Alpha。
+3. [Renderer 调度](../Engine/Source/Runtime/Renderer/Private/PostProcess/DeferredToonBVHDebug.cpp) 通过 `r.Toon.SDF.Outline` 切换 0 关闭、1 开启（默认）、2 在镜面内看描边遮罩。`r.Toon.SDF.OutlineStrength` 默认 0.75，范围 0～1。正常模式强度为 0 时跳过该 Pass。阴影可见性、结构诊断、补洞诊断、远楼权重及原始读回绕开描边。原版描边使用一张额外的临时 PF_FloatRGBA 纹理，每像素 8 字节。墨线合并和原地更新见 5.21、5.22。全视图调度，除正值命中和开放射线外的像素跳过邻域检测。没有新射线或跨帧缓存。
 
 **合并墨线前的验证与成本**　Win64 Development 编译通过，在 Level_Day_Kogecha 离屏检查近看、侧看、拉远和遮罩。RTX 4060 Laptop，D3D12 SM6，TSR 输入 1585 × 831、输出 2564 × 1344、历史 100%。保持 `r.Toon.SDF 31`、Structure 4、HoleFill 1、FarBuildings 1。交替开关描边，每个机位每种状态取 400 帧，共 3,200 帧。表中单位为 ms，镜面合计按帧相加 Mode31、MeshShadowTiles 和 MirrorInk 后再统计，不计共享距离场更新、初次建场及 CPU 上传。
 
@@ -1728,7 +1728,7 @@ Map=/Game/CartoonStreet/Levels/Level_Day_Kogecha
 **改动。** 5.21 的第一版用只读的主墨线和一张全尺寸的 `ToonSDF.CombinedInk` 分开读写，镜外也要复制。现在 [Renderer](../Engine/Source/Runtime/Renderer/Private/PostProcess/DeferredToonBVHDebug.cpp) 在桌面编辑器镜面着色路径检查 PF_FloatRGBA 的 UAV、TypedUAVLoad、TypedUAVStore 支持。只给需要原地合并的独立墨线加 UAV 权限，保留分离读写作为不支持时的回退。无独立墨线和单独预览沿用 5.21 的行为。
 
 1. [主描边](../Engine/Source/Runtime/Renderer/Private/PostProcess/DeferredToonOutline.cpp) 单独配置 `DeferredToon.InkInput`，不改边缘检测和历史遮罩。正常画面经过[结构概括](../Engine/Source/Runtime/Renderer/Private/PostProcess/DeferredToonCoverage.cpp)时，`Toon.BarInk` 沿用输入墨线的单采样描述。通用的 `CreateFromInput` 会调用 `Reset()` 清掉 UAV 标志，只修改第一处会导致 120 成功复用而正常画面仍分配临时图。
-2. [MirrorInk](../Engine/Shaders/Private/DeferredToonMirrorInk.usf) 的邻域检测只读 `MirrorHits`。原地排列仅绑定一个读写墨线 UAV。每线程只访问自己的像素，镜内覆盖率大于 0 才读，强于主线才写。保留主线预乘 RGB 及 TAA 的符号约定。场景色输出 `ToonSDF.Inked` 仍需写完整视口。
+2. [MirrorInk](../Engine/Shaders/Private/DeferredToonMirrorInk.usf) 的邻域检测读取 `MirrorHits`，5.23 增加了只读环境反射校验。原地排列仅绑定一个读写墨线 UAV。每线程只访问自己的像素，镜内覆盖率大于 0 才读，强于主线才写。保留主线预乘 RGB 及 TAA 的符号约定。场景色输出 `ToonSDF.Inked` 仍需写完整视口。
 3. **GPU 资源核对。** 相同机位独立起机采集 DumpGPU 资源描述。正常画面改为写回 `Toon.BarInk`，120 写回 `DeferredToon.InkInput`。两者均没有 `ToonSDF.CombinedInk`，也没有把同一纹理同时绑定为 SRV 和 UAV。有效区域 1585 × 831，实测分配尺寸 1588 × 832，少一个 10,569,728 字节（10.08 MiB）的逻辑资源。切换过 100% 分辨率的回归进程中，主墨线分配尺寸仍为 2564 × 1344。分配尺寸可能超过当前视口，RDG 也可复用内存，不能从单张纹理大小推算整帧显存峰值变化。
 
 **性能。** 以 `bd0ea82` 为基线重新采集，沿用 5.21 的显卡、D3D12 SM6、TAAU 61.8%、2564 × 1344 输出、SDF 31 和镜面强度 0.75。每版每个距离两段，各从第 53 帧起取 100 帧，共 800 帧。表中单位为 ms，左侧为分离读写，右侧为原地更新。镜面合计包含 Mode31、MeshShadowTiles 和 MirrorInk，逐帧相加后统计。资源抓取与计时分开执行。
@@ -1744,6 +1744,28 @@ MirrorInk 中位数分别减少约 32% 和 45%。为核对主墨线允许 UAV �
 
 在支持上述读写的机器上，给 [PIE 采集](../Tests/DeferredToon/verify_mirror_ink_editor.py) 所在的独立编辑器进程加 `-mirrorinkrdg`，再用 [检查脚本](../Tests/DeferredToon/check_mirror_ink.py) 读取输出目录。脚本在画面测试后采集正常画面和 120 的本地 RDG 描述，检查写回对象、资源绑定和临时图是否消失。本机 RTX 4060 Laptop 的画面与资源检查均通过，未实测不支持 TypedUAVLoad 的显卡。
 
+### 5.23 镜中天空与云层的色块边界（2026-12-28）
+
+**现象和来源。** 道路镜已经有青色天空和米白云层，120 中只有屋顶剪影和镜片自身的光照分界。天空没有二次几何命中，原先不会进入几何描边。主视图的云模板也无法描述镜中位置。
+
+1. [追踪阶段](../Engine/Shaders/Private/DeferredToonBVH.usf)在镜内描边开启时，将开放射线（−1）对应的输入底色写进 `ToonSDF.Result` 的 RGB，保持原预曝光。命中距离、补洞判定和原始读回协议不变。[盒体阶段](../Engine/Source/Runtime/Renderer/Private/PostProcess/PostProcessDeferredToonVolumes.cpp)在 120 预览时保留上墨前的纹理引用。这样提前上墨或关闭 AA 后，追踪仍能读到底色，合并时仍能读到主视图的灰度遮罩。
+2. [MirrorInk](../Engine/Shaders/Private/DeferredToonMirrorInk.usf)只在中心和同轴两邻点均为 −1 时检测天空色差。左右或上下邻点相对色差超过 6% 才向外探一格。以两端颜色估算过渡中点和亚像素覆盖率，两个方向取最大值。外侧遇到非开放样本就退回内侧。屋顶沿用命中侧的几何线，不把 −4 局部未命中、−3 修补或 −2 不确定样本当云。
+3. **避免描重。** 只比较底色会把镜片自身的明暗线画第二次。候选边界额外查已有的 `DeferredToon.IndirectSpecular`。两侧环境值都有效时，环境色差在 4%～16% 之间逐渐放开墨线。没有有效环境层时只能靠可见底色判断，仍可能包含镜片明暗变化。低对比度、细于采样间距的碎云也可能断线。
+4. 云线与镜内几何共用 `r.Toon.SDF.Outline`、`r.Toon.SDF.OutlineStrength` 和接收面距离权重。独立墨线模式保留场景色，按 5.21 合并。提前上墨时根据预曝光颜色的峰值补偿亮云上容易被色调映射冲淡的线。主视图云层处理不变。没有新增纹理、Pass、射线或历史，已有环境反射纹理需要保持可读到 MirrorInk。
+
+**复测。** Win64 Development 编译通过。沿用 5.21 的道路镜机位，当前关卡的镜片右侧自带明暗线，自动检查将纯建筑取样区放在左侧，单独检查右侧原有分界。TAAU、原生 TAA、TSR、提前上墨和无 AA 均通过[画面和资源检查](../Tests/DeferredToon/check_mirror_ink.py)。在 (1040, 415) 起的 68 × 30 云边区域，120 中超过 25/255 的像素数在 TAAU 下由 0 变为 354，平坦云层区域仍为 0。独立采集的正常画面也确认云边变暗。右侧镜片分界处对比开关镜内描边，增加超过 25/255 的 TAAU 像素从未校验环境层的 387 个降至 0 个。
+
+正常帧和 120 抓帧中，分别有 3,881 和 3,990 个开放射线像素写入 TAA 镜内墨线标记，两帧均未给不确定、修补或局部未命中样本打标。开放射线处的场景色与输入一致。正常帧、120 仍分别原地更新 `Toon.BarInk`、`DeferredToon.InkInput`。沿 5.21 路径绕镜 40 帧，停镜首张和稳定后在 (1040, 450) 起 410 × 440 区域灰度均值为 18.96、19.88。稳定轮廓外扩 4 像素之外未发现超过 25/255 的首帧残线。16、20、26 m 开关镜内线的平均绝对灰度差依次为 25.14、10.80、0.50。26 m 没有差值超过 25 的像素。测试关卡启动时仍有 5.21 记录的既有提示。
+
+**GPU 用时。** 基线 `08ef11e`，RTX 4060 Laptop，离屏 PIE，D3D12 SM6，关闭 RenderDoc 和运动模糊。TAAU High 从 1585 × 831 放大到 2564 × 1344，SDF 31，Structure 4，Retry 2，HoleFill 1，镜内强度 0.75。每版每距离两段，每段跳过 52 帧后取 100 帧。表中为修改前 → 修改后，单位 ms。镜面合计沿用 5.21 口径。采集资源在计时区间之外。
+
+| 距离 | MirrorInk 中位数 | MirrorInk P95 | 镜面合计中位数 | 镜面合计 P95 | 整帧中位数 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1.25 m | 0.0318 → 0.0348 | 0.0379 → 0.0409 | 0.8761 → 0.8694 | 1.4184 → 1.3164 | 12.279 → 12.274 |
+| 9.60 m | 0.0246 → 0.0246 | 0.0256 → 0.0256 | 0.3768 → 0.3769 | 0.5734 → 0.6155 | 11.709 → 11.672 |
+
+近看镜内描边中位数多 0.0030 ms，远处在采样精度下持平。镜面合计及整帧含其他阶段波动，不能据此推断整体提速。
+
 ## 6. 描边、TAA、TSR 和跨帧数据
 
 主着色除 HDR 颜色外，还按需输出描边特征、光照层标签和纹理边界。描边阶段结合深度差、归属、距离档和这些特征，先提边，再按几何与当前边缘支撑稳定覆盖。花叶材质的聚簇标记参与内部边界筛选。桌面 TAA 和 TSR 延后上墨时，`Outline Composite` 产出独立墨色输入。时域阶段重建场景颜色，同时重建墨色与覆盖。常规后处理中进行 Bloom、色调映射等，最后 `DeferredToon FinalInk` 将重建的墨色合成到输出画面。这个顺序同时关系到线的黑度和亚像素稳定性。[主后处理顺序](../Engine/Source/Runtime/Renderer/Private/PostProcess/PostProcessing.cpp) · [描边各阶段](../Engine/Source/Runtime/Renderer/Private/PostProcess/DeferredToonOutline.cpp) · [TSR 墨色重建](../Engine/Shaders/Private/TemporalSuperResolution/TSRUpdateHistory.usf)
@@ -1754,7 +1776,7 @@ MirrorInk 中位数分别减少约 32% 和 45%。为核对主墨线允许 UAV �
 
 **切换。** 在工程的 `[/Script/Engine.RendererSettings]` 设置 `r.AntiAliasingMethod=2`、`r.TemporalAA.Upsampling=True`。只改本地 test 配置，保留屏幕百分比的既有策略。启动时验证两项来源均为 ProjectSetting。运行时以 `r.Toon.Outline.TAAInk 1` 启用独立墨线（默认），`0` 切回提前上墨。用 `r.AntiAliasingMethod 4` 切回 TSR。没有给其他工程改抗锯齿方法。
 
-1. [主后处理](../Engine/Source/Runtime/Renderer/Private/PostProcess/PostProcessing.cpp)把盒体与自研 SDF 镜内描边合并后的预乘墨色和覆盖率交给桌面主视图 TAA。云线仍走场景色路径。移动平台保留提前上墨。独立墨线适用于正常输出和调试 120，其他诊断图沿用原来输出顺序。
+1. [主后处理](../Engine/Source/Runtime/Renderer/Private/PostProcess/PostProcessing.cpp)把盒体与自研 SDF 镜内描边合并后的预乘墨色和覆盖率交给桌面主视图 TAA。主视图的云线仍走场景色路径，镜中云线随镜内描边进入独立墨线。移动平台保留提前上墨。独立墨线适用于正常输出和调试 120，其他诊断图沿用原来输出顺序。
 2. [TAA 主阶段](../Engine/Source/Runtime/Renderer/Private/PostProcess/TemporalAA.cpp)只在接到独立墨线时选用 `TAA_TOON_INK` 计算着色器排列。主视图在已有调度中写入第二张历史纹理。RT[0] 仍是场景色，RT[1] 使用 RGBA16F，即使低档场景色历史没有 Alpha 也能保留线条覆盖。景深的第二张历史属于另一个历史对象。主视图 SSR 等读取 RT[0] 时不会读到这些墨线。
 3. [ResolveToonInk](../Engine/Shaders/Private/TemporalAA.usf)在去除采样抖动时取当前帧 2×2 个墨线样本，限制到输入视口。静止上采样时提高靠近目标像素中心的样本权重。历史复用 TAA 的运动、重投影位置、Catmull-Rom 采样坐标和权重，独立读取墨线纹理，限制负值和覆盖率过冲。墨线不经过曝光补偿、YCoCg 或 HDR 亮度加权。每帧运动从 0.05 到 1 个输出像素时逐渐用当前邻域限制旧线，并提高当前帧权重。只要相机发生平移，还会用当前 2×2 墨线样本的逐通道最大值限制历史，防止近乎静止的背景继承已移走的轮廓。越界、切镜、动态拒绝或历史失效时只使用当前帧。
 4. [FinalInk](../Engine/Shaders/Private/DeferredToonOutlineInk.usf)按历史有效矩形取样，完成显示空间的上墨和已有的细杆、窗组校正。TAA 没有新增一次全屏调度。独立墨线需要额外的纹理读写，2564 × 1344、历史 100% 时单份历史有效像素约 26.29 MiB。读旧写新期间可同时存在两份，未计分配对齐与中间纹理。

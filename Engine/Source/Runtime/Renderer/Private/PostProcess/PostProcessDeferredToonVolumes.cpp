@@ -1105,10 +1105,10 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
 	FScene* Scene,
 	const FDeferredToonVolumePassInputs& Inputs,
 	FRDGTextureRef& OutRegionSelection,
-	bool& bOutPreviewCoverage)
+	FRDGTextureRef& OutCoveragePreviewSource)
 {
 	OutRegionSelection = nullptr;
-	bOutPreviewCoverage = false;
+	OutCoveragePreviewSource = nullptr;
 	if (CVarDeferredToonVolumes.GetValueOnRenderThread() <= 0 || !Scene || !Inputs.SceneColor.IsValid() || !Inputs.SceneTextures || !Scene->HasAnyDeferredToonVolume())
 	{
         if (View.ViewState && !View.bStatePrevViewInfoIsReadOnly) { View.ViewState->PrevFrameViewInfo.DeferredToonOutlineHistory.Reset(); }
@@ -1275,8 +1275,11 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
     const FScreenPassTextureSlice BeforeInk = Current;
     if (bOutlineNeeded)
     {
-        // Resolve the per-view debugger even when coverage is written inline (no temporal ink target).
-        bOutPreviewCoverage = OutlineDebug == uint32(EDeferredToonDebugView::OutlineMask);
+        // Inline 120 returns grayscale coverage. Keep the original color available to mirror tracing.
+        if (OutlineDebug == uint32(EDeferredToonDebugView::OutlineMask))
+        {
+            OutCoveragePreviewSource = BeforeInk.TextureSRV->Desc.Texture;
+        }
         uint32 OutlineLayout = RegionPlan.LayoutHash;
         // AO contours must not inherit the old band when switching a local
         // mode, a profile or a temporary console override.

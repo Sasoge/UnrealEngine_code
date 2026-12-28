@@ -1050,7 +1050,7 @@ void AddPostProcessingPasses(
 				DeferredToonInputs.OutlineInk = &ToonOutlineInk;
 			}
 			FRDGTextureRef ToonRegionSelection = nullptr;
-			SceneColorSlice = AddDeferredToonVolumePass(GraphBuilder, View, Scene, DeferredToonInputs, ToonRegionSelection, ToonOutlineInk.bPreviewCoverage);
+			SceneColorSlice = AddDeferredToonVolumePass(GraphBuilder, View, Scene, DeferredToonInputs, ToonRegionSelection, ToonOutlineInk.CoveragePreviewSource);
 			SceneColorSlice = AddToonCloudOutlinePass(GraphBuilder, View, SceneColorSlice, Inputs.SceneTextures);
 #if WITH_EDITOR
 			SceneColorSlice = AddToonBVHDebugPass(GraphBuilder, View, SceneColorSlice, Inputs.SceneTextures, VirtualShadowMapArray, ViewIndex, ToonRegionSelection, ToonOutlineInk);

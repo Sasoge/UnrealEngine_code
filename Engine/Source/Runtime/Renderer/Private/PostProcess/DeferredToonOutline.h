@@ -25,7 +25,9 @@ struct FDeferredToonOutlineInk
     uint32 SettingsHash = 0;
     // Mirror settings invalidate temporal ink only, not the primary bar/row history.
     uint32 MirrorSettingsHash = 0;
-    bool bPreviewCoverage = false;
+    // Only debug 120 needs the scene color from before inline ink replaces it with a mask.
+    FRDGTextureRef CoveragePreviewSource = nullptr;
+    bool IsCoveragePreview() const { return CoveragePreviewSource != nullptr; }
     FRDGTextureRef BarGuide = nullptr;
     FRDGBufferRef RowSamples = nullptr;
     FRDGBufferRef WindowSamples = nullptr;

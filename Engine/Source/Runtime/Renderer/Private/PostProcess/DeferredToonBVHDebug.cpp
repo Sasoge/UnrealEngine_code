@@ -320,6 +320,8 @@ class FMirrorInkCS : public FGlobalShader
         SHADER_PARAMETER_STRUCT_INCLUDE(FMirrorReceiverParameters, ReceiverLOD)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, MirrorHits)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, MirrorSource)
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2D, MirrorEnvironment)
+        SHADER_PARAMETER(uint32, HasMirrorEnvironment)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, PrimaryInk)
         SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, CombinedInk)
         SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, InkOutput)
@@ -674,7 +676,7 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
     const bool bRead = Request > 0 && Request != LastRequest;
     // The tier preview must show the receiver's class even on a nearby mirror.
     if (!bRead && RegionSelection && IsDeferredToonRegionDetailPreviewEnabled()) { return Input; }
-    const bool bCoveragePreview = OutlineInk && OutlineInk->bPreviewCoverage;
+    const bool bCoveragePreview = OutlineInk && OutlineInk->IsCoveragePreview();
     // Individual source views must not be overwritten with a shaded mirror.
     if (!bRead && !bCoveragePreview && ShouldPresentDeferredToonDebugView(View)) { return Input; }
     const int32 InkMode = FMath::Clamp(SDFOutline.GetValueOnRenderThread(), 0, 2);
@@ -688,7 +690,6 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
     auto* P = GraphBuilder.AllocParameters<FTraceCS::FParameters>();
     P->View = View.ViewUniformBuffer;
     P->SceneTextures = Textures;
-    P->InputColor = Source;
     P->ReceiverData = Emissive;
     FRDGTextureRef Decals = SceneTextures.ToonReflectionDecalMask;
     P->DecalCoverage = Decals && HasBeenProduced(Decals) ? Decals : GSystemTextures.GetBlackDummy(GraphBuilder);
@@ -821,6 +822,9 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
     const bool bMirrorPreview = InkMode == 2 && !bCoveragePreview;
     const bool bInk = bComposite && InkMode && (InkStrength > 0 || bMirrorPreview);
     if (bCoveragePreview && !bComposite && !bRead) { return Input; }
+    // In 120, trace with the receiver's original sky color. MirrorInk still needs the
+    // current Source for merging the primary mask on the inline path.
+    P->InputColor = bInk && bCoveragePreview ? OutlineInk->CoveragePreviewSource : Source;
     P->HitInk = bInk ? 1u : 0u;
     TShaderMapRef<FTraceCS> Shader(View.ShaderMap, Permutation);
     FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("Toon%s Mode%d %dx%d", bSDF ? TEXT("SDF") : TEXT("BVH"), P->ProbeMode, Rect.Width(), Rect.Height()),
@@ -831,6 +835,10 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
         Ink->ReceiverLOD = P->ReceiverLOD;
         Ink->MirrorHits = Output;
         Ink->MirrorSource = Source;
+        // The receiver's own lighting bands are not cloud boundaries.
+        FRDGTextureRef Environment = SceneTextures.ToonIndirectSpecular;
+        Ink->HasMirrorEnvironment = Environment && HasBeenProduced(Environment);
+        Ink->MirrorEnvironment = Ink->HasMirrorEnvironment ? Environment : GSystemTextures.GetBlackDummy(GraphBuilder);
         Ink->InkMin = Rect.Min;
         Ink->InkSize = Rect.Size();
         Ink->InkStrength = InkStrength;
