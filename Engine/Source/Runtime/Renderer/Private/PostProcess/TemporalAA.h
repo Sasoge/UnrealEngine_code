@@ -125,6 +125,9 @@ struct FTAAPassParameters
 	// Optional information that get anti aliased, such as separate CoC for DOF.
 	FRDGTexture* SceneMetadataInput = nullptr;
 
+	// Main TAA uses the metadata slot for premultiplied ink, independently of exposure.
+	uint32 ToonOutlineSettingsHash = 0;
+
 	// If 1, a bilateral filter based on the circle-of-confusion for depth-of-field is used to reject history.
 	// If 0, this is disabled.
 	float CoCBilateralFilterStrength = 1.0;

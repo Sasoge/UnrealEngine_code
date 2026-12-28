@@ -272,19 +272,22 @@ class FTemporalAACS : public FTemporalAA
 	SHADER_USE_PARAMETER_STRUCT(FTemporalAACS, FTemporalAA);
 
 	class FTAADownsampleDim : SHADER_PERMUTATION_BOOL("TAA_DOWNSAMPLE");
+	class FToonInkDim : SHADER_PERMUTATION_BOOL("TAA_TOON_INK");
 
 	using FPermutationDomain = TShaderPermutationDomain<
 		FTemporalAA::FAlphaChannelDim,
 		FTemporalAA::FTAAPassConfigDim,
 		FTemporalAA::FTAAQualityDim,
 		FTemporalAA::FTAAScreenPercentageDim,
-		FTAADownsampleDim>;
+		FTAADownsampleDim,
+		FToonInkDim>;
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT_INCLUDE(FTemporalAA::FParameters, Common)
 
 		SHADER_PARAMETER_RDG_TEXTURE_UAV_ARRAY(RWTexture2D, OutComputeTex, [FTemporalAAHistory::kRenderTargetCount])
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D, OutComputeTexDownsampled)
+		SHADER_PARAMETER(uint32, bToonInkHistoryValid)
 
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D, DebugOutput)
 	END_SHADER_PARAMETER_STRUCT()
@@ -349,6 +352,12 @@ class FTemporalAACS : public FTemporalAA
 		// Screen percentage dimension is only for upsampling permutation.
 		if (!IsTAAUpsamplingConfig(PermutationVector.Get<FTemporalAA::FTAAPassConfigDim>()) &&
 			PermutationVector.Get<FTemporalAA::FTAAScreenPercentageDim>() != 0)
+		{
+			return false;
+		}
+
+		if (PermutationVector.Get<FToonInkDim>() &&
+			(!IsMainTAAConfig(PermutationVector.Get<FTAAPassConfigDim>()) || IsMobilePlatform(Parameters.Platform)))
 		{
 			return false;
 		}
@@ -623,14 +632,13 @@ FTAAOutputs AddTemporalAAPass(
 	// Whether alpha channel is supported.
 	const bool bSupportsAlpha = IsPostProcessingWithAlphaChannelSupported();
 
-	// Number of render target in TAA history.
-	const int32 IntputTextureCount = (IsDOFTAAConfig(Inputs.Pass) && bSupportsAlpha) ? 2 : 1;
-
-	// Whether this is main TAA pass;
 	const bool bIsMainPass = IsMainTAAConfig(Inputs.Pass);
+	const bool bToonInk = bIsMainPass && Inputs.SceneMetadataInput != nullptr;
+	check(!bToonInk || (!IsMobilePlatform(View.GetShaderPlatform()) && Inputs.ResolutionDivisor == 1));
 
-	// Whether to use camera cut shader permutation or not.
-	const bool bCameraCut = !InputHistory.IsValid() || View.bCameraCut || InputHistory.RT[0]->GetDesc().IsArray();
+	// Switching between baked-in and separate lines changes the meaning of scene color.
+	const bool bInkTransition = bIsMainPass && bToonInk != InputHistory.RT[1].IsValid();
+	const bool bCameraCut = !InputHistory.IsValid() || View.bCameraCut || bInkTransition || InputHistory.RT[0]->GetDesc().IsArray();
 
 	const FIntPoint OutputExtent = Inputs.GetOutputExtent();
 
@@ -681,15 +689,20 @@ FTAAOutputs AddTemporalAAPass(
 
 		for (int32 i = 0; i < FTemporalAAHistory::kRenderTargetCount; i++)
 		{
+			// Ink needs alpha even when the scene color history uses R11G11B10.
+			const bool bInkTarget = bToonInk && i == 1;
+			const FRDGTextureDesc Desc = bInkTarget
+				? FRDGTextureDesc::Create2D(OutputExtent, PF_FloatRGBA, FClearValueBinding::Transparent, TexCreate_ShaderResource | TexCreate_UAV)
+				: SceneColorDesc;
 			NewHistoryTexture[i] = GraphBuilder.CreateTexture(
-				SceneColorDesc,
-				OutputName,
+				Desc,
+				bInkTarget ? TEXT("TAA.ToonOutlineInk") : OutputName,
 				ERDGTextureFlags::MultiFrame);
 		}
 
-		NewHistoryTexture[0] = Outputs.SceneColor = NewHistoryTexture[0];
+		Outputs.SceneColor = NewHistoryTexture[0];
 
-		if (IntputTextureCount == 2)
+		if (bToonInk || (IsDOFTAAConfig(Inputs.Pass) && bSupportsAlpha))
 		{
 			Outputs.SceneMetadata = NewHistoryTexture[1];
 		}
@@ -882,6 +895,7 @@ FTAAOutputs AddTemporalAAPass(
 		PermutationVector.Set<FTemporalAA::FTAAPassConfigDim>(Inputs.Pass);
 		PermutationVector.Set<FTemporalAA::FTAAQualityDim>(Inputs.Quality);
 		PermutationVector.Set<FTemporalAACS::FTAADownsampleDim>(Inputs.bDownsample);
+		PermutationVector.Set<FTemporalAACS::FToonInkDim>(bToonInk);
 
 		if (IsTAAUpsamplingConfig(Inputs.Pass))
 		{
@@ -911,6 +925,11 @@ FTAAOutputs AddTemporalAAPass(
 		FTemporalAACS::FParameters* PassParameters = GraphBuilder.AllocParameters<FTemporalAACS::FParameters>();
 
 		SetupTemporalAACommonPassParameters(&PassParameters->Common);
+		PassParameters->bToonInkHistoryValid = bToonInk && !bCameraCut && !View.bPrevTransformsReset
+			&& InputHistory.ToonOutlineFrame + 1 == View.Family->FrameNumber
+			&& InputHistory.ToonOutlineSettingsHash == Inputs.ToonOutlineSettingsHash
+			&& InputHistory.ViewportRect == DestRect && InputHistory.ReferenceBufferSize == OutputExtent
+			&& InputHistory.RT[1]->GetDesc().Extent == OutputExtent;
 
 		// UAVs
 		{
@@ -947,10 +966,11 @@ FTAAOutputs AddTemporalAAPass(
 
 		FComputeShaderUtils::AddPass(
 			GraphBuilder,
-			RDG_EVENT_NAME("TAA(%s Quality=%s%s) %dx%d -> %dx%d",
+			RDG_EVENT_NAME("TAA(%s Quality=%s%s%s) %dx%d -> %dx%d",
 				PassName,
 				kTAAQualityNames[int32(PermutationVector.Get<FTemporalAA::FTAAQualityDim>())],
 				PermutationVector.Get<FTemporalAA::FAlphaChannelDim>() ? TEXT(" Alpha") : TEXT(""),
+				bToonInk ? TEXT(" ToonInk") : TEXT(""),
 				PracticableSrcRect.Width(), PracticableSrcRect.Height(),
 				PracticableDestRect.Width(), PracticableDestRect.Height()),
 			ComputeShader,
@@ -1032,6 +1052,11 @@ FTAAOutputs AddTemporalAAPass(
 			}
 		}
 
+		if (bToonInk)
+		{
+			OutputHistory->ToonOutlineSettingsHash = Inputs.ToonOutlineSettingsHash;
+			OutputHistory->ToonOutlineFrame = View.Family->FrameNumber;
+		}
 		OutputHistory->ViewportRect = DestRect;
 		OutputHistory->ReferenceBufferSize = OutputExtent * Inputs.ResolutionDivisor;
 	}
@@ -1089,6 +1114,12 @@ FDefaultTemporalUpscaler::FOutputs AddGen4MainTemporalAAPasses(
 	TAAParameters.SceneDepthTexture = PassInputs.SceneDepth.Texture;
 	TAAParameters.SceneVelocityTexture = PassInputs.SceneVelocity.Texture;
 	TAAParameters.SceneColorInput = PassInputs.SceneColor.Texture;
+	if (PassInputs.ToonOutlineInk.IsValid())
+	{
+		check(PassInputs.ToonOutlineInk.ViewRect == TAAParameters.InputViewRect);
+		TAAParameters.SceneMetadataInput = PassInputs.ToonOutlineInk.Texture;
+		TAAParameters.ToonOutlineSettingsHash = PassInputs.ToonOutlineSettingsHash;
+	}
 
 	const FTemporalAAHistory& InputHistory = View.PrevViewInfo.TemporalAAHistory;
 
@@ -1122,6 +1153,10 @@ FDefaultTemporalUpscaler::FOutputs AddGen4MainTemporalAAPasses(
 
 	FDefaultTemporalUpscaler::FOutputs Outputs;
 	Outputs.FullRes = FScreenPassTextureSlice::CreateFromScreenPassTexture(GraphBuilder, FScreenPassTexture(SceneColorTexture, SecondaryViewRect));
+	if (TAAOutputs.SceneMetadata)
+	{
+		Outputs.ToonOutlineInk = FScreenPassTexture(TAAOutputs.SceneMetadata, TAAParameters.OutputViewRect);
+	}
 	if (TAAOutputs.DownsampledSceneColor)
 	{
 		Outputs.HalfRes.TextureSRV = GraphBuilder.CreateSRV(FRDGTextureSRVDesc(TAAOutputs.DownsampledSceneColor));

@@ -9,10 +9,11 @@ def check(folder, temporal_only=False):
     def rgb(name):
         return np.asarray(Image.open(folder/(name+'-000.png')).convert('RGB'),dtype=np.float32)/255
     def gray(name): return rgb(name).max(2)
+    aa='taa' if (folder/'taa-w1-static-000.png').exists() else 'tsr'
     report={}
     for scale in (() if temporal_only else (100,67,50)):
         base=rgb(f'{scale}-base')
-        # Separate ordinary TSR frames retain scene-color stochastic quantization.
+        # Separate ordinary temporal frames retain scene-color stochastic quantization.
         # Check the exact empty payload, plus a bounded scene-image difference.
         assert not gray(f'{scale}-zero-mask').any(), ('nonzero empty payload',scale)
         zero_error=np.abs(base-rgb(f'{scale}-zero')).max(2)
@@ -43,7 +44,7 @@ def check(folder, temporal_only=False):
         assert len(paths)==24,(name,len(paths))
         return np.stack([np.asarray(Image.open(p).convert('RGB'),dtype=np.float32).max(2)/255 for p in paths])
     for w in (1,2):
-        tag=f'tsr-w{w}'
+        tag=f'{aa}-w{w}'
         a=frames(tag+'-static')
         support=a.max(0)>.025
         assert support.sum()>300,('empty temporal fixture',tag)
@@ -61,7 +62,7 @@ def check(folder, temporal_only=False):
     (folder/'metrics.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
     print(json.dumps(report,indent=2))
     print('PASS: local temporal regression' if temporal_only else
-          'PASS: main TSR ink coverage, thin internal lines, black cores and local temporal regression')
+          f'PASS: main {aa.upper()} ink coverage, thin internal lines, black cores and local temporal regression')
 
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('folder',type=Path);p.add_argument('--temporal-only',action='store_true')

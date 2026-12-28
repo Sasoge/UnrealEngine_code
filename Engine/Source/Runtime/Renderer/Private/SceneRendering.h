@@ -848,6 +848,10 @@ struct FTemporalAAHistory
 	//  scene color's RGBA are in OutputRT[0].
 	TStaticArray<TRefCountPtr<IPooledRenderTarget>, kRenderTargetCount> RT;
 
+	// Main TAA only: optional display-linear Toon ink in RT[1]. DOF has its own history.
+	uint32 ToonOutlineSettingsHash = 0;
+	uint32 ToonOutlineFrame = 0;
+
 	// Reference size of RT. Might be different than RT's actual size to handle down res.
 	FIntPoint ReferenceBufferSize;
 

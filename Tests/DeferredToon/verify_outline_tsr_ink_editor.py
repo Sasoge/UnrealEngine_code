@@ -1,14 +1,17 @@
-"""Main-TSR ink integration: width 1/2/3, internal lines, black cores, exposure,
+"""Temporal ink integration: width 1/2/3, internal lines, black cores, exposure,
 and local static/moving coverage. Ordinary PIE frames; no user assets saved.
+Use -outlinetaa to test native TAA at 100% and TAAU at lower resolutions.
 """
 from pathlib import Path
 import time
 
 base = Path(__file__).with_name('verify_outline_temporal_editor.py')
 exec(compile(base.read_text(encoding='utf-8-sig'), str(base), 'exec'), globals())
-out = Path(unreal.Paths.project_saved_dir()) / ('Automation/ToonOutlineTSRInk-' + time.strftime('%H%M%S'))
+taa = '-outlinetaa' in unreal.SystemLibrary.get_command_line().lower()
+aa = 'taa' if taa else 'tsr'
+out = Path(unreal.Paths.project_saved_dir()) / ('Automation/ToonOutline' + aa.upper() + 'Ink-' + time.strftime('%H%M%S'))
 out.mkdir(parents=True, exist_ok=True)
-unreal.log('OUTLINE_TSR_INK_OUTPUT: ' + str(out))
+unreal.log('OUTLINE_' + aa.upper() + '_INK_OUTPUT: ' + str(out))
 
 def ink(enabled=True, w=2, silhouette=True, opacity=1):
     for volume in game_volumes:
@@ -17,7 +20,10 @@ def ink(enabled=True, w=2, silhouette=True, opacity=1):
         volume.set_stabilize_outlines(True)
 
 def setup(scale):
-    for c in ['r.AntiAliasingMethod 4', 'r.ScreenPercentage '+str(scale),
+    if taa:
+        cmd('r.Toon.Outline.TAAInk 1')
+        cmd('r.TemporalAA.Upsampling ' + ('0' if scale == 100 else '1'))
+    for c in ['r.AntiAliasingMethod ' + ('2' if taa else '4'), 'r.ScreenPercentage '+str(scale),
               'r.TemporalAA.Debug.OverrideTemporalIndex 0', 'ShowFlag.Tonemapper 1',
               'ShowFlag.Bloom 1', 'gamma 2.2', 'r.EyeAdaptation.PreExposureOverride 1']: cmd(c)
     ink(False); debug(0)
@@ -42,7 +48,7 @@ phases += [
     ('exposure-restored',1,lambda:cmd('r.EyeAdaptation.PreExposureOverride 1'),False),
 ]
 for w in (1,2):
-    prefix=f'tsr-w{w}'
+    prefix=f'{aa}-w{w}'
     phases += [
         (prefix+'-static',24,lambda w=w:(setup(67),ink(w=w),debug(120),cmd('r.TemporalAA.Debug.OverrideTemporalIndex -1')),False),
         (prefix+'-moving',24,lambda:None,True),
@@ -51,7 +57,7 @@ for w in (1,2):
     ]
 
 if '-outlinetemporalonly' in unreal.SystemLibrary.get_command_line().lower():
-    phases=[p for p in phases if p[0].startswith('tsr-')]
+    phases=[p for p in phases if p[0].startswith(aa+'-')]
 
 # The shared scheduler already restores pose at each phase and captures ordinary
 # frames. Remove its 40-frame warm-up on stop to catch immediate recovery/trails.
@@ -62,6 +68,6 @@ tick_source=source[source.index('def tick(dt):'):source.index('handle=unreal.reg
 tick_source=tick_source.replace("name in ('cut','settings-reset')", "name.endswith('-stop') or name in ('cut','settings-reset')")
 tick_source=tick_source.replace('>600:', '>1200:')
 tick_source=tick_source.replace("if frame==0:pose(0);action();unreal.log('OUTLINE_TEMPORAL_PHASE: '+name)",
-    "if frame==0:\n            pose(0);action();unreal.log('OUTLINE_TEMPORAL_PHASE: '+name)\n            if not name.startswith('tsr-'): pc.player_camera_manager.set_game_camera_cut_this_frame()")
+    "if frame==0:\n            pose(0);action();unreal.log('OUTLINE_TEMPORAL_PHASE: '+name)\n            if not name.startswith(aa+'-'): pc.player_camera_manager.set_game_camera_cut_this_frame()")
 exec(compile(tick_source,str(base),'exec'),globals())
 handle=unreal.register_slate_post_tick_callback(tick)

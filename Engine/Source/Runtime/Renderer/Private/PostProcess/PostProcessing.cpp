@@ -95,6 +95,11 @@ extern bool ShouldVisualizeLightGrid();
 
 namespace
 {
+TAutoConsoleVariable<int32> CVarToonTAAInk(
+	TEXT("r.Toon.Outline.TAAInk"), 1,
+	TEXT("Reconstruct Toon ink alongside desktop TAA/TAAU and composite after tonemapping. 0 blends ink into scene color before TAA."),
+	ECVF_RenderThreadSafe);
+
 TAutoConsoleVariable<float> CVarDepthOfFieldNearBlurSizeThreshold(
 	TEXT("r.DepthOfField.NearBlurSizeThreshold"),
 	0.01f,
@@ -1040,8 +1045,8 @@ void AddPostProcessingPasses(
 			}
 			else if (TAAConfig == EMainTAAPassConfig::TAA)
 			{
-				// Early ink stays in scene color. Carry only the rod guide through the upscaler.
-				ToonOutlineInk.bGuideOnly = true;
+				// Keep the guide even when the main pass cannot reconstruct separate ink.
+				ToonOutlineInk.bGuideOnly = IsMobilePlatform(View.GetShaderPlatform()) || CVarToonTAAInk.GetValueOnRenderThread() == 0;
 				DeferredToonInputs.OutlineInk = &ToonOutlineInk;
 			}
 			SceneColorSlice = AddDeferredToonVolumePass(GraphBuilder, View, Scene, DeferredToonInputs);

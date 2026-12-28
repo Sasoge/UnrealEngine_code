@@ -8,6 +8,10 @@
 #include "TextureSampling.ush"
 #include "MonteCarlo.ush"
 
+#ifndef TAA_TOON_INK
+	#define TAA_TOON_INK 0
+#endif
+
 //------------------------------------------------------- COMPILER CONFIG
 
 // Generate vector truncation warnings to errors.
@@ -552,13 +556,17 @@ RWTexture2D<float4> OutComputeTexDownsampled;
 groupshared float4 GroupSharedDownsampleArray[THREADGROUP_SIZEX*THREADGROUP_SIZEY]; // TODO: share this with GroupSharedArrayF4 when possible
 #endif // TAA_DOWNSAMPLE
 
-#if HISTORY_RENDER_TARGETS == 2
+#if HISTORY_RENDER_TARGETS == 2 || TAA_TOON_INK
 	RWTexture2D<float4> OutComputeTex_1;
-#endif // HISTORY_RENDER_TARGETS == 2
+#endif
+#endif
+
+#if TAA_TOON_INK
+uint bToonInkHistoryValid;
 #endif
 
 // Temporal upsample specific params.
-#if AA_UPSAMPLE
+#if AA_UPSAMPLE || TAA_TOON_INK
 
 float2 InputViewMin;
 float4 InputViewSize;
@@ -1831,7 +1839,11 @@ void ComputeNeighborhoodBoundingbox(
 
 
 // Sample history.
-FTAAHistoryPayload SampleHistory(in float2 HistoryScreenPosition)
+FTAAHistoryPayload SampleHistory(in float2 HistoryScreenPosition
+#if TAA_TOON_INK
+	, out float4 PreviousInk
+#endif
+)
 {
 	float4 RawHistory0 = 0;
 	float4 RawHistory1 = 0;
@@ -1876,8 +1888,15 @@ FTAAHistoryPayload SampleHistory(in float2 HistoryScreenPosition)
 			}
 
 			RawHistory0 += HistoryBuffer_0.SampleLevel(HistoryBufferSampler_0, SampleUV, 0) * Samples.Weight[i];
+			#if TAA_TOON_INK
+				// Reuse the scene history taps to avoid smearing narrow lines on pans.
+				RawHistory1 += HistoryBuffer_1.SampleLevel(HistoryBufferSampler_1, SampleUV, 0) * Samples.Weight[i];
+			#endif
 		}
 		RawHistory0 *= Samples.FinalMultiplier;
+		#if TAA_TOON_INK
+			RawHistory1 *= Samples.FinalMultiplier;
+		#endif
 	}
 
 	// Sample the history using bilinear sampler.
@@ -1895,7 +1914,7 @@ FTAAHistoryPayload SampleHistory(in float2 HistoryScreenPosition)
 	}
 	#endif
 
-	#if HISTORY_RENDER_TARGETS == 2
+	#if HISTORY_RENDER_TARGETS == 2 || (TAA_TOON_INK && !AA_BICUBIC)
 	{
 		if (AA_MANUALLY_CLAMP_HISTORY_UV)
 		{
@@ -1908,6 +1927,11 @@ FTAAHistoryPayload SampleHistory(in float2 HistoryScreenPosition)
 	}
 	#endif
 	
+	#if TAA_TOON_INK
+		// Catmull-Rom can overshoot. Keep alpha bounded and RGB premultiplied.
+		PreviousInk = RawHistory1.a > 0 ? max(RawHistory1, 0.0) / max(1.0, RawHistory1.a) : 0;
+	#endif
+
 	FTAAHistoryPayload HistoryPayload;
 	HistoryPayload.Color = RawHistory0;
 
@@ -1961,10 +1985,55 @@ FTAAHistoryPayload ClampHistory(inout FTAAIntermediaryResult IntermediaryResult,
 	#endif
 }
 
+#if TAA_TOON_INK
+// Reuse main TAA's visibility and reprojection, but never exposure, YCoCg or HDR weights.
+// Input and history store display-linear premultiplied RGB and coverage together.
+float4 ResolveToonInk(float2 ViewportUV, float4 Past, float Velocity, bool IgnoreHistory)
+{
+	float2 Texel = InputViewMin + ViewportUV * InputViewSize.xy + TemporalJitterPixels - 0.5;
+	int2 Base = int2(floor(Texel));
+	float4 A = InputSceneMetadata[clamp(Base, InputMinPixelCoord, InputMaxPixelCoord)];
+	float4 B = InputSceneMetadata[clamp(Base + int2(1, 0), InputMinPixelCoord, InputMaxPixelCoord)];
+	float4 C = InputSceneMetadata[clamp(Base + int2(0, 1), InputMinPixelCoord, InputMaxPixelCoord)];
+	float4 D = InputSceneMetadata[clamp(Base + int2(1, 1), InputMinPixelCoord, InputMaxPixelCoord)];
+
+	// Narrow the positive reconstruction kernel when upsampling stationary strokes.
+	// Widen it during motion and cuts, when fewer jitter phases are available.
+	float Moving = smoothstep(0.1, 2.0, Velocity);
+	float2 F = frac(Texel);
+	float2 Left = (1.0 - F) * (1.0 - F);
+	float2 Right = F * F;
+	float Sharpen = (IgnoreHistory || !bToonInkHistoryValid) ? 0.0 : saturate(2.0 * (UpscaleFactor - 1.0)) * (1.0 - Moving);
+	Left *= lerp(1.0, Left, Sharpen);
+	Right *= lerp(1.0, Right, Sharpen);
+	float2 W = Right / (Left + Right);
+	float4 Current = lerp(lerp(A, B, W.x), lerp(C, D, W.x), W.y);
+	if (IgnoreHistory || !bToonInkHistoryValid)
+	{
+		return Current;
+	}
+
+	// Velocity is measured in twice the output pixel displacement. Allow static
+	// lines to survive missed jitter phases, but bound moving ink to current support.
+	float4 Lo = min(min(A, B), min(C, D));
+	float4 Hi = max(max(A, B), max(C, D));
+	Past = lerp(Past, clamp(Past, Lo, Hi), Moving);
+	float2 Offset = min(F, 1.0 - F);
+	// Prefer phases that actually sampled near this output pixel. A uniform
+	// history weight would widen static ink by almost one input texel.
+	float Confidence = saturate(1.0 - 2.0 * dot(Offset, Offset));
+	float Fresh = lerp(0.005 + 0.07 * Confidence * Confidence, 0.055 + 0.19 * Confidence * Confidence, Moving);
+	return lerp(Past, Current, Fresh);
+}
+#endif
 
 //------------------------------------------------------- TAA MAIN FUNCTION
 
-FTAAHistoryPayload TemporalAASample(uint2 GroupId, uint2 GroupThreadId, uint GroupThreadIndex, float2 ViewportUV, float FrameExposureScale)
+FTAAHistoryPayload TemporalAASample(uint2 GroupId, uint2 GroupThreadId, uint GroupThreadIndex, float2 ViewportUV, float FrameExposureScale
+#if TAA_TOON_INK
+	, out float4 OutToonInk
+#endif
+)
 {
 	// SETUP
 	// -----
@@ -2141,7 +2210,12 @@ FTAAHistoryPayload TemporalAASample(uint2 GroupId, uint2 GroupThreadId, uint Gro
 		NeighborMin, NeighborMax);
 
 	// Sample history.
-	FTAAHistoryPayload History = SampleHistory(HistoryScreenPosition);
+	#if TAA_TOON_INK
+		float4 PreviousInk;
+		FTAAHistoryPayload History = SampleHistory(HistoryScreenPosition, PreviousInk);
+	#else
+		FTAAHistoryPayload History = SampleHistory(HistoryScreenPosition);
+	#endif
 
 	// Whether the feedback needs to be reset.
 	bool IgnoreHistory = OffScreen || bCameraCut;
@@ -2166,6 +2240,10 @@ FTAAHistoryPayload TemporalAASample(uint2 GroupId, uint2 GroupThreadId, uint Gro
 	}
 	#endif
 	
+	#if TAA_TOON_INK
+		OutToonInk = ResolveToonInk(ViewportUV, PreviousInk, Velocity, IgnoreHistory);
+	#endif
+
 	// Save off luma of history before the clamp.
 	float LumaMin     = GetSceneColorLuma4(NeighborMin.Color);
 	float LumaMax     = GetSceneColorLuma4(NeighborMax.Color);
@@ -2341,10 +2419,13 @@ void MainCS(
 	#endif
 
 	float FrameExposureScale = EyeAdaptationLookup();
-	FTAAHistoryPayload OutputPayload = TemporalAASample(GroupId, GroupThreadId, GroupThreadIndex, ViewportUV, FrameExposureScale);
-
 	float4 OutColor0 = 0;
 	float4 OutColor1 = 0;
+	FTAAHistoryPayload OutputPayload = TemporalAASample(GroupId, GroupThreadId, GroupThreadIndex, ViewportUV, FrameExposureScale
+	#if TAA_TOON_INK
+		, OutColor1
+	#endif
+	);
 
 	#if AA_HISTORY_PAYLOAD == HISTORY_PAYLOAD_RGB_COC
 	{
@@ -2377,7 +2458,7 @@ void MainCS(
 
 		OutComputeTex_0[PixelPos] = FinalOutput0;
 
-		#if HISTORY_RENDER_TARGETS == 2
+		#if HISTORY_RENDER_TARGETS == 2 || TAA_TOON_INK
 			OutComputeTex_1[PixelPos] = OutColor1;
 		#endif
 	}
