@@ -6,6 +6,11 @@
 Texture2D<float4> MirrorHits;
 Texture2D<float4> MirrorSource;
 RWTexture2D<float4> InkOutput;
+#if TOON_MERGE_MIRROR_INK
+uint TagMirrorInkForTAA;
+Texture2D<float4> PrimaryInk;
+RWTexture2D<float4> CombinedInk;
+#endif
 int2 InkMin;
 int2 InkSize;
 float InkStrength;
@@ -75,20 +80,28 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
     int2 P = InkMin + int2(Local);
     float4 C = MirrorHits.Load(int3(P, 0));
     float4 Source = MirrorSource.Load(int3(P, 0));
-    float3 Color = C.a == -3 ? C.rgb : Source.rgb;
+    bool HasFill = C.a > 0 || C.a == -3;
     float Mask = 0;
-    [branch] if (C.a > 0)
-    {
-        Mask = MirrorContours(P, C);
-        Color = C.rgb * (1 - InkStrength * Mask);
-    }
-    // Preserve unblended hits for contour detection and fade ink with
-    // its fill in one operation, including repaired hits (marker -3).
-    [branch] if (C.a > 0 || C.a == -3)
-    {
-        float Weight = MirrorReceiverWeight(P);
-        Color = InkPreview ? (Weight * Mask * InkExposure).xxx : CompositeMirrorReceiver(Source.rgb, Color, Weight);
-    }
-    else if (InkPreview && C.a != 0) Color = 0;
+    [branch] if (C.a > 0) Mask = MirrorContours(P, C);
+    float Weight = HasFill ? MirrorReceiverWeight(P) : 0;
+    float3 Color = Source.rgb;
+#if TOON_MERGE_MIRROR_INK
+    // The temporal resolve consumes display-linear premultiplied RGB and coverage.
+    // Add black only where its coverage exceeds primary ink. Never tint the fill twice.
+    float4 Primary = PrimaryInk.Load(int3(P, 0));
+    float MirrorCoverage = Weight * InkStrength * Mask;
+    float Coverage = max(Primary.a, MirrorCoverage);
+    // Only Gen4 TAA reads this sign bit. TSR and all persistent histories use positive coverage.
+    if (TagMirrorInkForTAA && MirrorCoverage > Primary.a) Coverage = -Coverage;
+    CombinedInk[P] = float4(Primary.rgb, Coverage);
+    if (HasFill) Color = CompositeMirrorReceiver(Source.rgb, C.rgb, Weight);
+#else
+    if (InkPreview == 2) // Inline combined coverage, in the same units as the primary mask.
+        Color = max(Source.rgb, (Weight * InkStrength * Mask * InkExposure).xxx);
+    else if (InkPreview == 1) // Standalone, unscaled mirror contours.
+        Color = C.a != 0 ? (Weight * Mask * InkExposure).xxx : Source.rgb;
+    else if (HasFill)
+        Color = CompositeMirrorReceiver(Source.rgb, C.rgb * (1 - InkStrength * Mask), Weight);
+#endif
     InkOutput[P] = float4(Color, Source.a);
 }

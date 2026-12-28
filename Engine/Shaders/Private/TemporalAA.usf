@@ -1997,9 +1997,20 @@ float4 ResolveToonInk(float2 ViewportUV, float4 Past, float Velocity, bool Ignor
 	float4 C = InputSceneMetadata[clamp(Base + int2(0, 1), InputMinPixelCoord, InputMaxPixelCoord)];
 	float4 D = InputSceneMetadata[clamp(Base + int2(1, 1), InputMinPixelCoord, InputMaxPixelCoord)];
 
+	// MirrorInk tags the dominant reflected contours in the sign of current coverage.
+	// Decode before any spatial interpolation or history write, including camera cuts.
+	bool HasReflection = any(float4(A.a, B.a, C.a, D.a) < 0.0);
+	A.a = abs(A.a);
+	B.a = abs(B.a);
+	C.a = abs(C.a);
+	D.a = abs(D.a);
+
 	// Narrow the positive reconstruction kernel when upsampling stationary strokes.
 	// Widen it during motion and cuts, when fewer jitter phases are available.
-	float Moving = smoothstep(0.1, 2.0, Velocity);
+	// Receiver motion cannot reproject a reflected building on a curved mirror.
+	// Increase current support smoothly over the first half-centimetre of translation.
+	float MirrorMotion = HasReflection ? saturate(2.0 * length(View.WorldCameraMovementSinceLastFrame)) : 0.0;
+	float Moving = max(smoothstep(0.1, 2.0, Velocity), MirrorMotion);
 	float2 F = frac(Texel);
 	float2 Left = (1.0 - F) * (1.0 - F);
 	float2 Right = F * F;
@@ -2031,7 +2042,7 @@ float4 ResolveToonInk(float2 ViewportUV, float4 Past, float Velocity, bool Ignor
 	// history weight would widen static ink by almost one input texel.
 	float Confidence = saturate(1.0 - 2.0 * dot(Offset, Offset));
 	float Fresh = lerp(0.005 + 0.07 * Confidence * Confidence, 0.055 + 0.19 * Confidence * Confidence, Moving);
-	return lerp(Past, Current, Fresh);
+	return lerp(Past, Current, lerp(Fresh, 0.75, MirrorMotion));
 }
 #endif
 

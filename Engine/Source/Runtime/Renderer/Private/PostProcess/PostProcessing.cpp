@@ -1050,10 +1050,10 @@ void AddPostProcessingPasses(
 				DeferredToonInputs.OutlineInk = &ToonOutlineInk;
 			}
 			FRDGTextureRef ToonRegionSelection = nullptr;
-			SceneColorSlice = AddDeferredToonVolumePass(GraphBuilder, View, Scene, DeferredToonInputs, ToonRegionSelection);
+			SceneColorSlice = AddDeferredToonVolumePass(GraphBuilder, View, Scene, DeferredToonInputs, ToonRegionSelection, ToonOutlineInk.bPreviewCoverage);
 			SceneColorSlice = AddToonCloudOutlinePass(GraphBuilder, View, SceneColorSlice, Inputs.SceneTextures);
 #if WITH_EDITOR
-			SceneColorSlice = AddToonBVHDebugPass(GraphBuilder, View, SceneColorSlice, Inputs.SceneTextures, VirtualShadowMapArray, ViewIndex, ToonRegionSelection);
+			SceneColorSlice = AddToonBVHDebugPass(GraphBuilder, View, SceneColorSlice, Inputs.SceneTextures, VirtualShadowMapArray, ViewIndex, ToonRegionSelection, ToonOutlineInk);
 #endif
 		}
 		SceneColor = FScreenPassTexture();
@@ -1067,7 +1067,9 @@ void AddPostProcessingPasses(
 			FDefaultTemporalUpscaler::FInputs UpscalerPassInputs;
 			UpscalerPassInputs.SceneColor = FScreenPassTexture(SceneColorSlice);
 			UpscalerPassInputs.ToonOutlineInk = ToonOutlineInk.Texture;
-			UpscalerPassInputs.ToonOutlineSettingsHash = ToonOutlineInk.SettingsHash;
+			UpscalerPassInputs.ToonOutlineSettingsHash = ToonOutlineInk.MirrorSettingsHash
+				? HashCombineFast(ToonOutlineInk.SettingsHash, ToonOutlineInk.MirrorSettingsHash)
+				: ToonOutlineInk.SettingsHash;
 			UpscalerPassInputs.SceneDepth = FScreenPassTexture(SceneDepth.Texture, View.ViewRect);
 			UpscalerPassInputs.SceneVelocity = FScreenPassTexture(Velocity.Texture, View.ViewRect);
 			if (PassSequence.IsEnabled(EPass::MotionBlur))

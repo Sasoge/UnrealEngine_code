@@ -3,6 +3,8 @@
 #if WITH_EDITOR
 #include "DeferredToonBVH.h"
 #include "PostProcess/DeferredToonRegions.h"
+#include "PostProcess/DeferredToonOutline.h"
+#include "PostProcess/PostProcessDeferredToonVolumes.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "DeferredToonVolumeSceneProxy.h"
 #include "DistanceFieldLightingShared.h"
@@ -58,7 +60,7 @@ static TAutoConsoleVariable<int32> SDFOutline(
     ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<float> SDFOutlineStrength(
     TEXT("r.Toon.SDF.OutlineStrength"), 0.75f,
-    TEXT("Opacity of the reflected contours before temporal upscaling (0-1)."),
+    TEXT("Coverage of reflected contours in the combined outline (0-1)."),
     ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> SDFFarBuildings(
     TEXT("r.Toon.SDF.FarBuildings"), 1,
@@ -311,16 +313,21 @@ class FMirrorInkCS : public FGlobalShader
 {
     DECLARE_GLOBAL_SHADER(FMirrorInkCS)
     SHADER_USE_PARAMETER_STRUCT(FMirrorInkCS, FGlobalShader)
+    class FMergeInk : SHADER_PERMUTATION_BOOL("TOON_MERGE_MIRROR_INK");
+    using FPermutationDomain = TShaderPermutationDomain<FMergeInk>;
     BEGIN_SHADER_PARAMETER_STRUCT(FParameters,)
         SHADER_PARAMETER_STRUCT_INCLUDE(FMirrorReceiverParameters, ReceiverLOD)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, MirrorHits)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, MirrorSource)
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2D, PrimaryInk)
+        SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, CombinedInk)
         SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, InkOutput)
         SHADER_PARAMETER(FIntPoint, InkMin)
         SHADER_PARAMETER(FIntPoint, InkSize)
         SHADER_PARAMETER(float, InkStrength)
         SHADER_PARAMETER(float, InkExposure)
         SHADER_PARAMETER(uint32, InkPreview)
+        SHADER_PARAMETER(uint32, TagMirrorInkForTAA)
     END_SHADER_PARAMETER_STRUCT()
     static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& P)
     {
@@ -604,7 +611,8 @@ bool IsToonGlobalSDFDebugRequested()
 
 static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder, const FViewInfo& View, FScreenPassTextureSlice Input,
     TRDGUniformBufferRef<FSceneTextureUniformParameters> Textures, bool bSDF, int32 Setting, int32 Request,
-    const FVirtualShadowMapArray* ShadowMaps = nullptr, int32 ViewIndex = 0, FRDGTextureRef RegionSelection = nullptr)
+    const FVirtualShadowMapArray* ShadowMaps = nullptr, int32 ViewIndex = 0, FRDGTextureRef RegionSelection = nullptr,
+    FDeferredToonOutlineInk* OutlineInk = nullptr)
 {
     using namespace ToonBVHDebug;
     auto& S = Storage;
@@ -644,6 +652,12 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
     const bool bRead = Request > 0 && Request != LastRequest;
     // The tier preview must show the receiver's class even on a nearby mirror.
     if (!bRead && RegionSelection && IsDeferredToonRegionDetailPreviewEnabled()) { return Input; }
+    const bool bCoveragePreview = OutlineInk && OutlineInk->bPreviewCoverage;
+    // Individual source views must not be overwritten with a shaded mirror.
+    if (!bRead && !bCoveragePreview && ShouldPresentDeferredToonDebugView(View)) { return Input; }
+    const int32 InkMode = FMath::Clamp(SDFOutline.GetValueOnRenderThread(), 0, 2);
+    const float InkStrength = FMath::Clamp(SDFOutlineStrength.GetValueOnRenderThread(), 0.f, 1.f);
+    if (!bRead && bCoveragePreview && (!InkMode || InkStrength <= 0)) { return Input; }
     const FIntRect Rect = Input.ViewRect;
     FRDGTextureRef Output =
         GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(Source->Desc.Extent, PF_FloatRGBA, FClearValueBinding::None,
@@ -759,8 +773,6 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
     const bool bStructureDebug = bUseStructure && (P->HitStructureMode == 3 || P->HitStructureMode == 5);
     P->HitHoleFill = bShadeHits && !ShowsVisibility(Setting) && !bStructureDebug && Permutation.Get<FTraceCS::FRetry>() == 2
         ? FMath::Clamp(SDFHoleFill.GetValueOnRenderThread(), 0, 2) : 0;
-    const int32 InkMode = FMath::Clamp(SDFOutline.GetValueOnRenderThread(), 0, 2);
-    const float InkStrength = FMath::Clamp(SDFOutlineStrength.GetValueOnRenderThread(), 0.f, 1.f);
     const bool bBeauty = bShadeHits && !ShowsVisibility(Setting) && !bStructureDebug && P->HitHoleFill != 2;
     if (bShadeHits)
     {
@@ -784,7 +796,9 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
     const bool bUseReceiverLOD = bComposite && RegionSelection != nullptr;
     P->ReceiverLOD.MirrorRegionSelection = bUseReceiverLOD ? RegionSelection : GSystemTextures.GetBlackDummy(GraphBuilder);
     P->ReceiverLOD.UseMirrorReceiverLOD = bUseReceiverLOD;
-    const bool bInk = bComposite && InkMode && (InkStrength > 0 || InkMode == 2);
+    const bool bMirrorPreview = InkMode == 2 && !bCoveragePreview;
+    const bool bInk = bComposite && InkMode && (InkStrength > 0 || bMirrorPreview);
+    if (bCoveragePreview && !bComposite && !bRead) { return Input; }
     P->HitInk = bInk ? 1u : 0u;
     TShaderMapRef<FTraceCS> Shader(View.ShaderMap, Permutation);
     FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("Toon%s Mode%d %dx%d", bSDF ? TEXT("SDF") : TEXT("BVH"), P->ProbeMode, Rect.Width(), Rect.Height()),
@@ -799,10 +813,26 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
         Ink->InkSize = Rect.Size();
         Ink->InkStrength = InkStrength;
         Ink->InkExposure = View.PreExposure;
-        Ink->InkPreview = InkMode == 2;
+        const bool bMerge = !bMirrorPreview && OutlineInk && OutlineInk->Texture.IsValid()
+            && OutlineInk->Texture.ViewRect == Rect;
+        // Without a separate ink target, debug 120 is already in pre-exposed scene color.
+        Ink->InkPreview = bMirrorPreview ? 1u : (bCoveragePreview && !bMerge ? 2u : 0u);
+        if (bMerge)
+        {
+            Ink->TagMirrorInkForTAA = View.AntiAliasingMethod == AAM_TemporalAA;
+            Ink->PrimaryInk = OutlineInk->Texture.Texture;
+            FRDGTextureRef Combined = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(
+                Ink->PrimaryInk->Desc.Extent, PF_FloatRGBA, FClearValueBinding::Transparent,
+                TexCreate_ShaderResource | TexCreate_UAV), TEXT("ToonSDF.CombinedInk"));
+            Ink->CombinedInk = GraphBuilder.CreateUAV(Combined);
+            OutlineInk->Texture = FScreenPassTexture(Combined, Rect);
+            OutlineInk->MirrorSettingsHash = HashCombineFast(GetTypeHash(InkStrength), GetTypeHash(Setting));
+        }
         Output = GraphBuilder.CreateTexture(Output->Desc, TEXT("ToonSDF.Inked"));
         Ink->InkOutput = GraphBuilder.CreateUAV(Output);
-        TShaderMapRef<FMirrorInkCS> InkShader(View.ShaderMap);
+        FMirrorInkCS::FPermutationDomain InkPermutation;
+        InkPermutation.Set<FMirrorInkCS::FMergeInk>(bMerge);
+        TShaderMapRef<FMirrorInkCS> InkShader(View.ShaderMap, InkPermutation);
         FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("ToonSDF.MirrorInk"), InkShader, Ink,
             FComputeShaderUtils::GetGroupCount(Rect.Size(), FIntPoint(8, 8)));
     }
@@ -831,7 +861,7 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
 
 FScreenPassTextureSlice AddToonBVHDebugPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, FScreenPassTextureSlice Input,
     TRDGUniformBufferRef<FSceneTextureUniformParameters> Textures, const FVirtualShadowMapArray* ShadowMaps, int32 ViewIndex,
-    FRDGTextureRef RegionSelection)
+    FRDGTextureRef RegionSelection, FDeferredToonOutlineInk& OutlineInk)
 {
     using namespace ToonBVHDebug;
     const int32 BVH = ToonBVHDebug::Mode.GetValueOnRenderThread();
@@ -860,6 +890,6 @@ FScreenPassTextureSlice AddToonBVHDebugPass(FRDGBuilder& GraphBuilder, const FVi
         }
     }
     return DispatchToonMirrorProbe(GraphBuilder, View, Input, Textures, SDF > 0, SDF > 0 ? SDF : BVH,
-        SDF > 0 ? SDFRequest : BVHRequest, ShadowMaps, ViewIndex, RegionSelection);
+        SDF > 0 ? SDFRequest : BVHRequest, ShadowMaps, ViewIndex, RegionSelection, &OutlineInk);
 }
 #endif

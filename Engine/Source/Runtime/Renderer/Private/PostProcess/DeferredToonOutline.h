@@ -23,6 +23,8 @@ struct FDeferredToonOutlineInk
 {
     FScreenPassTexture Texture;
     uint32 SettingsHash = 0;
+    // Mirror settings invalidate temporal ink only, not the primary bar/row history.
+    uint32 MirrorSettingsHash = 0;
     bool bPreviewCoverage = false;
     FRDGTextureRef BarGuide = nullptr;
     FRDGBufferRef RowSamples = nullptr;

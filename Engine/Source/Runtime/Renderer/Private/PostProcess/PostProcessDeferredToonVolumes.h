@@ -32,4 +32,5 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
 	const FViewInfo& View,
 	FScene* Scene,
 	const FDeferredToonVolumePassInputs& Inputs,
-	FRDGTextureRef& OutRegionSelection);
+	FRDGTextureRef& OutRegionSelection,
+	bool& bOutPreviewCoverage);

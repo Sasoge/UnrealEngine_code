@@ -315,7 +315,6 @@ FScreenPassTextureSlice AddDeferredToonOutlinePasses(
     {
         OutInk->Texture = FScreenPassTexture(Output);
         OutInk->SettingsHash = HashCombineFast(SettingsHash, GetTypeHash(TemporalWeight));
-        OutInk->bPreviewCoverage = DebugView == 54u;
         return SceneColor;
     }
     return FScreenPassTextureSlice::CreateFromScreenPassTexture(GraphBuilder, FScreenPassTexture(Output));
