@@ -1,4 +1,5 @@
 """Check the dedicated street mirror fixture from verify_mirror_ink_editor.py."""
+import json
 from pathlib import Path
 import sys
 import numpy as np
@@ -31,4 +32,27 @@ stable = coverage("rest")
 assert stable.mean() > 4 and first.mean() > .60 * stable.mean(), "mirror ink lost during orbit"
 support = np.asarray(Image.fromarray(stable).filter(ImageFilter.MaxFilter(9))) > 6
 assert ((first > 25) & ~support).mean() < .001, "mirror ink outside current contours"
+
+
+def dump_records(path):
+    # DumpGPU concatenates JSON objects without a surrounding array.
+    data = path.read_text(encoding="utf-8-sig").strip()
+    while data:
+        obj, end = json.JSONDecoder().raw_decode(data)
+        yield obj
+        data = data[end:].lstrip()
+
+
+if (folder / "rdg").exists():
+    for view, target in (("0", "Toon.BarInk"), ("120", "DeferredToon.InkInput")):
+        base, = (folder / "rdg" / view).glob("*/Base")
+        resources = {r["Name"]: r for r in dump_records(base / "ResourceDescs.json")}
+        mirror, = (p for p in dump_records(base / "Passes.json") if p["EventName"] == "ToonSDF.MirrorInk")
+        assert "ToonSDF.CombinedInk" not in resources, ("unexpected temporary ink", view)
+        desc = resources[target]
+        assert desc["Format"] == "PF_FloatRGBA" and "UAV" in desc["Flags"], (view, desc)
+        mip = desc["UniqueResourceName"] + ".mip0"
+        assert mip in mirror["OutputResources"] and mip not in mirror["InputResources"], (view, mirror)
+        print("In-place mirror ink", view, target, desc["ByteSize"], "bytes")
+
 print("PASS: combined mirror coverage, fallback, isolation, motion and history reset")

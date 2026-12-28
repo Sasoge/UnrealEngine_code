@@ -1667,7 +1667,7 @@ Map=/Game/CartoonStreet/Levels/Level_Day_Kogecha
 
 1. [追踪输出](../Engine/Shaders/Private/DeferredToonBVH.usf) 的中间纹理用 RGB 携带预曝光颜色，Alpha 正值记录从接收面到精确命中点的路径长度（米）。0 表示接收面外，−1 表示开放射线，−2 表示不确定，−3 表示已修补，−4 表示没有前方遮挡证据的局部未命中。仅在开启镜内描边时切换此约定。
 2. [ToonSDF.MirrorInk](../Engine/Shaders/Private/DeferredToonMirrorInk.usf) 等待本视图追踪完成后跨线程组读取四个方向。只有正值命中可以落笔。前后景的相对深度差在 5.5%～16% 间增强，检查前景连续性和背景延续，遇到局部未命中还需找到开放射线才描天空边界。深度接近时按相对 RGB 差与两侧颜色稳定性提取色块边界，暗侧权重 0.78、亮侧 0.14。取最强一笔，避免重叠加黑。保留补洞色，其余未命中沿用输入，恢复原场景 Alpha。
-3. [Renderer 调度](../Engine/Source/Runtime/Renderer/Private/PostProcess/DeferredToonBVHDebug.cpp) 通过 `r.Toon.SDF.Outline` 切换 0 关闭、1 开启（默认）、2 在镜面内看描边遮罩。`r.Toon.SDF.OutlineStrength` 默认 0.75，范围 0～1。正常模式强度为 0 时跳过该 Pass。阴影可见性、结构诊断、补洞诊断、远楼权重及原始读回绕开描边。原版描边使用一张额外的临时 PF_FloatRGBA 纹理，每像素 8 字节。合并墨线后的资源开销见 5.21。全视图调度，非有效命中跳过邻域检测。没有新射线或跨帧缓存。
+3. [Renderer 调度](../Engine/Source/Runtime/Renderer/Private/PostProcess/DeferredToonBVHDebug.cpp) 通过 `r.Toon.SDF.Outline` 切换 0 关闭、1 开启（默认）、2 在镜面内看描边遮罩。`r.Toon.SDF.OutlineStrength` 默认 0.75，范围 0～1。正常模式强度为 0 时跳过该 Pass。阴影可见性、结构诊断、补洞诊断、远楼权重及原始读回绕开描边。原版描边使用一张额外的临时 PF_FloatRGBA 纹理，每像素 8 字节。墨线合并和原地更新见 5.21、5.22。全视图调度，非有效命中跳过邻域检测。没有新射线或跨帧缓存。
 
 **合并墨线前的验证与成本**　Win64 Development 编译通过，在 Level_Day_Kogecha 离屏检查近看、侧看、拉远和遮罩。RTX 4060 Laptop，D3D12 SM6，TSR 输入 1585 × 831、输出 2564 × 1344、历史 100%。保持 `r.Toon.SDF 31`、Structure 4、HoleFill 1、FarBuildings 1。交替开关描边，每个机位每种状态取 400 帧，共 3,200 帧。表中单位为 ms，镜面合计按帧相加 Mode31、MeshShadowTiles 和 MirrorInk 后再统计，不计共享距离场更新、初次建场及 CPU 上传。
 
@@ -1708,7 +1708,7 @@ Map=/Game/CartoonStreet/Levels/Level_Day_Kogecha
 - **120 合并描边遮罩**沿用当前盒体已经解析的调试视图，包含临时面板预览。控制台等效入口为 `r.Toon.DeferredVolumes.DebugView 120`。无 AA 或 `r.Toon.Outline.TAAInk 0` 时按场景预曝光单位直接合并灰度。121、122 等单项图不混入镜内线条。130 仍看原有环境反射分档。
 - **单独检查镜面**先回到正常画面，再用 `r.Toon.SDF.Outline 2` 看未乘强度的镜内原始遮罩，恢复时用 1。120 优先显示实际合并覆盖率。模式 0 或强度 0 时，120 只保留主线。镜面开关、着色模式和强度参与时域墨线历史校验，栏杆引导图仍用原有设置散列。
 - **镜头移动。** 凸面镜的表面速度与倒影速度不同。只在桌面 TAA 的当前帧输入上，用覆盖率的负号标记镜内线占优的像素。[ResolveToonInk](../Engine/Shaders/Private/TemporalAA.usf) 先对 2×2 各样本取绝对值，再插值或写历史。包含标记的邻域随每帧相机平移 0～0.5 cm 提高当前帧权重，最高为 0.75。静止、纯旋转和普通主线沿用原规则。TSR 输入和两类历史均保留非负覆盖率。这里没有重建二次命中的运动矢量，细栏杆漏追或动态物体仍可能闪动。
-- **资源。** 与 5.19 相比，合并时额外写一张临时 RGBA16F 纹理，1585 × 831 有效像素约 10.05 MiB，实际分配取决于主墨线纹理尺寸。无新增全屏调度、射线或持久历史纹理。
+- **资源。** 初版合并额外写一张临时 RGBA16F 纹理，1585 × 831 有效像素约 10.05 MiB。当前在支持的设备上直接更新主墨线，具体条件和实测见 5.22。两条路径均无新增全屏调度、射线或持久历史纹理。
 
 **画面复测。** 在 `Level_Day_Kogecha` 的道路镜前，距离 125 cm，偏航 −29°、俯仰 9°、水平视场角 84°。取输出左上角 (1040, 450) 起的 410 × 440 区域，避开镜框及镜面自身标记。静止时 120 灰度超过 25/255 的像素数，TAAU 从 0 变为 20,496，TSR 从 0 变为 20,063。镜内关闭或强度归零后均为 0。两种模式、原生 TAA、提前上墨和无 AA 下都保持灰度。121、122、130 在该取样区没有混入倒影。按 5.20 的机位复核 16、20、26 m，开关镜内线条的平均绝对灰度差依次为 14.87、6.87、0.14（0～255），26 m 无差值超过 25 的像素。
 
@@ -1722,6 +1722,27 @@ Map=/Game/CartoonStreet/Levels/Level_Day_Kogecha
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 1.25 m | 0.0297 → 0.0451 | 0.787 → 0.808 | 0.519 → 0.548 | 0.118 → 0.120 | 11.660 → 12.152 |
 | 9.60 m | 0.0236 → 0.0461 | 0.334 → 0.356 | 0.523 → 0.543 | 0.124 → 0.125 | 11.173 → 11.454 |
+
+### 5.22 原地合并镜内墨线（2026-12-28）
+
+**改动。** 5.21 的第一版用只读的主墨线和一张全尺寸的 `ToonSDF.CombinedInk` 分开读写，镜外也要复制。现在 [Renderer](../Engine/Source/Runtime/Renderer/Private/PostProcess/DeferredToonBVHDebug.cpp) 在桌面编辑器镜面着色路径检查 PF_FloatRGBA 的 UAV、TypedUAVLoad、TypedUAVStore 支持。只给需要原地合并的独立墨线加 UAV 权限，保留分离读写作为不支持时的回退。无独立墨线和单独预览沿用 5.21 的行为。
+
+1. [主描边](../Engine/Source/Runtime/Renderer/Private/PostProcess/DeferredToonOutline.cpp) 单独配置 `DeferredToon.InkInput`，不改边缘检测和历史遮罩。正常画面经过[结构概括](../Engine/Source/Runtime/Renderer/Private/PostProcess/DeferredToonCoverage.cpp)时，`Toon.BarInk` 沿用输入墨线的单采样描述。通用的 `CreateFromInput` 会调用 `Reset()` 清掉 UAV 标志，只修改第一处会导致 120 成功复用而正常画面仍分配临时图。
+2. [MirrorInk](../Engine/Shaders/Private/DeferredToonMirrorInk.usf) 的邻域检测只读 `MirrorHits`。原地排列仅绑定一个读写墨线 UAV。每线程只访问自己的像素，镜内覆盖率大于 0 才读，强于主线才写。保留主线预乘 RGB 及 TAA 的符号约定。场景色输出 `ToonSDF.Inked` 仍需写完整视口。
+3. **GPU 资源核对。** 相同机位独立起机采集 DumpGPU 资源描述。正常画面改为写回 `Toon.BarInk`，120 写回 `DeferredToon.InkInput`。两者均没有 `ToonSDF.CombinedInk`，也没有把同一纹理同时绑定为 SRV 和 UAV。有效区域 1585 × 831，实测分配尺寸 1588 × 832，少一个 10,569,728 字节（10.08 MiB）的逻辑资源。切换过 100% 分辨率的回归进程中，主墨线分配尺寸仍为 2564 × 1344。分配尺寸可能超过当前视口，RDG 也可复用内存，不能从单张纹理大小推算整帧显存峰值变化。
+
+**性能。** 以 `bd0ea82` 为基线重新采集，沿用 5.21 的显卡、D3D12 SM6、TAAU 61.8%、2564 × 1344 输出、SDF 31 和镜面强度 0.75。每版每个距离两段，各从第 53 帧起取 100 帧，共 800 帧。表中单位为 ms，左侧为分离读写，右侧为原地更新。镜面合计包含 Mode31、MeshShadowTiles 和 MirrorInk，逐帧相加后统计。资源抓取与计时分开执行。
+
+| 镜面距离 | MirrorInk 中位数 | MirrorInk P95 | 镜面合计中位数 | 镜面合计 P95 | 整帧中位数 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1.25 m | 0.0451 → 0.0308 | 0.0504 → 0.0328 | 0.8008 → 0.7845 | 1.1308 → 1.2529 | 11.739 → 11.771 |
+| 9.60 m | 0.0451 → 0.0246 | 0.0512 → 0.0256 | 0.3564 → 0.3338 | 0.5247 → 0.5419 | 11.165 → 11.060 |
+
+MirrorInk 中位数分别减少约 32% 和 45%。为核对主墨线允许 UAV 后的代价，把清除墨线、Outline Composite、Bar Coverage 和 MirrorInk 四项逐帧相加，中位数分别从 0.6748 降到 0.6595、从 0.7071 降到 0.6861。镜面合计 P95 两处都上升，整帧中位数变化方向不一致，不能据此判断整帧稳定提速。
+
+**回归。** Win64 Development 编译通过。23 对同机位截图覆盖 TAAU、原生 TAA、TSR、提前上墨和无 AA。全图 RGB 平均绝对差最高 0.00117（0～255）。镜内沿用 5.21 的取样区域，单张差值超过 8 的像素最多 6 个。另对照绕镜、停镜、关闭、单项预览及 16、20、26 m 淡出共 20 对截图，停镜首张、约第 8 帧及稳定帧的镜内取样区逐像素一致，镜外右下角地砖在停镜初期有差异。启动日志仍有 5.21 记录的既有提示。
+
+在支持上述读写的机器上，给 [PIE 采集](../Tests/DeferredToon/verify_mirror_ink_editor.py) 所在的独立编辑器进程加 `-mirrorinkrdg`，再用 [检查脚本](../Tests/DeferredToon/check_mirror_ink.py) 读取输出目录。脚本在画面测试后采集正常画面和 120 的本地 RDG 描述，检查写回对象、资源绑定和临时图是否消失。本机 RTX 4060 Laptop 的画面与资源检查均通过，未实测不支持 TypedUAVLoad 的显卡。
 
 ## 6. 描边、TAA、TSR 和跨帧数据
 

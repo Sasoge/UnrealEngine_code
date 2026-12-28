@@ -1,4 +1,5 @@
 #include "PostProcess/DeferredToonOutline.h"
+#include "PostProcess/DeferredToonBVHDebug.h"
 #include "PostProcess/DeferredToonCoverage.h"
 #include "PostProcess/PostProcessTonemap.h"
 
@@ -248,7 +249,14 @@ FScreenPassTextureSlice AddDeferredToonOutlinePasses(
     AddClearRenderTargetPass(GraphBuilder, Output.Texture, FLinearColor::Black);
     if (bExportInk)
     {
-        Output = FScreenPassRenderTarget(GraphBuilder.CreateTexture(Mask->Desc, TEXT("DeferredToon.InkInput")),
+        FRDGTextureDesc InkDesc = Mask->Desc;
+#if WITH_EDITOR
+        if (ShouldAllowToonMirrorInkUAV(View, OutInk->bPreviewCoverage))
+        {
+            InkDesc.Flags |= TexCreate_UAV;
+        }
+#endif
+        Output = FScreenPassRenderTarget(GraphBuilder.CreateTexture(InkDesc, TEXT("DeferredToon.InkInput")),
             Input.ViewRect, ERenderTargetLoadAction::ELoad);
         AddClearRenderTargetPass(GraphBuilder, Output.Texture, FLinearColor::Transparent);
     }

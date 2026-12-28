@@ -6,6 +6,7 @@ class FSceneTextureUniformParameters;
 class FVirtualShadowMapArray;
 struct FDeferredToonOutlineInk;
 bool IsToonGlobalSDFDebugRequested();
+bool ShouldAllowToonMirrorInkUAV(const FViewInfo& View, bool bCoveragePreview);
 void InvalidateToonMeshShadowTiles(const FSceneInterface* Scene);
 bool IsToonSDFObjectGridRequested(const FSceneInterface* Scene);
 FScreenPassTextureSlice AddToonBVHDebugPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, FScreenPassTextureSlice Input,

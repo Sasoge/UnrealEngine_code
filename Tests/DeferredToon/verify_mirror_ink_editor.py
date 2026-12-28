@@ -1,5 +1,6 @@
 """Run via -ExecutePythonScript in a dedicated Level_Day_Kogecha editor process.
 Uses only PIE actors. Check the printed folder with check_mirror_ink.py.
+Add -mirrorinkrdg on a typed RGBA16F UAV target to verify in-place bindings.
 """
 from pathlib import Path
 import time
@@ -78,6 +79,19 @@ def capture():
     cmd("r.Toon.SDF.OutlineStrength 0.75")
     cmd("r.Toon.DeferredVolumes.DebugView 121")
     yield from shot("depth")
+    if "-mirrorinkrdg" in ue.SystemLibrary.get_command_line().lower():
+        # Record only local RDG descriptors after the time-sensitive motion checks.
+        (out / "rdg").mkdir()
+        for command in ("r.DumpGPU.Upload 0", "r.DumpGPU.Explore 0", "r.DumpGPU.Buffer 0",
+                        "r.DumpGPU.Texture 1", "r.DumpGPU.PassParameters 0", "r.DumpGPU.Root *ToonSDF.MirrorInk*"):
+            cmd(command)
+        for debug in (0, 120):
+            cmd(f"r.Toon.DeferredVolumes.DebugView {debug}")
+            yield from range(30)
+            directory = (out / "rdg" / str(debug)).as_posix()
+            cmd(f'r.DumpGPU.Directory "{directory}"')
+            cmd("DumpGPU")
+            yield from range(40)
     cmd("r.Toon.DeferredVolumes.DebugView 0")
     cmd("r.Toon.SDF 0")
     cmd("Toon.Test.ViewportSize 0 0")

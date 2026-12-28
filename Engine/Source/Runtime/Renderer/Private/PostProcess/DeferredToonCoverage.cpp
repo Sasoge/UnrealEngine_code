@@ -662,7 +662,10 @@ FScreenPassTextureSlice AddToonCoveragePass(FRDGBuilder& GraphBuilder, const FVi
     PS->RenderTargets[0] = Output.GetRenderTargetBinding();
     if (bInk)
     {
-        const auto InkOutput = FScreenPassRenderTarget::CreateFromInput(GraphBuilder, Ink->Texture, ERenderTargetLoadAction::ENoAction, TEXT("Toon.BarInk"));
+        // This is the same single-sample ink target layout. CreateFromInput resets
+        // the UAV flag needed by the subsequent in-place mirror contour merge.
+        const FScreenPassRenderTarget InkOutput(GraphBuilder.CreateTexture(Ink->Texture.Texture->Desc, TEXT("Toon.BarInk")),
+            Ink->Texture.ViewRect, ERenderTargetLoadAction::ENoAction);
         PS->RenderTargets[1] = InkOutput.GetRenderTargetBinding();
         Ink->Texture = FScreenPassTexture(InkOutput);
     }

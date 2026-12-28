@@ -314,7 +314,8 @@ class FMirrorInkCS : public FGlobalShader
     DECLARE_GLOBAL_SHADER(FMirrorInkCS)
     SHADER_USE_PARAMETER_STRUCT(FMirrorInkCS, FGlobalShader)
     class FMergeInk : SHADER_PERMUTATION_BOOL("TOON_MERGE_MIRROR_INK");
-    using FPermutationDomain = TShaderPermutationDomain<FMergeInk>;
+    class FInPlace : SHADER_PERMUTATION_BOOL("TOON_MIRROR_INK_IN_PLACE");
+    using FPermutationDomain = TShaderPermutationDomain<FMergeInk, FInPlace>;
     BEGIN_SHADER_PARAMETER_STRUCT(FParameters,)
         SHADER_PARAMETER_STRUCT_INCLUDE(FMirrorReceiverParameters, ReceiverLOD)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, MirrorHits)
@@ -331,7 +332,17 @@ class FMirrorInkCS : public FGlobalShader
     END_SHADER_PARAMETER_STRUCT()
     static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& P)
     {
-        return ShouldCompileDistanceFieldShaders(P.Platform) && IsFeatureLevelSupported(P.Platform, ERHIFeatureLevel::SM5);
+        const FPermutationDomain Permutation(P.PermutationId);
+        return ShouldCompileDistanceFieldShaders(P.Platform) && IsFeatureLevelSupported(P.Platform, ERHIFeatureLevel::SM5)
+            && (!Permutation.Get<FInPlace>() || (Permutation.Get<FMergeInk>() && IsPCPlatform(P.Platform)));
+    }
+    static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& P, FShaderCompilerEnvironment& Env)
+    {
+        FGlobalShader::ModifyCompilationEnvironment(P, Env);
+        if (FPermutationDomain(P.PermutationId).Get<FInPlace>())
+        {
+            Env.CompilerFlags.Add(CFLAG_AllowTypedUAVLoads);
+        }
     }
 };
 IMPLEMENT_GLOBAL_SHADER(FMirrorInkCS, "/Engine/Private/DeferredToonMirrorInk.usf", "MainCS", SF_Compute);
@@ -609,6 +620,17 @@ bool IsToonGlobalSDFDebugRequested()
     return ToonBVHDebug::SDFMode.GetValueOnAnyThread() != 0;
 }
 
+bool ShouldAllowToonMirrorInkUAV(const FViewInfo& View, bool bCoveragePreview)
+{
+    using namespace ToonBVHDebug;
+    const int32 SDF = SDFMode.GetValueOnRenderThread();
+    const int32 Outline = FMath::Clamp(SDFOutline.GetValueOnRenderThread(), 0, 2);
+    return ShadesHits(SDF) && !ShowsVisibility(SDF) && (Outline == 1 || (Outline == 2 && bCoveragePreview))
+        && SDFOutlineStrength.GetValueOnRenderThread() > 0 && !View.bIsSceneCapture && !View.bIsReflectionCapture
+        && View.IsPerspectiveProjection() && IsPCPlatform(View.GetShaderPlatform())
+        && UE::PixelFormat::HasCapabilities(PF_FloatRGBA, EPixelFormatCapabilities::AllUAVFlags);
+}
+
 static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder, const FViewInfo& View, FScreenPassTextureSlice Input,
     TRDGUniformBufferRef<FSceneTextureUniformParameters> Textures, bool bSDF, int32 Setting, int32 Request,
     const FVirtualShadowMapArray* ShadowMaps = nullptr, int32 ViewIndex = 0, FRDGTextureRef RegionSelection = nullptr,
@@ -817,21 +839,30 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
             && OutlineInk->Texture.ViewRect == Rect;
         // Without a separate ink target, debug 120 is already in pre-exposed scene color.
         Ink->InkPreview = bMirrorPreview ? 1u : (bCoveragePreview && !bMerge ? 2u : 0u);
+        bool bInPlace = false;
         if (bMerge)
         {
             Ink->TagMirrorInkForTAA = View.AntiAliasingMethod == AAM_TemporalAA;
-            Ink->PrimaryInk = OutlineInk->Texture.Texture;
-            FRDGTextureRef Combined = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(
-                Ink->PrimaryInk->Desc.Extent, PF_FloatRGBA, FClearValueBinding::Transparent,
-                TexCreate_ShaderResource | TexCreate_UAV), TEXT("ToonSDF.CombinedInk"));
-            Ink->CombinedInk = GraphBuilder.CreateUAV(Combined);
-            OutlineInk->Texture = FScreenPassTexture(Combined, Rect);
+            FRDGTextureRef Target = OutlineInk->Texture.Texture;
+            // The producer opts in after checking typed UAV support. Bind a single read/write
+            // UAV here, never simultaneous SRV and UAV views of the same subresource.
+            bInPlace = EnumHasAnyFlags(Target->Desc.Flags, TexCreate_UAV) && Target->Desc.Format == PF_FloatRGBA
+                && UE::PixelFormat::HasCapabilities(PF_FloatRGBA, EPixelFormatCapabilities::AllUAVFlags);
+            if (!bInPlace)
+            {
+                Ink->PrimaryInk = Target;
+                Target = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(Target->Desc.Extent, PF_FloatRGBA,
+                    FClearValueBinding::Transparent, TexCreate_ShaderResource | TexCreate_UAV), TEXT("ToonSDF.CombinedInk"));
+                OutlineInk->Texture = FScreenPassTexture(Target, Rect);
+            }
+            Ink->CombinedInk = GraphBuilder.CreateUAV(Target);
             OutlineInk->MirrorSettingsHash = HashCombineFast(GetTypeHash(InkStrength), GetTypeHash(Setting));
         }
         Output = GraphBuilder.CreateTexture(Output->Desc, TEXT("ToonSDF.Inked"));
         Ink->InkOutput = GraphBuilder.CreateUAV(Output);
         FMirrorInkCS::FPermutationDomain InkPermutation;
         InkPermutation.Set<FMirrorInkCS::FMergeInk>(bMerge);
+        InkPermutation.Set<FMirrorInkCS::FInPlace>(bInPlace);
         TShaderMapRef<FMirrorInkCS> InkShader(View.ShaderMap, InkPermutation);
         FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("ToonSDF.MirrorInk"), InkShader, Ink,
             FComputeShaderUtils::GetGroupCount(Rect.Size(), FIntPoint(8, 8)));

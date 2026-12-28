@@ -8,7 +8,9 @@ Texture2D<float4> MirrorSource;
 RWTexture2D<float4> InkOutput;
 #if TOON_MERGE_MIRROR_INK
 uint TagMirrorInkForTAA;
+#if !TOON_MIRROR_INK_IN_PLACE
 Texture2D<float4> PrimaryInk;
+#endif
 RWTexture2D<float4> CombinedInk;
 #endif
 int2 InkMin;
@@ -88,12 +90,20 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
 #if TOON_MERGE_MIRROR_INK
     // The temporal resolve consumes display-linear premultiplied RGB and coverage.
     // Add black only where its coverage exceeds primary ink. Never tint the fill twice.
-    float4 Primary = PrimaryInk.Load(int3(P, 0));
     float MirrorCoverage = Weight * InkStrength * Mask;
-    float Coverage = max(Primary.a, MirrorCoverage);
     // Only Gen4 TAA reads this sign bit. TSR and all persistent histories use positive coverage.
-    if (TagMirrorInkForTAA && MirrorCoverage > Primary.a) Coverage = -Coverage;
-    CombinedInk[P] = float4(Primary.rgb, Coverage);
+    float TaggedCoverage = TagMirrorInkForTAA ? -MirrorCoverage : MirrorCoverage;
+#if TOON_MIRROR_INK_IN_PLACE
+    // Neighbourhood reads are confined to MirrorHits. Each thread owns exactly one ink texel.
+    [branch] if (MirrorCoverage > 0)
+    {
+        float4 Primary = CombinedInk[P];
+        if (MirrorCoverage > Primary.a) CombinedInk[P] = float4(Primary.rgb, TaggedCoverage);
+    }
+#else
+    float4 Primary = PrimaryInk.Load(int3(P, 0));
+    CombinedInk[P] = float4(Primary.rgb, MirrorCoverage > Primary.a ? TaggedCoverage : Primary.a);
+#endif
     if (HasFill) Color = CompositeMirrorReceiver(Source.rgb, C.rgb, Weight);
 #else
     if (InkPreview == 2) // Inline combined coverage, in the same units as the primary mask.
