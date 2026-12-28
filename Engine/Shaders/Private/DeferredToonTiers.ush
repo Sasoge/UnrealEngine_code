@@ -1,3 +1,5 @@
+#pragma once
+
 // The integer part of the RG32F selection key is still the style ID.
 // Eighths 0..3 retain the four endpoint tiers. 4 is the old AO-only policy.
 // Open intervals (4,5), (5,6), (6,7) skip coincident distance boundaries.

@@ -202,6 +202,12 @@ public:
 };
 static TGlobalResource<FSurface> Surface;
 
+// Primary-view receiver tier, shared by the trace and final ink resolve.
+BEGIN_SHADER_PARAMETER_STRUCT(FMirrorReceiverParameters,)
+    SHADER_PARAMETER_RDG_TEXTURE(Texture2D, MirrorRegionSelection)
+    SHADER_PARAMETER(uint32, UseMirrorReceiverLOD)
+END_SHADER_PARAMETER_STRUCT()
+
 class FTraceCS : public FGlobalShader
 {
     DECLARE_GLOBAL_SHADER(FTraceCS)
@@ -227,6 +233,7 @@ class FTraceCS : public FGlobalShader
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint4>, SurfaceColors)
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<FToonHitBox>, HitBoxes)
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<FToonHitStyle>, HitStyles)
+        SHADER_PARAMETER_STRUCT_INCLUDE(FMirrorReceiverParameters, ReceiverLOD)
         SHADER_PARAMETER_STRUCT_INCLUDE(FToonVSMReceiverParameters, MirrorRows)
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float2>, HitSections)
         SHADER_PARAMETER(FVector2f, HitStructureWidths)
@@ -305,6 +312,7 @@ class FMirrorInkCS : public FGlobalShader
     DECLARE_GLOBAL_SHADER(FMirrorInkCS)
     SHADER_USE_PARAMETER_STRUCT(FMirrorInkCS, FGlobalShader)
     BEGIN_SHADER_PARAMETER_STRUCT(FParameters,)
+        SHADER_PARAMETER_STRUCT_INCLUDE(FMirrorReceiverParameters, ReceiverLOD)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, MirrorHits)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, MirrorSource)
         SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, InkOutput)
@@ -596,7 +604,7 @@ bool IsToonGlobalSDFDebugRequested()
 
 static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder, const FViewInfo& View, FScreenPassTextureSlice Input,
     TRDGUniformBufferRef<FSceneTextureUniformParameters> Textures, bool bSDF, int32 Setting, int32 Request,
-    const FVirtualShadowMapArray* ShadowMaps = nullptr, int32 ViewIndex = 0)
+    const FVirtualShadowMapArray* ShadowMaps = nullptr, int32 ViewIndex = 0, FRDGTextureRef RegionSelection = nullptr)
 {
     using namespace ToonBVHDebug;
     auto& S = Storage;
@@ -634,6 +642,8 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
     if (bReadColor) { Request = ColorRequest; }
     int32& LastRequest = bReadColor ? LastColorDump : (bSDF ? LastSDFDump : S.LastDump);
     const bool bRead = Request > 0 && Request != LastRequest;
+    // The tier preview must show the receiver's class even on a nearby mirror.
+    if (!bRead && RegionSelection && IsDeferredToonRegionDetailPreviewEnabled()) { return Input; }
     const FIntRect Rect = Input.ViewRect;
     FRDGTextureRef Output =
         GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(Source->Desc.Extent, PF_FloatRGBA, FClearValueBinding::None,
@@ -770,7 +780,11 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
             : CreateStructuredBuffer(GraphBuilder, TEXT("ToonSDF.HitWindows"), Grid));
     }
     // Never change the alpha/status contract of diagnostic modes or readbacks.
-    const bool bInk = bBeauty && !bRead && P->HitFarMode != 2 && InkMode && (InkStrength > 0 || InkMode == 2);
+    const bool bComposite = bBeauty && !bRead && P->HitFarMode != 2;
+    const bool bUseReceiverLOD = bComposite && RegionSelection != nullptr;
+    P->ReceiverLOD.MirrorRegionSelection = bUseReceiverLOD ? RegionSelection : GSystemTextures.GetBlackDummy(GraphBuilder);
+    P->ReceiverLOD.UseMirrorReceiverLOD = bUseReceiverLOD;
+    const bool bInk = bComposite && InkMode && (InkStrength > 0 || InkMode == 2);
     P->HitInk = bInk ? 1u : 0u;
     TShaderMapRef<FTraceCS> Shader(View.ShaderMap, Permutation);
     FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("Toon%s Mode%d %dx%d", bSDF ? TEXT("SDF") : TEXT("BVH"), P->ProbeMode, Rect.Width(), Rect.Height()),
@@ -778,6 +792,7 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
     if (bInk)
     {
         auto* Ink = GraphBuilder.AllocParameters<FMirrorInkCS::FParameters>();
+        Ink->ReceiverLOD = P->ReceiverLOD;
         Ink->MirrorHits = Output;
         Ink->MirrorSource = Source;
         Ink->InkMin = Rect.Min;
@@ -815,7 +830,8 @@ static FScreenPassTextureSlice DispatchToonMirrorProbe(FRDGBuilder& GraphBuilder
 }
 
 FScreenPassTextureSlice AddToonBVHDebugPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, FScreenPassTextureSlice Input,
-    TRDGUniformBufferRef<FSceneTextureUniformParameters> Textures, const FVirtualShadowMapArray* ShadowMaps, int32 ViewIndex)
+    TRDGUniformBufferRef<FSceneTextureUniformParameters> Textures, const FVirtualShadowMapArray* ShadowMaps, int32 ViewIndex,
+    FRDGTextureRef RegionSelection)
 {
     using namespace ToonBVHDebug;
     const int32 BVH = ToonBVHDebug::Mode.GetValueOnRenderThread();
@@ -844,6 +860,6 @@ FScreenPassTextureSlice AddToonBVHDebugPass(FRDGBuilder& GraphBuilder, const FVi
         }
     }
     return DispatchToonMirrorProbe(GraphBuilder, View, Input, Textures, SDF > 0, SDF > 0 ? SDF : BVH,
-        SDF > 0 ? SDFRequest : BVHRequest, ShadowMaps, ViewIndex);
+        SDF > 0 ? SDFRequest : BVHRequest, ShadowMaps, ViewIndex, RegionSelection);
 }
 #endif

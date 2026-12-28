@@ -1103,8 +1103,10 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
 	FRDGBuilder& GraphBuilder,
 	const FViewInfo& View,
 	FScene* Scene,
-	const FDeferredToonVolumePassInputs& Inputs)
+	const FDeferredToonVolumePassInputs& Inputs,
+	FRDGTextureRef& OutRegionSelection)
 {
+	OutRegionSelection = nullptr;
 	if (CVarDeferredToonVolumes.GetValueOnRenderThread() <= 0 || !Scene || !Inputs.SceneColor.IsValid() || !Inputs.SceneTextures || !Scene->HasAnyDeferredToonVolume())
 	{
         if (View.ViewState && !View.bStatePrevViewInfoIsReadOnly) { View.ViewState->PrevFrameViewInfo.DeferredToonOutlineHistory.Reset(); }
@@ -1166,6 +1168,7 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
         RegionPlan.LayoutHash = HashCombineFast(RegionPlan.LayoutHash, GetTypeHash(RegionPlan.TierTransition));
     }
     FRDGTextureRef RegionSelection = AddDeferredToonRegionSelection(GraphBuilder, View, OriginalSceneColor, RegionPlan);
+    OutRegionSelection = RegionSelection;
     if (RegionSelection && IsDeferredToonRegionDetailPreviewEnabled())
     {
         return DrawDeferredToonRegionDetail(GraphBuilder, View, OriginalSceneColor, RegionSelection);

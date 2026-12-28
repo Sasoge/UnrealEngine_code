@@ -1,6 +1,7 @@
 // Reflected contours use the completed secondary hits, not receiver depth
 // or primary-view GBuffer edges. Keep all neighbours within this view.
 #include "Common.ush"
+#include "DeferredToonMirrorReceiver.ush"
 
 Texture2D<float4> MirrorHits;
 Texture2D<float4> MirrorSource;
@@ -81,6 +82,13 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
         Mask = MirrorContours(P, C);
         Color = C.rgb * (1 - InkStrength * Mask);
     }
-    if (InkPreview && C.a != 0) Color = (Mask * InkExposure).xxx;
+    // Preserve unblended hits for contour detection and fade ink with
+    // its fill in one operation, including repaired hits (marker -3).
+    [branch] if (C.a > 0 || C.a == -3)
+    {
+        float Weight = MirrorReceiverWeight(P);
+        Color = InkPreview ? (Weight * Mask * InkExposure).xxx : CompositeMirrorReceiver(Source.rgb, Color, Weight);
+    }
+    else if (InkPreview && C.a != 0) Color = 0;
     InkOutput[P] = float4(Color, Source.a);
 }

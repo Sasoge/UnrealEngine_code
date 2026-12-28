@@ -1049,10 +1049,11 @@ void AddPostProcessingPasses(
 				ToonOutlineInk.bGuideOnly = IsMobilePlatform(View.GetShaderPlatform()) || CVarToonTAAInk.GetValueOnRenderThread() == 0;
 				DeferredToonInputs.OutlineInk = &ToonOutlineInk;
 			}
-			SceneColorSlice = AddDeferredToonVolumePass(GraphBuilder, View, Scene, DeferredToonInputs);
+			FRDGTextureRef ToonRegionSelection = nullptr;
+			SceneColorSlice = AddDeferredToonVolumePass(GraphBuilder, View, Scene, DeferredToonInputs, ToonRegionSelection);
 			SceneColorSlice = AddToonCloudOutlinePass(GraphBuilder, View, SceneColorSlice, Inputs.SceneTextures);
 #if WITH_EDITOR
-			SceneColorSlice = AddToonBVHDebugPass(GraphBuilder, View, SceneColorSlice, Inputs.SceneTextures, VirtualShadowMapArray, ViewIndex);
+			SceneColorSlice = AddToonBVHDebugPass(GraphBuilder, View, SceneColorSlice, Inputs.SceneTextures, VirtualShadowMapArray, ViewIndex, ToonRegionSelection);
 #endif
 		}
 		SceneColor = FScreenPassTexture();

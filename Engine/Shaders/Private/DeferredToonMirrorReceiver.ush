@@ -1,0 +1,19 @@
+#pragma once
+
+#include "DeferredToonTiers.ush"
+
+Texture2D<float2> MirrorRegionSelection;
+uint UseMirrorReceiverLOD;
+
+// Match the primary environment term. An uncovered pixel has key zero
+// (full detail). The reflected hit has its own, independent path length.
+float MirrorReceiverWeight(int2 Pixel)
+{
+    [branch] if (!UseMirrorReceiverLOD) return 1;
+    return ToonTierWeights(MirrorRegionSelection.Load(int3(Pixel, 0)).x).x;
+}
+
+float3 CompositeMirrorReceiver(float3 Source, float3 Reflection, float Weight)
+{
+    return Weight >= 1 ? Reflection : lerp(Source, Reflection, Weight);
+}

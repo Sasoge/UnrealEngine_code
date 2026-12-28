@@ -219,6 +219,7 @@ FProbeHit TraceScene(float3 O, float3 D)
 #if TOON_SHADE_HITS
 #include "DeferredToonHitLighting.ush"
 #include "DeferredToonMirrorHoles.ush"
+#include "DeferredToonMirrorReceiver.ush"
 uint HitInk;
 #include "DeferredToonMirrorBuildings.ush"
 #if TOON_HIT_STRUCTURE
@@ -239,7 +240,7 @@ float3 ShowNormalBands(float3 Normal)
 }
 
 #if TOON_SHADE_HITS
-void TraceMirrorPixel(uint2 Local, out FToonMirrorSample Sample)
+void TraceMirrorPixel(uint2 Local, out FToonMirrorSample Sample, out float ReceiverWeight)
 #else
 [numthreads(8,8,1)]
 void MainCS(uint2 Local : SV_DispatchThreadID)
@@ -247,6 +248,7 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
 {
 #if TOON_SHADE_HITS
     Sample = (FToonMirrorSample)0;
+    ReceiverWeight = 1;
 #endif
     if (any(Local>=uint2(ProbeSize))) return;
     const int2 Pixel=int2(Local)+ProbeMin;
@@ -262,6 +264,12 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
         const FGBufferData Surface=GetGBufferData(UV);
         if (DeviceZ>0 && Surface.Roughness<=0.12f)
         {
+#if TOON_SHADE_HITS
+            // Skip the ray, not MainCS's shared-memory barrier. A culled
+            // receiver must never become a hole or a supporting row sample.
+            ReceiverWeight = MirrorReceiverWeight(Pixel);
+            [branch] if (ReceiverWeight <= 0) return;
+#endif
             float3 Color=float3(0.06,1.0,0.4);
             [branch] if (ProbeMode!=1)
             {
@@ -432,7 +440,8 @@ void MainCS(uint2 Local : SV_DispatchThreadID)
 void MainCS(uint2 Local : SV_DispatchThreadID, uint Lane : SV_GroupIndex)
 {
     FToonMirrorSample Sample;
-    TraceMirrorPixel(Local, Sample);
+    float ReceiverWeight;
+    TraceMirrorPixel(Local, Sample, ReceiverWeight);
     // One shared, immutable set of real hits for both operations. Never
     // let a repaired pixel become support for another miss or a thin bar.
     bool Share = HitHoleFill != 0;
@@ -475,6 +484,6 @@ void MainCS(uint2 Local : SV_DispatchThreadID, uint Lane : SV_GroupIndex)
     }
     bool ShowVisibility = (ProbeMode == 27 || ProbeMode == 32 || ProbeMode == 33) && Sample.Status != 0;
     TraceOutput[Pixel] = (Sample.Status > 0 || Repaired || ShowVisibility)
-        ? float4(Sample.Color * View.PreExposure, Source.a) : Source;
+        ? float4(CompositeMirrorReceiver(Source.rgb, Sample.Color * View.PreExposure, ReceiverWeight), Source.a) : Source;
 }
 #endif
