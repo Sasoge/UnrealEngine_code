@@ -155,7 +155,8 @@ namespace
         DECLARE_GLOBAL_SHADER(FToonStableSSAOPS);
         SHADER_USE_PARAMETER_STRUCT(FToonStableSSAOPS, FGlobalShader);
         class FDualScale : SHADER_PERMUTATION_BOOL("TOON_AO_DUAL_SCALE");
-        using FPermutationDomain = TShaderPermutationDomain<FDualScale>;
+        class FPaired : SHADER_PERMUTATION_BOOL("TOON_AO_PAIRED");
+        using FPermutationDomain = TShaderPermutationDomain<FDualScale, FPaired>;
         static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
         {
             return FDeferredToonAOFilterPS::ShouldCompilePermutation(Parameters);
@@ -167,51 +168,79 @@ namespace
             SHADER_PARAMETER_RDG_TEXTURE(Texture2D, PreviousSSAO)
             SHADER_PARAMETER(uint32, HasPreviousSSAO)
             SHADER_PARAMETER(float, Threshold)
+            SHADER_PARAMETER_RDG_TEXTURE(Texture2D, SecondPreviousSSAO)
+            SHADER_PARAMETER(uint32, HasSecondPreviousSSAO)
+            SHADER_PARAMETER(float, SecondThreshold)
             RENDER_TARGET_BINDING_SLOTS()
         END_SHADER_PARAMETER_STRUCT()
     };
     IMPLEMENT_GLOBAL_SHADER(FToonStableSSAOPS, "/Engine/Private/DeferredToonStableSSAO.usf", "MainPS", SF_Pixel);
 
-    // Native SSAO is view-wide. Use the unowned non-region slot and only State
-    // (signed linear depth, continuous visibility), never a volume's AO history.
-    static FRDGTextureRef AddToonStableSSAO(FRDGBuilder& GraphBuilder, const FViewInfo& View,
-        const FScreenPassTexture& Input, TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures,
-        const FDeferredToonAOHistoryKey& Key)
+    using FStableMaskMap = TMap<FDeferredToonAOHistoryKey, FRDGTextureRef>;
+
+    static FDeferredToonAOHistoryKey StableSSAOKey(const FVector3f& Params)
     {
+        return { FDeferredToonHistoryKey{}, Params.Y, Params.X == 4.f };
+    }
+
+    // Each output owns its history even when the other threshold changes or disappears.
+    static void AddToonStableSSAO(FRDGBuilder& GraphBuilder, const FViewInfo& View,
+        const FScreenPassTexture& Input, TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures,
+        TConstArrayView<FDeferredToonAOHistoryKey> Keys, FStableMaskMap& StableMasks)
+    {
+        check(Keys.Num() == 1 || (Keys.Num() == 2 && Keys[0].bDualScale == Keys[1].bDualScale));
         const FIntPoint Extent = Input.Texture->Desc.Extent;
         const auto& PP = View.FinalPostProcessSettings;
         const FVector4f Settings(PP.AmbientOcclusionIntensity, PP.AmbientOcclusionRadius * View.ToonSSAOSamplingScale.X,
-        PP.AmbientOcclusionPower, PP.AmbientOcclusionBias * View.ToonSSAOSamplingScale.Y);
-        const auto* Entry = View.PrevViewInfo.DeferredToonAOHistories.Find(Key);
-        const FDeferredToonAOHistory* Prev = Entry ? Entry->Get() : nullptr;
-        const bool bValid = !View.bCameraCut && !View.bPrevTransformsReset && Prev && Prev->State && !Prev->Visibility
-            && Prev->ViewRect == Input.ViewRect && Prev->FilterSettings == Settings
-            && Prev->State->GetDesc().Extent == Extent && Prev->State->GetDesc().Format == PF_G16R16F;
+            PP.AmbientOcclusionPower, PP.AmbientOcclusionBias * View.ToonSSAOSamplingScale.Y);
         const FScreenPassTextureViewport Viewport(Input);
-        FRDGTextureRef State = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(Extent, PF_G16R16F,
-            FClearValueBinding::None, TexCreate_ShaderResource | TexCreate_RenderTargetable), TEXT("DeferredToon.StableSSAO"));
         auto* P = GraphBuilder.AllocParameters<FToonStableSSAOPS::FParameters>();
         P->View = View.ViewUniformBuffer;
         P->Input = GetScreenPassTextureViewportParameters(Viewport);
         P->SceneTextures = SceneTextures;
-        P->PreviousSSAO = bValid ? GraphBuilder.RegisterExternalTexture(Prev->State) : GSystemTextures.GetBlackDummy(GraphBuilder);
-        P->HasPreviousSSAO = bValid;
-        P->Threshold = Key.Threshold;
-        P->RenderTargets[0] = FRenderTargetBinding(State, ERenderTargetLoadAction::ENoAction);
+        for (int32 Slot = 0; Slot < Keys.Num(); ++Slot)
+        {
+            const FDeferredToonAOHistoryKey& Key = Keys[Slot];
+            const auto* Entry = View.PrevViewInfo.DeferredToonAOHistories.Find(Key);
+            const FDeferredToonAOHistory* Prev = Entry ? Entry->Get() : nullptr;
+            const bool bValid = !View.bCameraCut && !View.bPrevTransformsReset && Prev && Prev->State && !Prev->Visibility
+                && Prev->ViewRect == Input.ViewRect && Prev->FilterSettings == Settings
+                && Prev->State->GetDesc().Extent == Extent && Prev->State->GetDesc().Format == PF_G16R16F;
+            FRDGTextureRef State = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(Extent, PF_G16R16F,
+                FClearValueBinding::None, TexCreate_ShaderResource | TexCreate_RenderTargetable), TEXT("DeferredToon.StableSSAO"));
+            StableMasks.Add(Key, State);
+            FRDGTextureRef Previous = bValid ? GraphBuilder.RegisterExternalTexture(Prev->State) : GSystemTextures.GetBlackDummy(GraphBuilder);
+            if (Slot == 0)
+            {
+                P->PreviousSSAO = Previous;
+                P->HasPreviousSSAO = bValid;
+                P->Threshold = Key.Threshold;
+            }
+            else
+            {
+                P->SecondPreviousSSAO = Previous;
+                P->HasSecondPreviousSSAO = bValid;
+                P->SecondThreshold = Key.Threshold;
+            }
+            P->RenderTargets[Slot] = FRenderTargetBinding(State, ERenderTargetLoadAction::ENoAction);
+        }
         FToonStableSSAOPS::FPermutationDomain Permutation;
-        Permutation.Set<FToonStableSSAOPS::FDualScale>(Key.bDualScale);
+        Permutation.Set<FToonStableSSAOPS::FDualScale>(Keys[0].bDualScale);
+        Permutation.Set<FToonStableSSAOPS::FPaired>(Keys.Num() == 2);
         TShaderMapRef<FToonStableSSAOPS> Shader(View.ShaderMap, Permutation);
-        AddDrawScreenPass(GraphBuilder, RDG_EVENT_NAME("DeferredToon Stable SSAO"), View, Viewport, Viewport, Shader, P);
+        AddDrawScreenPass(GraphBuilder, RDG_EVENT_NAME("DeferredToon Stable SSAO x%d", Keys.Num()), View, Viewport, Viewport, Shader, P);
 
         if (View.ViewState && !View.bStatePrevViewInfoIsReadOnly)
         {
-            auto Next = MakeShared<FDeferredToonAOHistory>();
-            Next->ViewRect = Next->ValidRect = Input.ViewRect;
-            Next->FilterSettings = Settings;
-            View.ViewState->PrevFrameViewInfo.DeferredToonAOHistories.Add(Key, Next);
-            GraphBuilder.QueueTextureExtraction(State, &Next->State);
+            for (const FDeferredToonAOHistoryKey& Key : Keys)
+            {
+                auto Next = MakeShared<FDeferredToonAOHistory>();
+                Next->ViewRect = Next->ValidRect = Input.ViewRect;
+                Next->FilterSettings = Settings;
+                View.ViewState->PrevFrameViewInfo.DeferredToonAOHistories.Add(Key, Next);
+                GraphBuilder.QueueTextureExtraction(StableMasks.FindChecked(Key), &Next->State);
+            }
         }
-        return State;
     }
 
     struct FDeferredToonAOTextures
@@ -683,7 +712,7 @@ namespace
     static FDeferredToonVolumePS::FParameters* PrepareVolume(
         FRDGBuilder& GraphBuilder, const FViewInfo& View, const FScreenPassTexture& Input,
         const FScreenPassTexture& OriginalSceneColor, const FDeferredToonVolumeSceneProxy& Volume,
-        const FVector3f& SSAOParams, TMap<FDeferredToonAOHistoryKey, FRDGTextureRef>& StableMasks,
+        const FVector3f& SSAOParams, const FStableMaskMap& StableMasks,
         const FDeferredToonAOTextures& SharedAO, TArray<FSharedHardAO>& AOCache, FDeferredToonReflectionCache& ReflectionCache,
         const DeferredToonDebugPreview::FState& Preview,
         TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures,
@@ -836,14 +865,7 @@ namespace
         // mask binding, keeping the provider diagnostics disabled for signed depth.
         if (!bFarOnly && SSAOParams.X >= 3.f)
         {
-            // Same mode and threshold share one pass and one history, even across draws.
-            const FDeferredToonAOHistoryKey Key{FDeferredToonHistoryKey{}, SSAOParams.Y, SSAOParams.X == 4.f};
-            FRDGTextureRef& Mask = StableMasks.FindOrAdd(Key);
-            if (!Mask)
-            {
-                Mask = AddToonStableSSAO(GraphBuilder, View, OriginalSceneColor, SceneTextures, Key);
-            }
-            HardMask = Mask;
+            HardMask = StableMasks.FindChecked(StableSSAOKey(SSAOParams));
         }
         PassParameters->AOMaskTexture = HardMask ? HardMask : GSystemTextures.GetBlackDummy(GraphBuilder);
         PassParameters->AOMomentsTexture = VolumeAO.Moments ? VolumeAO.Moments : GSystemTextures.GetBlackDummy(GraphBuilder);
@@ -966,9 +988,8 @@ namespace
         if (OutlineFeatures)
         {
             FRDGTextureRef Features = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(Input.Texture->Desc.Extent,
-                PF_FloatRGBA, FClearValueBinding::Black, TexCreate_ShaderResource | TexCreate_RenderTargetable), TEXT("DeferredToon.OutlineFeatures"));
-            AddClearRenderTargetPass(GraphBuilder, Features, FLinearColor::Transparent);
-            PassParameters->RenderTargets[1] = FRenderTargetBinding(Features, ERenderTargetLoadAction::ELoad);
+                PF_FloatRGBA, FClearValueBinding::Transparent, TexCreate_ShaderResource | TexCreate_RenderTargetable), TEXT("DeferredToon.OutlineFeatures"));
+            PassParameters->RenderTargets[1] = FRenderTargetBinding(Features, ERenderTargetLoadAction::EClear);
             *OutlineFeatures = Features;
         }
         if (OutlineLayers)
@@ -976,9 +997,8 @@ namespace
             auto MakeLayer = [&](FRDGTextureRef* Target, int32 Slot, const TCHAR* Name)
             {
                 *Target = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(Input.Texture->Desc.Extent, PF_FloatRGBA,
-                    FClearValueBinding::None, TexCreate_ShaderResource | TexCreate_RenderTargetable), Name);
-                AddClearRenderTargetPass(GraphBuilder, *Target, FLinearColor(-1,-1,-1,-1));
-                PassParameters->RenderTargets[Slot] = FRenderTargetBinding(*Target, ERenderTargetLoadAction::ELoad);
+                    FClearValueBinding(FLinearColor(-1, -1, -1, -1)), TexCreate_ShaderResource | TexCreate_RenderTargetable), Name);
+                PassParameters->RenderTargets[Slot] = FRenderTargetBinding(*Target, ERenderTargetLoadAction::EClear);
             };
             MakeLayer(OutlineLayers, 2, TEXT("DeferredToon.OutlineLayers"));
             MakeLayer(OutlineTexture, 3, TEXT("DeferredToon.OutlineTexture"));
@@ -1208,7 +1228,30 @@ FScreenPassTextureSlice AddDeferredToonVolumePass(
         return bValidSSAO && Volume.OutputMode == 4u && Params.X > 0.f && Params.Z > 0.f
             && FMath::IsFinite(Params.Y) && FMath::IsFinite(Params.Z) ? Params : FVector3f::ZeroVector;
     };
-    TMap<FDeferredToonAOHistoryKey, FRDGTextureRef> StableMasks;
+    // Pair distinct thresholds within a sampling mode, including across volume batches.
+    // A trailing key uses the single-output permutation.
+    FStableMaskMap StableMasks;
+    if (bValidSSAO)
+    {
+        TArray<FDeferredToonAOHistoryKey, TInlineAllocator<4>> Groups[2];
+        for (int32 Index = 0; Index < Volumes.Num(); ++Index)
+        {
+            const FVector3f Params = ResolveSSAO(*Volumes[Index]);
+            if (Params.X >= 3.f && !RegionPlan.FarOnlyStyles.Contains(RegionPlan.StyleIndices[Index]))
+            {
+                const FDeferredToonAOHistoryKey Key = StableSSAOKey(Params);
+                Groups[Key.bDualScale ? 1 : 0].AddUnique(Key);
+            }
+        }
+        for (const auto& Group : Groups)
+        {
+            for (int32 Start = 0; Start < Group.Num(); Start += 2)
+            {
+                AddToonStableSSAO(GraphBuilder, View, OriginalSceneColor, Inputs.SceneTextures,
+                    MakeArrayView(Group.GetData() + Start, FMath::Min(2, Group.Num() - Start)), StableMasks);
+            }
+        }
+    }
     FIntRect AOCoverage = OriginalSceneColor.ViewRect;
     if (View.bToonSkyDiffuseExported && bAllowRegions && CVarToonAORegionCull.GetValueOnRenderThread() != 0)
     {

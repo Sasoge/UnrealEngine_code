@@ -233,6 +233,9 @@ def capture():
         c.set_screen_space_ao_threshold(0.2)
     yield from record('low')
 
+    # Compare the same sampling phase across the stationary split-box cases.
+    # Keep history updates active. The rack sequences above still advance normally.
+    cmd('r.Test.FreezeTemporalSequences 1')
     # Two adjacent boxes in the same draw with different stable histories.
     for c in components:
         c.set_enabled(False)
@@ -268,6 +271,17 @@ def capture():
     yield from record('dual_serial', batch=0)
     components[1].set_screen_space_ao_mode(ao_mode.DUAL_SCALE)
     yield from record('dual_local')
+    # Both MRT slots must reproduce their single-threshold reference. Swap
+    # the two cuts and repeat with per-volume draws to cover cross-batch reuse.
+    for c in components[:2]:
+        c.set_screen_space_ao_threshold(0.2)
+    yield from record('dual_low')
+    for side in range(2):
+        components[side].set_screen_space_ao_threshold(0.70)
+        components[1 - side].set_screen_space_ao_threshold(0.2)
+        yield from record(f'paired_{side}')
+        yield from record(f'paired_serial_{side}', batch=0)
+    cmd('r.Test.FreezeTemporalSequences 0')
     cmd('Toon.Test.ViewportSize 0 0')
     ue.log(f'ToonSSAOBands captured in {out.as_posix()}')
 

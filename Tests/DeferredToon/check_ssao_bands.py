@@ -113,6 +113,17 @@ def check_wall(folder):
         print(f'{label} vs mixed modes, left and right: {counts}')
         assert counts[side] > max(500, counts[1 - side] * 3), label
 
+    # The two boxes meet near the center. Exclude their seam when comparing
+    # against the uniform references, but include it for batch equivalence.
+    high, low = frame('dual_local'), frame('dual_low')
+    for side, columns in enumerate((slice(0, 620), slice(686, None))):
+        assert (np.abs(high - low)[:, columns] > 5).mean() > 0.01, side
+        paired = frame(f'paired_{side}')
+        assert (np.abs(paired - frame(f'paired_serial_{side}')) > 5).mean() < 0.002, side
+        for label, ref in ((side, high), (1 - side, low)):
+            error = np.abs(frame(f'paired_{label}') - ref)[:, columns]
+            assert (error > 5).mean() < 0.002, (side, label)
+
     # The palette changes contact color, never the underlying mask.
     contact = frame('mask_before') < 128
     assert (contact != (frame('mask_after') < 128)).mean() < 0.001

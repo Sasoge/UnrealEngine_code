@@ -8,11 +8,12 @@ from PIL import Image, ImageFilter
 folder = Path(sys.argv[1])
 
 
-# The right half of the glass has its own primary diffuse boundary even with
-# SDF disabled. Measure mirror-only coverage on the left, away from that band.
-BUILDING = (1040, 450, 1200, 890)
-CLOUD_EDGE = (1040, 415, 1108, 445)
-CLOUD_FILL = (1140, 345, 1195, 455)
+# The primary light band on the glass can cross the upper facade and the
+# right side of the cloud edge. Sample reflected lines below and to the left
+# of it, and keep an independent check on the primary band itself.
+BUILDING = (1040, 680, 1200, 890)
+CLOUD_EDGE = (1040, 415, 1075, 428)
+CLOUD_FILL = (1100, 360, 1180, 393)
 
 
 def region(name, box):
@@ -42,7 +43,9 @@ for mode in ("taa", "native", "tsr", "early", "off"):
 darkening = region("cloud_fill", CLOUD_EDGE).astype(float) - region("cloud_ink", CLOUD_EDGE)
 assert (darkening.mean(axis=2) > 12).mean() > .01, "cloud mask did not reach FinalInk"
 glass = (1210, 356, 1345, 480)
-extra = coverage("taa_mask", glass).astype(float) - coverage("taa_off", glass)
+primary = coverage("taa_off", glass)
+assert primary.max() > 25, "missing primary lighting band on glass"
+extra = coverage("taa_mask", glass).astype(float) - primary
 assert (extra > 25).mean() < .002, "duplicated primary lighting band on mirror"
 
 for name in ("zero", "depth"):

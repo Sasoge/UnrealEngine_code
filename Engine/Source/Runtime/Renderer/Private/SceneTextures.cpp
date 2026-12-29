@@ -710,10 +710,11 @@ void FSceneTextures::InitializeViewFamily(FRDGBuilder& GraphBuilder, FViewFamily
 		if (IsLightingShadowBuffersEnabled())
 		{
 			const ETextureCreateFlags LightingShadowBufferFlags = TexCreate_RenderTargetable | TexCreate_ShaderResource;
+			// Match the transparent additive identity used by all three light accumulators.
 			const FRDGTextureDesc LightingBufferDesc = FRDGTextureDesc::CreateRenderTargetTextureDesc(
 				Config.Extent,
 				PF_FloatRGBA,
-				FClearValueBinding::Black,
+				FClearValueBinding::Transparent,
 				LightingShadowBufferFlags,
 				Config.bRequireMultiView,
 				Config.MobileMultiViewRenderTargetNumLayers);
@@ -728,7 +729,7 @@ void FSceneTextures::InitializeViewFamily(FRDGBuilder& GraphBuilder, FViewFamily
 			const FRDGTextureDesc SpecularBufferDesc = FRDGTextureDesc::CreateRenderTargetTextureDesc(
 				Config.Extent,
 				PF_FloatRGBA,
-				FClearValueBinding::Black,
+				FClearValueBinding::Transparent,
 				LightingShadowBufferFlags,
 				Config.bRequireMultiView,
 				Config.MobileMultiViewRenderTargetNumLayers);

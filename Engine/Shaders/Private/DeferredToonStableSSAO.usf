@@ -1,4 +1,4 @@
-// Native SSAO, once per mode and threshold per view. R is linear depth signed by the binary decision
+// Native SSAO, up to two thresholds per draw. R is linear depth signed by the binary decision
 // (negative for occluded), abs(G) is the continuous estimate. Negative G marks a short crease.
 #include "Common.ush"
 #include "DeferredShadingCommon.ush"
@@ -9,6 +9,11 @@ SCREEN_PASS_TEXTURE_VIEWPORT(Input)
 Texture2D PreviousSSAO;
 uint HasPreviousSSAO;
 float Threshold;
+#if TOON_AO_PAIRED
+Texture2D SecondPreviousSSAO;
+uint HasSecondPreviousSSAO;
+float SecondThreshold;
+#endif
 
 float SpatialVisibility(float2 UV)
 {
@@ -29,7 +34,7 @@ float SpatialVisibility(float2 UV)
 }
 
 // Return weighted visibility, signed vote and weight. Zero weight starts fresh.
-float3 ReprojectSSAO(float2 UV, float DeviceZ)
+float3 ReprojectSSAO(float2 UV, float DeviceZ, Texture2D HistoryTexture)
 {
     const float2 Screen = (UV - View.ScreenPositionScaleBias.wz) / View.ScreenPositionScaleBias.xy;
     const float4 PrevClip = mul(float4(Screen, DeviceZ, 1), View.ClipToPrevClipWithAA);
@@ -58,7 +63,7 @@ float3 ReprojectSSAO(float2 UV, float DeviceZ)
     {
         const int2 Corner = int2(i & 1, i >> 1);
         const int2 Tap = clamp(Base + Corner, int2(Input_ViewportMin), int2(Input_ViewportMax) - 1);
-        const float2 Old = PreviousSSAO.Load(int3(Tap, 0)).rg;
+        const float2 Old = HistoryTexture.Load(int3(Tap, 0)).rg;
         const float2 W = lerp(1.0f - F, F, float2(Corner));
         if (Old.r != 0 && abs(abs(Old.r) - Depth) < Tolerance)
         {
@@ -102,10 +107,10 @@ float ContactSupport(float2 UV, float Depth)
 
 // Require a dark region to continue along at least one axis. Only lift
 // unsupported corners near the wide cutoff, before temporal accumulation.
-float SuppressIslands(float2 UV, float Visibility)
+float SuppressIslands(float2 UV, float Visibility, float Cutoff)
 {
-    const float Bias = min(0.064f, 0.30f * min(Threshold, 1.0f - Threshold));
-    [branch] if (abs(Visibility - Threshold) < 0.125f)
+    const float Bias = min(0.064f, 0.30f * min(Cutoff, 1.0f - Cutoff));
+    [branch] if (abs(Visibility - Cutoff) < 0.125f)
     {
         const float Radius = clamp(round(Input_ViewportSize.y / 27.0f), 8.0f, 60.0f);
         float4 Surround;
@@ -120,39 +125,34 @@ float SuppressIslands(float2 UV, float Visibility)
         // Favor the brighter end of each pair so one dark tap cannot carry a whole edge.
         const float2 Pair = lerp(min(Surround.xz, Surround.yw), max(Surround.xz, Surround.yw), 0.75f);
         const float Unsupported = min(Pair.x, Pair.y);
-        Visibility += Bias * smoothstep(-0.014f, 0.074f, Unsupported - Threshold)
-            * (1.0f - smoothstep(0.015f, 0.125f, abs(Visibility - Threshold)));
+        Visibility += Bias * smoothstep(-0.014f, 0.074f, Unsupported - Cutoff)
+            * (1.0f - smoothstep(0.015f, 0.125f, abs(Visibility - Cutoff)));
     }
     return Visibility;
 }
 #endif
 
-void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition : SV_POSITION, out float2 OutState : SV_Target0)
+float2 ResolveState(float2 UV, float DeviceZ, float Current, float Cutoff, Texture2D HistoryTexture, uint HistoryValid)
 {
-    const float2 UV = UVAndScreenPos.xy;
-    const float DeviceZ = SceneTexturesStruct.SceneDepthTexture.Load(int3(SvPosition.xy, 0)).r;
-    if (DeviceZ <= 0) { OutState = float2(0, 1); return; }
-
-    float Current = SpatialVisibility(UV);
 #if TOON_AO_DUAL_SCALE
-    Current = SuppressIslands(UV, Current);
+    Current = SuppressIslands(UV, Current, Cutoff);
 #endif
     float Stable = Current;
-    float Cut = Threshold;
+    float Cut = Cutoff;
     // Reproject only where history can affect this decision. Stable interiors
     // still supply valid current samples to newly exposed neighbors.
-    [branch] if (HasPreviousSSAO && abs(Current - Threshold) < (TOON_AO_DUAL_SCALE ? 0.22f : 0.12f))
+    [branch] if (HistoryValid && abs(Current - Cutoff) < (TOON_AO_DUAL_SCALE ? 0.22f : 0.12f))
     {
-        const float3 History = ReprojectSSAO(UV, DeviceZ);
+        const float3 History = ReprojectSSAO(UV, DeviceZ, HistoryTexture);
         const float2 Old = History.xy / max(History.z, 1e-5f);
         const float Trust = saturate(2.0f * History.z) * (1 - smoothstep(0.035f, 0.11f, abs(Current - Old.x)));
         Stable = lerp(Current, Old.x, 0.88f * Trust);
         // Hysteresis applies only to the decision, never to the estimate.
-        Cut -= min(0.008f, min(Threshold, 1 - Threshold)) * Trust * Old.y;
+        Cut -= min(0.008f, min(Cutoff, 1 - Cutoff)) * Trust * Old.y;
     }
     const float Depth = clamp(ConvertFromDeviceZ(DeviceZ), 0.001f, 65000.0f);
 #if TOON_AO_DUAL_SCALE
-    const float Margin = min(Threshold, 1.0f - Threshold);
+    const float Margin = min(Cutoff, 1.0f - Cutoff);
     const float Extension = min(0.158f, Margin * 0.62f);
     const bool Wide = Stable < Cut;
     bool Narrow = false;
@@ -161,8 +161,33 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
         const float Support = ContactSupport(UV, Depth);
         Narrow = Support > 0.25f && Stable < Cut + Extension * Support;
     }
-    OutState = float2((Wide || Narrow) ? -Depth : Depth, Narrow ? -max(Stable, 0.0001f) : Stable);
+    return float2((Wide || Narrow) ? -Depth : Depth, Narrow ? -max(Stable, 0.0001f) : Stable);
 #else
-    OutState = float2(Stable < Cut ? -Depth : Depth, Stable);
+    return float2(Stable < Cut ? -Depth : Depth, Stable);
+#endif
+}
+
+void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition : SV_POSITION,
+    out float2 OutState : SV_Target0
+#if TOON_AO_PAIRED
+    , out float2 OutSecondState : SV_Target1
+#endif
+)
+{
+    const float2 UV = UVAndScreenPos.xy;
+    const float DeviceZ = SceneTexturesStruct.SceneDepthTexture.Load(int3(SvPosition.xy, 0)).r;
+    if (DeviceZ <= 0)
+    {
+        OutState = float2(0, 1);
+#if TOON_AO_PAIRED
+        OutSecondState = OutState;
+#endif
+        return;
+    }
+    // Share the nine spatial taps. Each cutoff still owns its cleanup, hysteresis and signed state.
+    const float Visibility = SpatialVisibility(UV);
+    OutState = ResolveState(UV, DeviceZ, Visibility, Threshold, PreviousSSAO, HasPreviousSSAO);
+#if TOON_AO_PAIRED
+    OutSecondState = ResolveState(UV, DeviceZ, Visibility, SecondThreshold, SecondPreviousSSAO, HasSecondPreviousSSAO);
 #endif
 }

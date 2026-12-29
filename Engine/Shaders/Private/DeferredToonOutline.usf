@@ -526,10 +526,35 @@ float4 Stabilize(float2 UV, float4 Feature, float3 P, float3 N, float Enabled)
     return float4(max(Current*0.6,lerp(Current,History,W)),1);
 }
 
+float4 DisplayMask(float2 UV, float4 Feature, float4 Mask)
+{
+    // Only reconstructed far surfaces carry fractional negative labels.
+    // Boost the resolved core once, outside the history loop. Preserve the
+    // antialiased fringe and apply the authored opacity and region weight last.
+    float4 Tiers = OutlineTiers(UV, Feature);
+    if (TransitionTone(Feature) >= 0 && OutlineDebugView != 65u)
+    {
+        float2 Core = smoothstep(0.10, 0.43, Mask.rg);
+        float2 Gain = float2(1.5, 1.35) * Core * (Feature.r < 0 ? 1 : Tiers.z);
+        Mask.rg = Mask.rg * (1 + Gain) / (1 + Mask.rg * Gain);
+    }
+    Mask.rgb *= 1 - Tiers.w;
+    return Mask;
+}
+
+float4 PremultipliedInk(float4 Mask, float4 Feature, float4 Color)
+{
+    float Coverage = saturate(max3(Mask.r, Mask.g, Mask.b) * Color.a * Feature.b);
+    return float4(max(Color.rgb, 0.0) * Coverage, Coverage);
+}
+
 void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition : SV_POSITION,
     out float4 OutColor : SV_Target0
-#if OUTLINE_STAGE == 1
+#if OUTLINE_STAGE == 1 || OUTLINE_STAGE == 3
     , out float4 OutGeometry : SV_Target1
+#endif
+#if OUTLINE_STAGE == 3
+    , out float4 OutInk : SV_Target2
 #endif
 )
 {
@@ -551,29 +576,23 @@ void MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition :
 #if OUTLINE_STAGE == 0
     float3 Mask = HasOwner && Color.a > 0.0 && max(Style.x, BaseColorStyle.x) > 0.0 ? Edges(UV, Feature, Style, Sources, Extra, BaseColorStyle) : float3(0,0,0);
     OutColor = float4(Mask,0);
-#elif OUTLINE_STAGE == 1
+#elif OUTLINE_STAGE == 1 || OUTLINE_STAGE == 3
     float3 P = Position(UV);
     float3 N = GeometryNormal(UV,P);
     OutGeometry = HasOwner ? float4(N,dot(N,P)) : 0.0;
     OutColor = Stabilize(UV,Feature,P,N,Extra.w);
+#if OUTLINE_STAGE == 3
+    // Match the FP16 mask read in the separate composite. Never feed the display boost into history.
+    float4 Mask = float4(f16tof32(f32tof16(OutColor.rgb)), OutColor.a);
+    OutInk = PremultipliedInk(DisplayMask(UV, Feature, Mask), Feature, Color);
+#endif
 #else
     float4 Scene = SceneColorTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
     float4 Mask = OutlineMaskTexture.SampleLevel(GlobalPointClampedSampler, UV, 0);
-    // Only reconstructed far surfaces carry fractional negative labels.
-    // Boost the resolved core once, outside the history loop. Preserve the
-    // antialiased fringe and apply the authored opacity and region weight last.
-    float4 Tiers = OutlineTiers(UV, Feature);
-    if (TransitionTone(Feature) >= 0 && OutlineDebugView != 65u)
-    {
-        float2 Core = smoothstep(0.10, 0.43, Mask.rg);
-        float2 Gain = float2(1.5, 1.35) * Core * (Feature.r < 0 ? 1 : Tiers.z);
-        Mask.rg = Mask.rg * (1 + Gain) / (1 + Mask.rg * Gain);
-    }
-    Mask.rgb *= 1 - Tiers.w;
+    Mask = DisplayMask(UV, Feature, Mask);
     if (bExportOutlineInk != 0u)
     {
-        float Coverage = saturate(max3(Mask.r, Mask.g, Mask.b) * Color.a * Feature.b);
-        OutColor = float4(max(Color.rgb, 0.0) * Coverage, Coverage);
+        OutColor = PremultipliedInk(Mask, Feature, Color);
         return;
     }
     if (OutlineDebugView >= 54u && OutlineDebugView <= 66u)

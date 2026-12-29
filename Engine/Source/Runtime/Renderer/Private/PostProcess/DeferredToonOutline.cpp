@@ -28,7 +28,7 @@ class FDeferredToonOutlinePS : public FGlobalShader
 public:
     DECLARE_GLOBAL_SHADER(FDeferredToonOutlinePS);
     SHADER_USE_PARAMETER_STRUCT(FDeferredToonOutlinePS, FGlobalShader);
-    class FStage : SHADER_PERMUTATION_INT("OUTLINE_STAGE", 3);
+    class FStage : SHADER_PERMUTATION_INT("OUTLINE_STAGE", 4);
     using FPermutationDomain = TShaderPermutationDomain<FStage>;
 
     static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
@@ -242,14 +242,13 @@ FScreenPassTextureSlice AddDeferredToonOutlinePasses(
         sizeof(FVector4f), Styles.Num(), Styles.GetData(), Styles.Num() * sizeof(FVector4f));
     FRDGTextureRef Mask = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(Input.Texture->Desc.Extent,
         PF_FloatRGBA, FClearValueBinding::Black, TexCreate_ShaderResource | TexCreate_RenderTargetable), TEXT("DeferredToon.OutlineMask"));
-    AddClearRenderTargetPass(GraphBuilder, Mask, FLinearColor::Black);
-    // Explicitly initialize outside partial view rects, matching the volume color pass.
-    FScreenPassRenderTarget Output = FScreenPassRenderTarget::CreateFromInput(GraphBuilder, Input,
-        ERenderTargetLoadAction::ELoad, TEXT("DeferredToon.OutlineComposite"));
-    AddClearRenderTargetPass(GraphBuilder, Output.Texture, FLinearColor::Black);
+    // Clear on first attachment so padding stays defined even for partial view rects.
+    FRDGTextureDesc TransparentDesc = Mask->Desc;
+    TransparentDesc.ClearValue = FClearValueBinding::Transparent;
+    FScreenPassRenderTarget Output;
     if (bExportInk)
     {
-        FRDGTextureDesc InkDesc = Mask->Desc;
+        FRDGTextureDesc InkDesc = TransparentDesc;
 #if WITH_EDITOR
         if (ShouldAllowToonMirrorInkUAV(View, OutInk->IsCoveragePreview()))
         {
@@ -257,21 +256,26 @@ FScreenPassTextureSlice AddDeferredToonOutlinePasses(
         }
 #endif
         Output = FScreenPassRenderTarget(GraphBuilder.CreateTexture(InkDesc, TEXT("DeferredToon.InkInput")),
-            Input.ViewRect, ERenderTargetLoadAction::ELoad);
-        AddClearRenderTargetPass(GraphBuilder, Output.Texture, FLinearColor::Transparent);
+            Input.ViewRect, ERenderTargetLoadAction::EClear);
+    }
+    else
+    {
+        Output = FScreenPassRenderTarget::CreateFromInput(GraphBuilder, Input,
+            ERenderTargetLoadAction::ELoad, TEXT("DeferredToon.OutlineComposite"));
+        AddClearRenderTargetPass(GraphBuilder, Output.Texture, FLinearColor::Black);
     }
     FRDGTextureRef StableMask = Mask, Geometry = nullptr;
     if (bTemporal)
     {
-        StableMask = GraphBuilder.CreateTexture(Mask->Desc, TEXT("DeferredToon.OutlineStableMask"));
+        StableMask = GraphBuilder.CreateTexture(TransparentDesc, TEXT("DeferredToon.OutlineStableMask"));
         Geometry = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(Input.Texture->Desc.Extent, PF_A32B32G32R32F,
-            FClearValueBinding::Black, TexCreate_ShaderResource | TexCreate_RenderTargetable), TEXT("DeferredToon.OutlineGeometry"));
-        AddClearRenderTargetPass(GraphBuilder, StableMask, FLinearColor::Transparent);
-        AddClearRenderTargetPass(GraphBuilder, Geometry, FLinearColor::Transparent);
+            FClearValueBinding::Transparent, TexCreate_ShaderResource | TexCreate_RenderTargetable), TEXT("DeferredToon.OutlineGeometry"));
     }
     const auto Black = GSystemTextures.GetBlackDummy(GraphBuilder);
 
-    for (int32 Stage = 0; Stage < 3; ++Stage)
+    // Only the independent ink path can emit the final result alongside the two histories.
+    const bool bFuseInk = bTemporal && bExportInk;
+    for (int32 Stage = 0; Stage < (bFuseInk ? 2 : 3); ++Stage)
     {
         if (Stage == 1 && !bTemporal) { continue; }
         auto* P = GraphBuilder.AllocParameters<FDeferredToonOutlinePS::FParameters>();
@@ -299,12 +303,19 @@ FScreenPassTextureSlice AddDeferredToonOutlinePasses(
         P->OutlineDebugView = DebugView;
         P->bExportOutlineInk = bExportInk;
         P->RenderToDisplayScale = Scale;
-        P->RenderTargets[0] = Stage < 2 ? FRenderTargetBinding(Stage == 0 ? Mask : StableMask, ERenderTargetLoadAction::ELoad) : Output.GetRenderTargetBinding();
-        if (Stage == 1) { P->RenderTargets[1] = FRenderTargetBinding(Geometry, ERenderTargetLoadAction::ELoad); }
+        P->RenderTargets[0] = Stage < 2 ? FRenderTargetBinding(Stage == 0 ? Mask : StableMask, ERenderTargetLoadAction::EClear) : Output.GetRenderTargetBinding();
+        if (Stage == 1)
+        {
+            P->RenderTargets[1] = FRenderTargetBinding(Geometry, ERenderTargetLoadAction::EClear);
+            if (bFuseInk) { P->RenderTargets[2] = Output.GetRenderTargetBinding(); }
+        }
+        const bool bEmitInk = Stage == 1 && bFuseInk;
         FDeferredToonOutlinePS::FPermutationDomain Permutation;
-        Permutation.Set<FDeferredToonOutlinePS::FStage>(Stage);
+        Permutation.Set<FDeferredToonOutlinePS::FStage>(bEmitInk ? 3 : Stage);
         TShaderMapRef<FDeferredToonOutlinePS> Shader(View.ShaderMap, Permutation);
-        AddDrawScreenPass(GraphBuilder, RDG_EVENT_NAME("DeferredToon Outline %s", Stage == 0 ? TEXT("Edges") : Stage == 1 ? TEXT("Stabilize") : TEXT("Composite")),
+        const TCHAR* StageName = Stage == 0 ? TEXT("Edges") : Stage == 2 ? TEXT("Composite")
+            : bEmitInk ? TEXT("StabilizeInk") : TEXT("Stabilize");
+        AddDrawScreenPass(GraphBuilder, RDG_EVENT_NAME("DeferredToon Outline %s", StageName),
             View, Viewport, Viewport, Shader, P);
     }
     if (bTemporal)
