@@ -62,6 +62,8 @@ Nanite 会缓存材质着色命令，随后由并行任务录制 Base Pass。每
 | 间接光与反射 | Lumen 更新场景照明，屏幕探针收集间接光，反射路径生成环境镜面结果。合成阶段导出间接漫反射和环境镜面反射。只有动态天光分路额外提供遮蔽前漫反射与 AO 可见度 | 原生 SceneColor 已有光照。道路镜使用不透明反射材质；这次关卡核查未发现为它单独拍摄街景的 Scene Capture |
 | 贴花反射标记 | 有标记的贴花可另写接收遮罩，与网格接收标记共同决定哪些像素允许风格化倒影 | 水渍的透明孔洞和部分覆盖要保留。道路镜抓帧显示 `TaggedDecalReceivers (0)`，评估贴花水面的成本需另取水面机位 |
 
+**编辑器渲染目标尺寸。** [SceneTextures.cpp](../Engine/Source/Runtime/Renderer/Private/SceneTextures.cpp) 在分配场景纹理前取得视图族需要的内部尺寸。开启[延迟收缩](../Engine/Source/Runtime/Renderer/Private/EditorSceneTextureShrink.h)时，渲染线程按全局 `FrameCounter` 汇总同帧各视图族请求的最大宽和最大高。大尺寸请求立即扩容。上一完整帧的最大需求改变时重新计时，稳定达到配置秒数后才允许缩小。原生短期捕获历史保留请求尺寸，避免把等待期间保留的大纹理再次当成需求。这个步骤不改变屏幕百分比、有效视口或 TAA 输出分辨率。控制项和测试见第 7.3 节。
+
 **清屏与视口边界。** [场景纹理](../Engine/Source/Runtime/Renderer/Private/SceneTextures.cpp)中的 `LightingBuffer`、`SpecularBuffer`、`EffectiveLightBuffer` 在首次累加前按透明黑清除。纹理声明也使用透明黑，避免 Alpha 不匹配导致全屏绘制。[盒体着色](../Engine/Source/Runtime/Renderer/Private/PostProcess/PostProcessDeferredToonVolumes.cpp)与[描边](../Engine/Source/Runtime/Renderer/Private/PostProcess/DeferredToonOutline.cpp)在第一次绑定新目标时通过 `EClear` 初始化。特征、稳定遮罩、几何历史与独立墨线用透明黑，原始遮罩用黑色，层标签和纹理边界四个通道都用 −1 表示无效。视口小于分配尺寸时仍要初始化视口外的像素。提前上墨路径继续单独初始化场景色输出。
 
 **材质 AO 与实时 AO 的数据路径不同。** 材质 AO 来自 Base Pass 的材质输入，当前实现从 `ToonEmissive.a` 解码。其符号还标记反射接收，未标记材质保留原有绝对值范围。显式分类 1–6 用 FP16 的指数区分材质类别与聚簇描边，尾数保存 10 位 AO。读取时用 `DecodeToonMaterialClass`、`IsToonOutlineCluster` 和 `DecodeToonMaterialAO` 分别解码。独立材质 AO 可影响漫反射及直接高光。非 Lumen GI 视图的实时 SSAO 分档优先于同一盒体的天光遮蔽二分，二者都作用于直接及间接漫反射。Lumen GI 保留原生短程遮蔽。下文早期基线里的 13 个 AO 事件只代表当时的多阶段路径。[表面标记编码](../Engine/Shaders/Private/DeferredToonSurfaceMetadata.ush) · [直接光导出](../Engine/Shaders/Private/DeferredLightPixelShaders.usf) · [间接光合成](../Engine/Shaders/Private/DiffuseIndirectComposite.usf) · [天光与反射路径](../Engine/Shaders/Private/ReflectionEnvironmentPixelShader.usf)
@@ -1959,6 +1961,27 @@ GPU 抓帧使用 `r.ProfileGPU.ShowUI 0`、`r.RDG.Events 3`、`r.EmitDrawEvents 
 **验证。** Renderer 模块构建和四盒体布局检查通过。[区域着色测试](../Tests/DeferredToon/check_region_shading_images.py)对照完整遍历和分块查找。19 组静态图一致，9 组含偏移视口和移动相机的 TSR 图也与固定时间步对照一致。15 组正常、调试和回退截图按像素取 RGB 最大通道绝对差，每组 P99 均不超过 4/255，120 合并遮罩为 1/255。少量边缘像素有更大差异。相邻盒体静态对照固定采样相位，保留历史更新，交换 0.70 与 0.20 两个阈值，两次合批与逐盒体灰度图均一致。运动序列正常推进。镜面测试分别检查镜片自身的明暗分界和反射建筑、云边，避免把主视图线条计入反射。五种输出路径通过。RDG 确认常规和 120 分别复用 `Toon.BarInk` 和 `DeferredToon.InkInput`，没有额外的合并纹理。
 
 两个版本的启动日志均有 `MI_Billboard_02_Wind`、`MI_SkyBase`、`MI_Sky_Afternoon00` 的 SM6 材质回退、Chaos 零质量提示和自动化 `Condition failed`。这些问题未在本次修改中处理。
+
+### 7.3 编辑器场景纹理延迟收缩（2026-12-30）
+
+**启用范围。** 引擎默认值为 0，保留编辑器原来的只增不减策略。测试工程在 `Config/DefaultEngine.ini` 的 `[ConsoleVariables]` 分组中设置 `r.SceneRenderTargetResizeMethod.EditorShrinkDelay=3`，单位为秒。设置为 0 或负数会停止后续自动收缩，已经缩小的纹理按下次需求扩容。只影响使用编辑器默认 Grow 策略的视图，包括编辑器内 PIE。打包运行、VR、高分辨率截图和显式的 `r.SceneRenderTargetResizeMethodForceOverride 1` 继续使用原有策略。
+
+**多视口和捕获。** 场景间的 `FrameNumber` 不统一，使用全局 `FrameCounter` 收齐同一帧的请求，避免小预览窗口抢先触发收缩。捕获请求参与逐轴最大值计算，只有捕获的帧不启动计时。显式排除在尺寸历史之外的视图不更新计时器。关闭策略、重置场景纹理历史或长时间暂停后，需要重新观察稳定需求。检查发生在渲染请求到达时，暂停视口不会由后台定时器触发重分配。
+
+**同机位验证。** 基于 `828a456`，RTX 4060 Laptop，D3D12 SM6，Development 离屏 PIE，`Level_Day_Kogecha` 凸面镜近景。关闭 Lumen、RenderDoc、动态模糊和垂直同步。流送池 300 MiB、VSM 页上限 1024，TAAU 输出 2564 × 1344。每段从 100% 切回 61.8%，有效画面 1585 × 831。最终版本分别按关闭、开启、开启、关闭和相反顺序测两轮。每段切回后取第 351 至 670 帧，合计 2,560 个稳态帧。图形队列时间取中位数，平均 FPS 取编辑器帧间隔的均值倒数，专用显存取 Windows 进程计数器均值。
+
+| 指标 | 关闭延迟收缩 | 稳定 3 秒后收缩 |
+|---|---:|---:|
+| 分配尺寸 | 2564 × 1344 | 1588 × 832 |
+| UE 专用显存 | 3675.5 MiB | 3263.2 MiB |
+| GPU 整帧中位数 | 12.783 ms | 12.397 ms |
+| GPU 整帧 P95 | 13.523 ms | 13.359 ms |
+| Toon 后处理 | 4.796 ms | 4.702 ms |
+| 平均 FPS | 78.20 | 80.21 |
+
+**收益边界。** 四次收缩分别在 3.008–3.011 秒生效，收缩帧 GPU 总时间 19.21–23.78 ms。稳态节省约 412 MiB 和 0.386 ms，只适用于保留了过大纹理的这个机位。先前从启动一直用 61.8% 的两轮按需对照只回收约 26 MiB，未测到稳定的 GPU 收益。两组未锁频，软件温控标记占比约 75% 和 44%。开发中另一次初测的一个开启段 GPU 忙碌率降到约 65%，初测未并入最终两个进程的结果。
+
+**回归。** 连续 12 次调整屏幕百分比、连续 24 次改变 PIE 视口尺寸，缩小过程中均保持原有分配。视口停在 1600 × 900 后约 3.029 秒收缩一次，恢复 2564 × 1344 的第一帧立即扩容。放大时仍可能有分配开销。分辨率先缩小再迅速放大的取消测试、显式强制按需路径和 [EditorSceneTextureShrink 自动化测试](../Engine/Source/Runtime/Renderer/Private/Tests/EditorSceneTextureShrinkTest.cpp)通过。加上 `Engine.DeferredToon` 共 10 项自动化测试通过。冻结时域采样序列后，两个分配尺寸的同机位画面最大通道绝对差 P99 为 1/255，约 0.026% 的像素超过 8/255，局部最大差值 176/255。未验证所有地图、真实多窗口拖动或其他平台。
 
 ## 8. 改动后怎样判断
 

@@ -1,6 +1,9 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "SceneTextures.h"
+#if WITH_EDITOR
+#include "EditorSceneTextureShrink.h"
+#endif
 #include "Shader.h"
 #include "SceneUtils.h"
 #include "SceneRenderTargetParameters.h"
@@ -51,6 +54,15 @@ static TAutoConsoleVariable<int32> CVarSceneTargetsResizeMethodForceOverride(
 	TEXT("1: Enabled.\n"),
 	ECVF_RenderThreadSafe
 	);
+
+#if WITH_EDITOR
+static TAutoConsoleVariable<float> CVarEditorSceneTextureShrinkDelay(
+	TEXT("r.SceneRenderTargetResizeMethod.EditorShrinkDelay"),
+	0.0f,
+	TEXT("Seconds of stable viewport demand before shrinking editor scene textures. Growth is immediate.\n")
+	TEXT("Zero or negative keeps the editor high-water mark. Ignored with a forced resize method."),
+	ECVF_RenderThreadSafe);
+#endif
 
 static TAutoConsoleVariable<int32> CVarMSAACount(
 	TEXT("r.MSAACount"),
@@ -159,6 +171,9 @@ public:
 	{
 		enum ESizingMethods { RequestedSize, ScreenRes, Grow, VisibleSizingMethodsCount };
 		ESizingMethods SceneTargetsSizingMethod = Grow;
+#if WITH_EDITOR
+		float EditorShrinkDelay = 0.0f;
+#endif
 
 		bool bIsSceneCapture = false;
 		bool bIsReflectionCapture = false;
@@ -229,7 +244,13 @@ public:
 				}
 				else if (GIsEditor)
 				{
-					// Always grow scene render targets in the editor.
+					// Preserve the editor high-water mark unless delayed shrinking is explicitly enabled.
+#if WITH_EDITOR
+					if (!GIsHighResScreenshot)
+					{
+						EditorShrinkDelay = CVarEditorSceneTextureShrinkDelay.GetValueOnRenderThread();
+					}
+#endif
 					SceneTargetsSizingMethod = Grow;
 					bUseResizeMethodCVar = false;
 				}
@@ -255,14 +276,34 @@ public:
 			break;
 
 		case Grow:
-			DesiredExtent = FIntPoint(
-				FMath::Max((int32)LastExtent.X, DesiredFamilyExtent.X),
-				FMath::Max((int32)LastExtent.Y, DesiredFamilyExtent.Y));
+			DesiredExtent = LastExtent.ComponentMax(DesiredFamilyExtent);
 			break;
 
 		default:
 			checkNoEntry();
 		}
+
+		FIntPoint HistoryExtent = DesiredExtent;
+#if WITH_EDITOR
+		if (EditorShrinkDelay <= 0.0f)
+		{
+			EditorShrink.Reset();
+		}
+		else if (!bExcludeFromHistoryUpdate)
+		{
+			if (!EditorShrink.IsSet())
+			{
+				EditorShrink.Emplace();
+			}
+			// FrameNumber is per scene. FrameCounter covers all editor view families in the engine frame.
+			DesiredExtent = EditorShrink->Update(ViewFamily.FrameCounter, DesiredFamilyExtent, LastExtent,
+				bIsSceneCapture || bIsReflectionCapture, FPlatformTime::Seconds(), EditorShrinkDelay);
+
+			// Keep real requests in the short capture history. Feeding it the retained allocation
+			// would immediately undo a same-aspect shrink.
+			HistoryExtent = DesiredFamilyExtent;
+		}
+#endif
 
 		const uint32 FrameNumber = ViewFamily.FrameNumber;
 		if (ThisFrameNumber != FrameNumber)
@@ -283,7 +324,7 @@ public:
 
 		if (!bExcludeFromHistoryUpdate)
 		{
-			LargestDesiredExtentThisFrame = LargestDesiredExtentThisFrame.ComponentMax(DesiredExtent);
+			LargestDesiredExtentThisFrame = LargestDesiredExtentThisFrame.ComponentMax(HistoryExtent);
 			UpdateHistoryFlags(HistoryFlags[DesiredExtentIndex], bIsSceneCapture, bIsReflectionCapture, bIsHighResScreenshot);
 		}
 
@@ -343,11 +384,18 @@ public:
 
 	void ResetHistory()
 	{
+#if WITH_EDITOR
+		EditorShrink.Reset();
+#endif
 		LastStereoExtent = FIntPoint(0, 0);
 		LastExtent = FIntPoint(0, 0);
 	}
 
 private:
+#if WITH_EDITOR
+	TOptional<FEditorSceneTextureShrink> EditorShrink;
+#endif
+
 	enum class ERenderTargetHistory
 	{
 		None				= 0,
